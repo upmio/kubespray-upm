@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cli-audit \
+.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cd-scripts test-cli-audit \
 	build build-linux-amd64 release release-artifacts release-darwin-arm64 \
 	release-linux-amd64 release-linux-arm64 release-checksums release-smoke clean check
 
@@ -52,6 +52,9 @@ test-skill:
 test-delivery-validation:
 	./scripts/tests/test_validate_test_environment.sh
 
+test-cd-scripts:
+	./scripts/tests/test_cd_scripts.sh
+
 test-cli-audit: build
 	sh -n ./scripts/tests/audit-cli-contract.sh ./scripts/tests/host-safe-cli-coverage.sh
 	UPMCTL_BIN='$(abspath $(BINARY))' ./scripts/tests/audit-cli-contract.sh
@@ -92,4 +95,4 @@ release-smoke: release-checksums
 clean:
 	rm -rf bin dist coverage.out
 
-check: fmt-check vet test test-race test-contract test-legacy test-delivery-validation build
+check: fmt-check vet test test-race test-contract test-legacy test-delivery-validation test-cd-scripts build

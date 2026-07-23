@@ -72,7 +72,8 @@ for manual in \
 	admin-operations-test-cases.md \
 	cli-coverage-audit.md \
 	cli-coverage-matrix.yaml \
-	security-negative-test-plan.md; do
+	security-negative-test-plan.md \
+	cd-test-plan-192.168.21.95.md; do
 	[ -f "$project_dir/docs/$manual" ] || {
 		echo "required delivery manual is missing: upmctl/docs/$manual" >&2
 		exit 1

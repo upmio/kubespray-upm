@@ -66,6 +66,7 @@ for target in darwin_arm64 linux_amd64 linux_arm64; do
 		docs/upmctl/cli-coverage-audit.md \
 		docs/upmctl/cli-coverage-matrix.yaml \
 		docs/upmctl/security-negative-test-plan.md \
+		docs/upmctl/cd-test-plan-192.168.21.95.md \
 		docs/upmctl/test-environment-validation-report.md \
 		scripts/validate-test-environment.sh \
 		scripts/audit-cli-contract.sh \

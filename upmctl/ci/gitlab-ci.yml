@@ -7,6 +7,7 @@
 stages:
   - verify
   - package
+  - deploy-test
   - environment-readonly
 
 workflow:
@@ -22,6 +23,8 @@ default:
   interruptible: true
   before_script:
     - cd "$CI_PROJECT_DIR/upmctl"
+    - unset XDG_RUNTIME_DIR
+    - export LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///system}"
     - go version
 
 variables:
@@ -55,7 +58,7 @@ cli-contract:
 delivery-fixtures:
   stage: verify
   script:
-    - make test-delivery-validation
+    - make test-delivery-validation test-cd-scripts
 
 skill-static-contract:
   stage: verify
@@ -69,7 +72,9 @@ skill-static-contract:
 build-linux-amd64:
   stage: package
   script:
-    - make build-linux-amd64
+    - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")"
+    - version="0.1.0-ci.${CI_PIPELINE_IID}"
+    - make build-linux-amd64 VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
     - ./bin/upmctl-linux-amd64 version --output json
   artifacts:
     when: always
@@ -99,26 +104,58 @@ release-candidate:
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH'
 
-# This job is intentionally opt-in.  Set the protected project/group variable
-# UPMCTL_TEST_WORKSPACE to an existing, read-only managed workspace on the
-# test host.  The runner account must have read access to that workspace and
-# membership in the libvirt group.  The job never grants/revokes Approval and
-# never invokes Apply or a mutating Vagrant/Kubernetes command.
-environment-readonly:
-  stage: environment-readonly
+# Deploy only the candidate executable into the runner-owned staging directory.
+# It is versioned by commit and pipeline, checksum-verified, and never copied
+# to /usr/local/bin/upmctl.
+deploy-test-artifact:
+  stage: deploy-test
   needs:
     - build-linux-amd64
+  script:
+    - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")"
+    - version="0.1.0-ci.${CI_PIPELINE_IID}"
+    - report_dir="$CI_PROJECT_DIR/upmctl/deployment-report-${CI_PIPELINE_ID}"
+    - mkdir -p "$CI_PROJECT_DIR/upmctl"
+    - ./scripts/ci/deploy-test-artifact.sh --artifact "$CI_PROJECT_DIR/upmctl/bin/upmctl-linux-amd64" --deployment-root "${UPMCTL_TEST_DEPLOYMENT_ROOT:-/var/lib/upmctl/ci}" --commit "$CI_COMMIT_SHA" --pipeline-id "$CI_PIPELINE_ID" --version "$version" --report-dir "$report_dir"
+    - test "$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")" = "$epoch"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    reports:
+      dotenv: upmctl/deployment-report-${CI_PIPELINE_ID}/deployment.env
+    paths:
+      - upmctl/deployment-report-*/
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG'
+      when: manual
+      allow_failure: false
+
+# This job is intentionally opt-in. Set the protected variable
+# UPMCTL_TEST_WORKSPACE, or set the same host-only value in the Runner service
+# environment. The repository fallback is the dedicated mirror provisioned on
+# 192.168.21.95 and is not suitable for another host.
+# It executes the deployed candidate, not the source-tree binary. The suite
+# is read-only and never grants/revokes Approval or executes Apply.
+cd-real-environment:
+  stage: environment-readonly
+  needs:
+    - job: deploy-test-artifact
+      artifacts: true
   resource_group: upmctl-test-environment-readonly
   script:
-    - test -n "${UPMCTL_TEST_WORKSPACE:-}"
-    - report_dir="$CI_PROJECT_DIR/upmctl-validation-${CI_PIPELINE_ID}"
-    - UPMCTL_BIN="$CI_PROJECT_DIR/upmctl/bin/upmctl-linux-amd64" ./scripts/validate-test-environment.sh --workspace "$UPMCTL_TEST_WORKSPACE" --report-dir "$report_dir" --node "${UPMCTL_TEST_NODE:-k8s-3}"
+    - workspace="${UPMCTL_TEST_WORKSPACE:-/var/lib/upmctl/ci/workspace}"
+    - test -d "$workspace"
+    - test -n "${UPMCTL_DEPLOYED_BINARY:-}"
+    - test -x "$UPMCTL_DEPLOYED_BINARY"
+    - report_dir="$CI_PROJECT_DIR/upmctl/cd-real-report-${CI_PIPELINE_ID}"
+    - export VAGRANT_HOME="${UPMCTL_VAGRANT_HOME:-/var/lib/upmctl/ci/vagrant-home}"
+    - ./scripts/tests/cd-real-environment.sh --binary "$UPMCTL_DEPLOYED_BINARY" --workspace "$workspace" --report-dir "$report_dir" --expected-commit "$CI_COMMIT_SHA" --pipeline-id "$CI_PIPELINE_ID" --node "${UPMCTL_TEST_NODE:-k8s-3}"
   artifacts:
     when: always
     expire_in: 30 days
     paths:
-      - upmctl/upmctl-validation-*/
+      - upmctl/cd-real-report-*/
   rules:
-    - if: '$UPMCTL_TEST_WORKSPACE && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG)'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG'
       when: manual
       allow_failure: false
