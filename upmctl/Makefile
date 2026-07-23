@@ -7,6 +7,7 @@ SHELL := /bin/sh
 BINARY ?= bin/upmctl
 DIST_DIR ?= dist
 BUILDINFO_PACKAGE := github.com/upmio/kubespray-upm/upmctl/internal/buildinfo
+GO_FILES := $(shell find . -path './vendor' -prune -o -name '*.go' -type f -print)
 
 VERSION ?= $(shell ./scripts/build-metadata.sh version)
 GIT_COMMIT ?= $(shell ./scripts/build-metadata.sh commit)
@@ -20,10 +21,10 @@ LDFLAGS := -s -w \
 GO_BUILD_FLAGS := -trimpath -buildvcs=false -ldflags "$(LDFLAGS)"
 
 fmt:
-	gofmt -w $$(find . -name '*.go' -type f)
+	gofmt -w $(GO_FILES)
 
 fmt-check:
-	@test -z "$$(gofmt -l $$(find . -name '*.go' -type f))"
+	@test -z "$$(gofmt -l $(GO_FILES))"
 
 vet:
 	go vet ./...

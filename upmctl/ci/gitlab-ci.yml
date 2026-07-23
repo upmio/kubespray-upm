@@ -26,17 +26,10 @@ default:
 
 variables:
   GOTOOLCHAIN: local
-  GOPROXY: "https://proxy.golang.org,direct"
+  GOFLAGS: "-mod=vendor"
+  GOPROXY: "off"
   GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
   GOPATH: "$CI_PROJECT_DIR/.cache/go"
-
-cache:
-  key:
-    files:
-      - upmctl/go.sum
-  paths:
-    - .cache/go-build/
-    - .cache/go/pkg/mod/
 
 go-test:
   stage: verify
