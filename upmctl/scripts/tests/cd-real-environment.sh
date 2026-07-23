@@ -86,7 +86,7 @@ version_json=$report_dir/commands/candidate-version.json
 version_stderr=$report_dir/commands/candidate-version.stderr
 runtime_log=$report_dir/runtime.jsonl
 set +e
-"$binary" --output json --request-id "cd-\${pipeline_id}-version" --log-file "$runtime_log" version >"$version_json" 2>"$version_stderr"
+"$binary" --output json --request-id "cd-${pipeline_id}-version" --log-file "$runtime_log" version >"$version_json" 2>"$version_stderr"
 version_rc=$?
 set -e
 [ "$version_rc" -eq 0 ] || die "candidate version exited $version_rc"
@@ -104,7 +104,7 @@ actual_version=$(json_field version)
 capabilities_json=$report_dir/commands/candidate-capabilities.json
 capabilities_stderr=$report_dir/commands/candidate-capabilities.stderr
 set +e
-"$binary" --output json --request-id "cd-\${pipeline_id}-capabilities" --log-file "$runtime_log" capabilities >"$capabilities_json" 2>"$capabilities_stderr"
+"$binary" --output json --request-id "cd-${pipeline_id}-capabilities" --log-file "$runtime_log" capabilities >"$capabilities_json" 2>"$capabilities_stderr"
 capabilities_rc=$?
 set -e
 [ "$capabilities_rc" -eq 0 ] || die "candidate capabilities exited $capabilities_rc"

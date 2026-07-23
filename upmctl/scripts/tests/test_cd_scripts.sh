@@ -112,6 +112,8 @@ deployed_sha=$(sha256sum "$binary" | awk '{print $1}')
 cd_report=$temp/cd-report
 UPMCTL_VALIDATOR="$temp/validator" "$cd_suite" --binary "$binary" --workspace "$workspace" --report-dir "$cd_report" --expected-commit "$commit" --pipeline-id 1 >"$temp/cd.out"
 grep -F 'validation: PASS' "$temp/cd.out" >/dev/null || fail "CD suite did not pass"
+grep -F '"requestId": "cd-1-version"' "$cd_report/commands/candidate-version.json" >/dev/null || fail "version request id was not expanded"
+grep -F '"requestId": "cd-1-capabilities"' "$cd_report/commands/candidate-capabilities.json" >/dev/null || fail "capabilities request id was not expanded"
 grep -F 'control-state.sha256	UNCHANGED' "$cd_report/snapshot-comparison.tsv" >/dev/null || fail "control state changed"
 grep -F 'Verdict: **PASS**' "$cd_report/cd-report.md" >/dev/null || fail "CD report verdict missing"
 
