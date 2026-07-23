@@ -18,8 +18,14 @@ import (
 	"time"
 
 	"github.com/upmio/kubespray-upm/upmctl/internal/app"
+	upmdisruption "github.com/upmio/kubespray-upm/upmctl/internal/disruption"
+	upminventory "github.com/upmio/kubespray-upm/upmctl/internal/inventory"
+	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
+	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
 	"github.com/upmio/kubespray-upm/upmctl/internal/terminal"
+	upmtopology "github.com/upmio/kubespray-upm/upmctl/internal/topology"
+	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
 )
 
 type noOpRunner struct{}
@@ -174,6 +180,17 @@ func TestCanonicalCommandNeverCopiesUnknownAction(t *testing.T) {
 	if got := canonicalCommand([]string{"plan", "vm", "start", "--node", "customer-secret"}); got != "plan vm start" {
 		t.Fatalf("known command = %q", got)
 	}
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"plan", "vm", "stop", "--node", "customer-secret"}, want: "plan vm stop"},
+		{args: []string{"plan", "vm", "restart", "--node", "customer-secret"}, want: "plan vm restart"},
+	} {
+		if got := canonicalCommand(test.args); got != test.want {
+			t.Fatalf("canonicalCommand(%q) = %q, want %q", test.args, got, test.want)
+		}
+	}
 	if got := canonicalCommand([]string{"help", "approval"}); got != "help approval" {
 		t.Fatalf("help command = %q", got)
 	}
@@ -207,6 +224,8 @@ func TestHelpCommandsAreStableOfflinePlainText(t *testing.T) {
 		{name: "long flag", args: []string{"--help"}, want: rootHelp},
 		{name: "short flag", args: []string{"-h"}, want: rootHelp},
 		{name: "approval", args: []string{"help", "approval"}, want: approvalHelp},
+		{name: "apply", args: []string{"help", "apply"}, want: applyHelp},
+		{name: "operation", args: []string{"help", "operation"}, want: operationHelp},
 		{name: "plan", args: []string{"help", "plan"}, want: planHelp},
 		{name: "vm", args: []string{"help", "vm"}, want: vmHelp},
 		{name: "environment", args: []string{"help", "environment"}, want: environmentHelp},
@@ -313,32 +332,464 @@ func TestTimeoutMustBePositive(t *testing.T) {
 	}
 }
 
-func TestMutationCommandReportsNotImplemented(t *testing.T) {
+func TestClusterPlanRequiresManagedEnvironmentBeforeObservation(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	command := New(app.New(noOpRunner{}), &stdout, &stderr)
 
-	exitCode := command.Run([]string{"plan", "vm", "stop", "--node", "k8s-3", "--output", "json"})
+	exitCode := command.Run([]string{"plan", "cluster", "stop", "--output", "json"})
 	if exitCode != 3 {
 		t.Fatalf("Run() exit code = %d, want 3", exitCode)
 	}
-	if !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_NOT_IMPLEMENTED")) || !bytes.Contains(stderr.Bytes(), []byte("Phase 2b2a")) || bytes.Contains(stderr.Bytes(), []byte("Phase 2a")) {
+	if !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_WORKSPACE_UNTRUSTED")) || bytes.Contains(stderr.Bytes(), []byte("UPMCTL_NOT_IMPLEMENTED")) {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
 
-func TestApplyReportsCurrentPhaseNotImplemented(t *testing.T) {
+func TestPlanVMLifecycleCommandsRouteOnlyToPlanning(t *testing.T) {
+	workspace := makeLegacyWorkspace(t)
+	for _, action := range []string{"stop", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			runner := &cliCountingRunner{}
+			var stdout, stderr bytes.Buffer
+			command := New(app.New(runner), &stdout, &stderr)
+
+			code := command.Run([]string{"plan", "vm", action, "--node", "k8s-3", "--workspace", workspace, "--output", "json"})
+			if code != 3 || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_WORKSPACE_UNTRUSTED")) {
+				t.Fatalf("Run(plan vm %s) exit=%d stdout=%s stderr=%s", action, code, stdout.String(), stderr.String())
+			}
+			if runner.calls != 0 {
+				t.Fatalf("Run(plan vm %s) invoked %d external commands", action, runner.calls)
+			}
+			for _, path := range []string{"approvals", "admissions", "operations", "locks"} {
+				if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", path)); !os.IsNotExist(err) {
+					t.Fatalf("Run(plan vm %s) created %s state: %v", action, path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPlanVMLifecycleJSONReturnsBlockedPlanWithoutMutation(t *testing.T) {
+	for _, action := range []string{"stop", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			workspace, kubeconfig := makeManagedPlanWorkspace(t)
+			writeCLIInvalidM1Inventory(t, workspace)
+			before := snapshotCLITree(t, workspace)
+			commandRunner := newCLIPlanRunner(kubeconfig)
+			// Keep the stop target out of the stop-NOOP branch so both actions
+			// exercise the blocked planning result produced by the unsupported
+			// inventory topology below.
+			commandRunner.results["vagrant [status --machine-readable]"] = runner.Result{Stdout: "1,k8s-1,state,running\n2,k8s-2,state,running\n3,k8s-3,state,running\n"}
+			var stdout, stderr bytes.Buffer
+			command := New(app.New(commandRunner), &stdout, &stderr)
+			command.now = func() time.Time { return time.Date(2026, 7, 20, 4, 5, 6, 0, time.UTC) }
+
+			code := command.Run([]string{"plan", "vm", action, "--node", "k8s-3", "--workspace", workspace, "--output", "json", "--request-id", "req-m1-plan-only"})
+			if code != 0 || stderr.Len() != 0 {
+				t.Fatalf("Run(plan vm %s) exit=%d stdout=%s stderr=%s", action, code, stdout.String(), stderr.String())
+			}
+			var envelope struct {
+				Kind      string `json:"kind"`
+				RequestID string `json:"requestId"`
+				Data      struct {
+					Action string `json:"action"`
+					Target struct {
+						Name string `json:"name"`
+					} `json:"target"`
+					Disposition string `json:"disposition"`
+					RiskLevel   string `json:"riskLevel"`
+					PlanID      string `json:"planId"`
+					PlanDigest  string `json:"planDigest"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+				t.Fatalf("Plan output is not JSON: %v\n%s", err, stdout.String())
+			}
+			if envelope.Kind != "Plan" || envelope.RequestID != "req-m1-plan-only" ||
+				envelope.Data.Action != "vm."+action || envelope.Data.Target.Name != "k8s-3" ||
+				envelope.Data.Disposition != "BLOCKED" || envelope.Data.RiskLevel != "R0" ||
+				envelope.Data.PlanID == "" || envelope.Data.PlanDigest == "" {
+				t.Fatalf("unexpected M1 planning result: %#v", envelope)
+			}
+			if len(commandRunner.unexpected) != 0 {
+				t.Fatalf("runner received unexpected commands: %#v", commandRunner.unexpected)
+			}
+			assertCLIReadOnlyCommands(t, commandRunner.commands)
+			if after := snapshotCLITree(t, workspace); !reflect.DeepEqual(before, after) {
+				t.Fatalf("plan vm %s changed workspace\nbefore: %#v\nafter:  %#v", action, before, after)
+			}
+			for _, path := range []string{"plans", "approvals", "admissions", "operations", "locks"} {
+				if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", path)); !os.IsNotExist(err) {
+					t.Fatalf("plan vm %s created %s state: %v", action, path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestApprovalGrantDoesNotActionGateExecutableLifecyclePlanBeforeTTY(t *testing.T) {
+	for _, action := range []string{upmplan.ActionVMStop, upmplan.ActionVMRestart} {
+		t.Run(action, func(t *testing.T) {
+			workspace, _ := makeManagedPlanWorkspace(t)
+			createdAt := time.Date(2026, 7, 20, 4, 5, 6, 0, time.UTC)
+			candidate := newCLILifecyclePlan(t, action, createdAt)
+			if _, err := upmplan.NewStore(workspace).Save(candidate); err != nil {
+				t.Fatalf("save lifecycle Plan: %v", err)
+			}
+			before := snapshotCLITree(t, workspace)
+			runner := &cliCountingRunner{}
+			var stdout, stderr bytes.Buffer
+			command := New(app.New(runner), &stdout, &stderr)
+			command.now = func() time.Time { return createdAt.Add(time.Minute) }
+			ttyCalls := 0
+			command.openTTY = func() (terminal.HumanTerminal, error) {
+				ttyCalls++
+				return nil, errors.New("no controlling tty")
+			}
+
+			code := command.Run([]string{"approval", "grant", "--plan-id", candidate.PlanID, "--workspace", workspace, "--output", "json"})
+			if code != 3 || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_HUMAN_TTY_REQUIRED")) || bytes.Contains(stderr.Bytes(), []byte("UPMCTL_PLAN_ONLY_CAPABILITY")) {
+				t.Fatalf("approval grant exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+			}
+			if ttyCalls != 1 || runner.calls != 0 {
+				t.Fatalf("approval grant TTY=%d commands=%d before human-presence boundary", ttyCalls, runner.calls)
+			}
+			if after := snapshotCLITree(t, workspace); !reflect.DeepEqual(before, after) {
+				t.Fatalf("approval grant changed workspace before human presence\nbefore: %#v\nafter:  %#v", before, after)
+			}
+			for _, path := range []string{"approvals", "admissions", "operations", "locks"} {
+				if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", path)); !os.IsNotExist(err) {
+					t.Fatalf("approval grant created %s state: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestClusterApprovalThroughTTYRemainsApplyBlocked(t *testing.T) {
+	workspace, kubeconfig := makeManagedPlanWorkspace(t)
+	if err := os.WriteFile(filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory"), []byte(cliClusterInventory()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 7, 22, 3, 0, 0, 0, time.UTC)
+	var stdout, stderr bytes.Buffer
+	plannerRunner := newCLIClusterRunner(kubeconfig)
+	command := New(app.New(plannerRunner), &stdout, &stderr)
+	command.now = func() time.Time { return base }
+	if code := command.Run([]string{"plan", "cluster", "stop", "--workspace", workspace, "--output", "json", "--request-id", "req-cluster-plan"}); code != 0 {
+		t.Fatalf("plan cluster stop exit=%d stderr=%s", code, stderr.String())
+	}
+	var planEnvelope struct {
+		Data struct {
+			PlanID string `json:"planId"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &planEnvelope); err != nil || planEnvelope.Data.PlanID == "" {
+		t.Fatalf("cluster plan output=%s err=%v", stdout.String(), err)
+	}
+	assertCLIReadOnlyCommands(t, plannerRunner.commands)
+
+	stdout.Reset()
+	stderr.Reset()
+	grantRunner := newCLIClusterRunner(kubeconfig)
+	command = New(app.New(grantRunner), &stdout, &stderr)
+	command.now = func() time.Time { return base.Add(time.Minute) }
+	command.openTTY = func() (terminal.HumanTerminal, error) {
+		return terminal.New(strings.NewReader("approved cluster window\nCONFIRM-CLUSTER-R3\n"), &bytes.Buffer{}), nil
+	}
+	command.challenge = func() (string, error) { return "CONFIRM-CLUSTER-R3", nil }
+	if code := command.Run([]string{"approval", "grant", "--plan-id", planEnvelope.Data.PlanID, "--workspace", workspace, "--output", "json", "--request-id", "req-cluster-grant"}); code != 0 {
+		t.Fatalf("cluster approval grant exit=%d stderr=%s", code, stderr.String())
+	}
+	assertCLIReadOnlyCommands(t, grantRunner.commands)
+
+	stdout.Reset()
+	stderr.Reset()
+	applyRunner := newCLIClusterRunner(kubeconfig)
+	command = New(app.New(applyRunner), &stdout, &stderr)
+	command.now = func() time.Time { return base.Add(2 * time.Minute) }
+	if code := command.Run([]string{"apply", "--plan-id", planEnvelope.Data.PlanID, "--workspace", workspace, "--output", "json", "--request-id", "req-cluster-apply"}); code != 3 || !bytes.Contains(stdout.Bytes(), []byte("UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED")) {
+		t.Fatalf("cluster apply exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	assertCLIReadOnlyCommands(t, applyRunner.commands)
+	if len(applyRunner.unexpected) != 0 {
+		t.Fatalf("cluster Apply runner received unexpected commands: %#v", applyRunner.unexpected)
+	}
+	for _, path := range []string{"locks", "operations", "admissions"} {
+		if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", path)); err != nil {
+			t.Fatalf("cluster Apply did not create %s admission state: %v", path, err)
+		}
+	}
+}
+
+func TestPhase3aLifecycleHelpStatesExecutionBoundary(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{
+			args: []string{"help"},
+			want: []string{
+				"Phase 3a; M1 Worker VM lifecycle", "vm.stop and vm.restart are R2", "k8s-1 and k8s-2 lifecycle Plans cannot be",
+			},
+		},
+		{
+			args: []string{"help", "plan"},
+			want: []string{
+				"upmctl plan vm stop --node k8s-N", "upmctl plan vm restart --node k8s-N",
+				"R2 safety-assessed lifecycle Plan", "can subsequently enter",
+			},
+		},
+		{
+			args: []string{"help", "approval"},
+			want: []string{"R2 vm.stop/vm.restart for ordinary Workers k8s-3 through", "k8s-1 and k8s-2 lifecycle Plans cannot be approved"},
+		},
+		{
+			args: []string{"help", "apply"},
+			want: []string{"cordon -> drain -> halt", "k8s-1 and k8s-2 lifecycle Plans are rejected"},
+		},
+		{
+			args: []string{"help", "operation"},
+			want: []string{"Phase 3a; vm.start recovery only", "vm.stop and vm.restart Operations do not support resume"},
+		},
+	} {
+		t.Run(strings.Join(test.args, "_"), func(t *testing.T) {
+			runner := &cliCountingRunner{}
+			var stdout, stderr bytes.Buffer
+			command := New(app.New(runner), &stdout, &stderr)
+			if code := command.Run(test.args); code != 0 {
+				t.Fatalf("Run(%q) exit=%d stderr=%s", test.args, code, stderr.String())
+			}
+			for _, want := range test.want {
+				if !strings.Contains(stdout.String(), want) {
+					t.Fatalf("help %q does not contain %q:\n%s", test.args, want, stdout.String())
+				}
+			}
+			if stderr.Len() != 0 || runner.calls != 0 {
+				t.Fatalf("help %q stderr=%s runner calls=%d", test.args, stderr.String(), runner.calls)
+			}
+		})
+	}
+}
+
+func TestApplyRoutesValidPlanIDToApplicationService(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	command := New(app.New(noOpRunner{}), &stdout, &stderr)
+	runner := &cliCountingRunner{}
+	command := New(app.New(runner), &stdout, &stderr)
 	planID := "plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	exitCode := command.Run([]string{"apply", "--plan-id", planID, "--output", "json"})
 	if exitCode != 3 {
 		t.Fatalf("Run() exit code = %d, want 3", exitCode)
 	}
-	if !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_NOT_IMPLEMENTED")) || !bytes.Contains(stderr.Bytes(), []byte("Phase 2b2a")) || bytes.Contains(stderr.Bytes(), []byte("Phase 2b1")) {
+	if !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_WORKSPACE_NOT_FOUND")) || bytes.Contains(stderr.Bytes(), []byte("UPMCTL_NOT_IMPLEMENTED")) {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+	if runner.calls != 0 {
+		t.Fatalf("Apply without a workspace invoked %d external commands", runner.calls)
+	}
+}
+
+func TestApplyRejectsAllExecutionOverridesBeforeApplicationAccess(t *testing.T) {
+	planID := "plan-" + strings.Repeat("a", 64)
+	for _, extra := range [][]string{
+		{"--node", "k8s-3"},
+		{"--provider", "libvirt"},
+		{"--force"},
+		{"--provision"},
+		{"--reason", "unsafe"},
+		{"--challenge", "unsafe"},
+		{"--", "up", "k8s-3"},
+	} {
+		t.Run(strings.Join(extra, "_"), func(t *testing.T) {
+			runner := &cliCountingRunner{}
+			var stdout, stderr bytes.Buffer
+			command := New(app.New(runner), &stdout, &stderr)
+			args := append([]string{"apply", "--plan-id", planID}, extra...)
+			if code := command.Run(append(args, "--output", "json")); code != 2 {
+				t.Fatalf("Run(%q) exit = %d, stderr = %s", args, code, stderr.String())
+			}
+			if !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_USAGE")) || runner.calls != 0 {
+				t.Fatalf("Run(%q) stdout=%q stderr=%q runner calls=%d", args, stdout.String(), stderr.String(), runner.calls)
+			}
+		})
+	}
+}
+
+func TestApplyResultEnvelopeAndExitCodes(t *testing.T) {
+	result := app.ApplyResult{
+		APIVersion: "upmctl.upm.io/v1alpha1", Kind: "ApplyResult",
+		RequestID: "req-apply-result", RequestedAt: "2026-07-20T00:00:00Z", Disposition: "CREATED",
+		Operation: operation.Inspection{Operation: operation.Operation{OperationID: "operation-" + strings.Repeat("a", 64), PlanBinding: operation.PlanBinding{PlanID: "plan-" + strings.Repeat("b", 64)}, Action: "vm.start", Target: operation.Target{Name: "k8s-3"}}, Status: "SUCCEEDED"},
+	}
+	var stdout, stderr bytes.Buffer
+	command := New(app.New(noOpRunner{}), &stdout, &stderr)
+	opts := options{format: "json", requestID: result.RequestID, result: &runResult{}}
+	if code := command.writeSuccess(opts, "ApplyResult", result, textApplyResult); code != 0 {
+		t.Fatalf("writeSuccess() = %d", code)
+	}
+	var envelope struct {
+		Kind string          `json:"kind"`
+		Data app.ApplyResult `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+		t.Fatalf("ApplyResult output is not JSON: %v; output=%s", err, stdout.String())
+	}
+	if envelope.Kind != "ApplyResult" || envelope.Data.Operation.Status != "SUCCEEDED" {
+		t.Fatalf("ApplyResult envelope = %#v", envelope)
+	}
+
+	for _, test := range []struct {
+		disposition string
+		status      string
+		want        int
+	}{
+		{"CREATED", "SUCCEEDED", 0}, {"CREATED", "BLOCKED", 3}, {"CREATED", "FAILED", 4},
+		{"CREATED", "PARTIAL", 5}, {"CREATED", "INTERRUPTED", 6}, {"CREATED", "RUNNING", 6},
+		{"REUSED_TERMINAL", "FAILED", 0}, {"IN_PROGRESS", "RUNNING", 0}, {"UNKNOWN", "SUCCEEDED", 70},
+	} {
+		result.Disposition, result.Operation.Status = test.disposition, test.status
+		if got := applyExitCode(result); got != test.want {
+			t.Fatalf("applyExitCode(%s, %s) = %d, want %d", test.disposition, test.status, got, test.want)
+		}
+	}
+}
+
+func TestOperationInspectionEnvelopeKind(t *testing.T) {
+	inspection := operation.Inspection{
+		APIVersion: "upmctl.upm.io/v1alpha1", Kind: "OperationInspection",
+		Operation: operation.Operation{
+			OperationID: "operation-" + strings.Repeat("a", 64),
+			PlanBinding: operation.PlanBinding{PlanID: "plan-" + strings.Repeat("b", 64)},
+			Action:      "vm.start", Target: operation.Target{Name: "k8s-3"},
+		},
+		Status: "RUNNING", Journal: operation.JournalProjection{Integrity: "VALID"},
+	}
+	var stdout, stderr bytes.Buffer
+	command := New(app.New(noOpRunner{}), &stdout, &stderr)
+	opts := options{format: "json", requestID: "req-operation-get", result: &runResult{}}
+	if code := command.writeSuccess(opts, "OperationInspection", inspection, textOperationInspection); code != 0 {
+		t.Fatalf("writeSuccess() = %d", code)
+	}
+	var envelope struct {
+		Kind string `json:"kind"`
+		Data struct {
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+		t.Fatalf("OperationInspection output is not JSON: %v; output=%s", err, stdout.String())
+	}
+	if envelope.Kind != "OperationInspection" || envelope.Data.Status != "RUNNING" {
+		t.Fatalf("OperationInspection envelope = %#v", envelope)
+	}
+}
+
+func TestOperationInspectionTextShowsRecoveryAvailabilityAndNextAction(t *testing.T) {
+	operationID := "operation-" + strings.Repeat("a", 64)
+	base := operation.Inspection{
+		Operation: operation.Operation{
+			OperationID: operationID,
+			PlanBinding: operation.PlanBinding{PlanID: "plan-" + strings.Repeat("b", 64)},
+			Action:      "vm.start", Target: operation.Target{Name: "k8s-3"},
+		},
+		Status: "RUNNING", Journal: operation.JournalProjection{Integrity: "VALID"},
+	}
+	for _, test := range []struct {
+		name     string
+		recovery operation.RecoveryProjection
+		want     string
+		notWant  string
+	}{
+		{name: "resume", recovery: operation.RecoveryProjection{ResumeAvailable: true}, want: "Next action:   upmctl operation resume " + operationID, notWant: "operation cancel"},
+		{name: "cancel", recovery: operation.RecoveryProjection{CancelAvailable: true}, want: "Next action:   upmctl operation cancel " + operationID, notWant: "operation resume"},
+		{name: "terminal", recovery: operation.RecoveryProjection{}, want: "Resume:       false\nCancel:       false", notWant: "Next action:"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inspection := base
+			inspection.Recovery = test.recovery
+			var output bytes.Buffer
+			if err := textOperationInspection(&output, inspection); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), test.want) || strings.Contains(output.String(), test.notWant) {
+				t.Fatalf("text output = %q, want %q and not %q", output.String(), test.want, test.notWant)
+			}
+		})
+	}
+}
+
+func TestOperationGetValidatesIDAndReadsOffline(t *testing.T) {
+	workspace, _ := makeManagedPlanWorkspace(t)
+	before := snapshotCLITree(t, workspace)
+	for _, id := range []string{"bad", "operation-" + strings.Repeat("A", 64), "../operation-" + strings.Repeat("a", 64)} {
+		runner := &cliCountingRunner{}
+		var stdout, stderr bytes.Buffer
+		command := New(app.New(runner), &stdout, &stderr)
+		if code := command.Run([]string{"operation", "get", id, "--workspace", workspace, "--output", "json"}); code != 2 {
+			t.Fatalf("operation get %q exit = %d, stderr = %s", id, code, stderr.String())
+		}
+		if runner.calls != 0 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_USAGE")) {
+			t.Fatalf("operation get %q runner=%d stderr=%s", id, runner.calls, stderr.String())
+		}
+	}
+
+	runner := &cliCountingRunner{}
+	var stdout, stderr bytes.Buffer
+	command := New(app.New(runner), &stdout, &stderr)
+	operationID := "operation-" + strings.Repeat("a", 64)
+	if code := command.Run([]string{"operation", "get", operationID, "--workspace", workspace, "--output", "json"}); code != 3 {
+		t.Fatalf("missing operation exit = %d, stderr = %s", code, stderr.String())
+	}
+	if runner.calls != 0 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_OPERATION_NOT_FOUND")) {
+		t.Fatalf("missing operation runner=%d stdout=%s stderr=%s", runner.calls, stdout.String(), stderr.String())
+	}
+	if after := snapshotCLITree(t, workspace); !reflect.DeepEqual(before, after) {
+		t.Fatalf("operation get changed workspace\nbefore: %#v\nafter: %#v", before, after)
+	}
+}
+
+func TestOperationControlExitCode(t *testing.T) {
+	for _, test := range []struct {
+		status string
+		want   int
+	}{
+		{status: "SUCCEEDED", want: 0},
+		{status: "CANCELLED", want: 0},
+		{status: "BLOCKED", want: 0},
+		{status: "FAILED", want: 0},
+		{status: "PARTIAL", want: 5},
+		{status: "INTERRUPTED", want: 6},
+		{status: "CREATED", want: 6},
+		{status: "RUNNING", want: 6},
+		{status: "UNKNOWN", want: 70},
+	} {
+		t.Run(test.status, func(t *testing.T) {
+			if got := operationControlExitCode(operation.Inspection{Status: test.status}); got != test.want {
+				t.Fatalf("operationControlExitCode(%q) = %d, want %d", test.status, got, test.want)
+			}
+		})
+	}
+}
+
+func TestOperationCommandsRequireExactlyOneStrictID(t *testing.T) {
+	validID := "operation-" + strings.Repeat("d", 64)
+	for _, args := range [][]string{
+		{"operation", "get"},
+		{"operation", "get", validID, "extra"},
+		{"operation", "cancel", "bad"},
+		{"operation", "resume", validID, "extra"},
+	} {
+		var stdout, stderr bytes.Buffer
+		command := New(app.New(noOpRunner{}), &stdout, &stderr)
+		if code := command.Run(append(args, "--output", "json")); code != 2 {
+			t.Fatalf("Run(%q) exit = %d, stderr = %s", args, code, stderr.String())
+		}
+		if !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_USAGE")) {
+			t.Fatalf("Run(%q) stderr = %s", args, stderr.String())
+		}
 	}
 }
 
@@ -579,16 +1030,18 @@ func TestPhase2b1PlanAuditPreflightAndApplyBoundary(t *testing.T) {
 	stderr.Reset()
 	command = New(app.New(applyRunner), &stdout, &stderr)
 	exitCode = command.Run([]string{"apply", "--plan-id", generated.Data.PlanID, "--workspace", workspace, "--output", "json"})
-	if exitCode != 3 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_NOT_IMPLEMENTED")) {
+	if exitCode != 3 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_APPROVAL_MISSING")) {
 		t.Fatalf("apply exit code/stdout/stderr = %d/%q/%q", exitCode, stdout.String(), stderr.String())
 	}
 	if applyRunner.calls != 0 {
 		t.Fatalf("apply runner calls = %d, want 0", applyRunner.calls)
 	}
-	if afterApply := snapshotCLITree(t, workspace); !reflect.DeepEqual(afterApply, beforeAudit) {
-		t.Fatalf("apply changed workspace\nbefore: %#v\nafter:  %#v", beforeAudit, afterApply)
+	if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", "operations")); !os.IsNotExist(err) {
+		t.Fatalf("unapproved Apply created Operation state: %v", err)
 	}
-	assertCLIPhase2b1StateAbsent(t, workspace)
+	if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", "admissions")); !os.IsNotExist(err) {
+		t.Fatalf("unapproved Apply created Admission state: %v", err)
+	}
 }
 
 func TestPhase2b1PlanIdentifiersAndMissingPlanErrors(t *testing.T) {
@@ -695,7 +1148,7 @@ func TestPhase2b2aApprovalGrantInspectRevokeAndPreflightStates(t *testing.T) {
 	if approvalID == "" {
 		t.Fatal("approval ID is empty")
 	}
-	if !strings.Contains(grantTTY.String(), planID) || !strings.Contains(grantTTY.String(), "Apply remains BLOCKED") {
+	if !strings.Contains(grantTTY.String(), planID) || !strings.Contains(grantTTY.String(), "Apply will re-observe") {
 		t.Fatalf("grant TTY did not show immutable scope: %q", grantTTY.String())
 	}
 	approvalPath := filepath.Join(workspace, ".upmctl", "approvals", "by-plan", planID+".json")
@@ -729,10 +1182,10 @@ func TestPhase2b2aApprovalGrantInspectRevokeAndPreflightStates(t *testing.T) {
 	approvedRunner := newCLIPlanRunner(kubeconfig)
 	command = New(app.New(approvedRunner), &stdout, &stderr)
 	command.now = func() time.Time { return base.Add(2 * time.Minute) }
-	if code := command.Run([]string{"preflight", "--plan-id", planID, "--workspace", workspace, "--output", "json"}); code != 3 {
+	if code := command.Run([]string{"preflight", "--plan-id", planID, "--workspace", workspace, "--output", "json"}); code != 0 {
 		t.Fatalf("approved preflight exit = %d, stderr = %s", code, stderr.String())
 	}
-	if !bytes.Contains(stdout.Bytes(), []byte(`"approvalStatus": "APPROVED"`)) || !bytes.Contains(stdout.Bytes(), []byte(`"applyDecision": "BLOCKED"`)) {
+	if !bytes.Contains(stdout.Bytes(), []byte(`"approvalStatus": "APPROVED"`)) || !bytes.Contains(stdout.Bytes(), []byte(`"applyDecision": "READY"`)) || !bytes.Contains(stdout.Bytes(), []byte(`"executionAvailable": true`)) {
 		t.Fatalf("approved preflight = %s", stdout.String())
 	}
 
@@ -952,6 +1405,118 @@ func makeManagedPlanWorkspace(t *testing.T) (string, string) {
 	return workspace, kubeconfig
 }
 
+// writeCLIInvalidM1Inventory remains syntactically safe and complete, but
+// deliberately omits k8s-1 from [kube_node]. This reaches the M1 topology
+// fail-closed branch after the normal read-only VM observation, yielding a
+// durable output contract test without invoking disruption checks or any
+// target-environment mutation.
+func writeCLIInvalidM1Inventory(t *testing.T, workspace string) {
+	t.Helper()
+	contents := []byte(`[all]
+k8s-1
+k8s-2
+k8s-3
+
+[kube_control_plane]
+k8s-1
+
+[etcd]
+k8s-1
+
+[kube_node]
+k8s-2
+k8s-3
+`)
+	path := filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newCLILifecyclePlan creates a fully valid actionable lifecycle Plan without
+// invoking the Application Service.  The CLI test uses it to prove that action
+// eligibility is decided by the application service, not by an action-wide
+// pre-TTY CLI rejection.
+func newCLILifecyclePlan(t *testing.T, action string, createdAt time.Time) upmplan.Plan {
+	t.Helper()
+	digest := cliDigest([]byte("m1-plan-only-cli-fixture"))
+	inventoryResult := upminventory.Result{
+		SemanticDigest: digest,
+		Nodes: []upminventory.Node{
+			{Name: "k8s-1", KubeControlPlane: true, Etcd: true, KubeNode: true},
+			{Name: "k8s-2", KubeNode: true},
+			{Name: "k8s-3", KubeNode: true},
+		},
+	}
+	binding, err := upmtopology.Bind(inventoryResult)
+	if err != nil {
+		t.Fatalf("bind lifecycle topology: %v", err)
+	}
+	safety := upmdisruption.Result{
+		Snapshot: upmdisruption.Snapshot{
+			Complete:          true,
+			TargetNode:        upmdisruption.NodeSnapshot{Name: "k8s-3", UID: "node-3", BootID: "boot-before-3", Ready: true},
+			TargetPods:        []upmdisruption.PodSnapshot{},
+			PersistentVolumes: []upmdisruption.PersistentVolumeSnapshot{},
+			PDBs:              []upmdisruption.PDBSnapshot{},
+			Counts:            upmdisruption.ResourceCounts{Nodes: 3},
+		},
+		Findings: []upmdisruption.Finding{},
+		Safe:     true,
+	}
+	safety.Digest, err = upmdisruption.ResultDigest(safety)
+	if err != nil {
+		t.Fatalf("digest disruption evidence: %v", err)
+	}
+	observed := vm.List{
+		Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "observed", KubernetesAPI: "reachable"},
+		Machines: []vm.Machine{
+			{
+				Name: "k8s-1", Index: 1, Expected: true, Managed: true, Role: upmtopology.RolePrimary,
+				Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtID: "11111111-1111-4111-8111-111111111111", LibvirtState: "running",
+				Identity:   vm.Identity{VagrantMachine: "k8s-1", DomainName: "fixture_k8s-1", LibvirtUUID: "11111111-1111-4111-8111-111111111111", KubernetesNode: "k8s-1", KubernetesNodeUID: "node-1"},
+				Kubernetes: vm.Kubernetes{Present: true, Ready: true, State: "ready", UID: "node-1", BootID: "boot-before-1"},
+			},
+			{
+				Name: "k8s-2", Index: 2, Expected: true, Managed: true, Role: upmtopology.RoleService,
+				Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtID: "22222222-2222-4222-8222-222222222222", LibvirtState: "running",
+				Identity:   vm.Identity{VagrantMachine: "k8s-2", DomainName: "fixture_k8s-2", LibvirtUUID: "22222222-2222-4222-8222-222222222222", KubernetesNode: "k8s-2", KubernetesNodeUID: "node-2"},
+				Kubernetes: vm.Kubernetes{Present: true, Ready: true, State: "ready", UID: "node-2", BootID: "boot-before-2"},
+			},
+			{
+				Name: "k8s-3", Index: 3, Expected: true, Managed: true, Role: upmtopology.RoleWorker,
+				Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtID: "33333333-3333-4333-8333-333333333333", LibvirtState: "running",
+				Identity:   vm.Identity{VagrantMachine: "k8s-3", DomainName: "fixture_k8s-3", LibvirtUUID: "33333333-3333-4333-8333-333333333333", KubernetesNode: "k8s-3", KubernetesNodeUID: "node-3"},
+				Kubernetes: vm.Kubernetes{Present: true, Ready: true, State: "ready", UID: "node-3", BootID: "boot-before-3"},
+				Sources:    map[string]string{"vagrant": "observed", "libvirt": "observed"},
+			},
+		},
+	}
+	input := upmplan.VMLifecycleInput{
+		EnvironmentID: "env-cli-plan-test", ConfigDigest: digest, ManagedStateDigest: digest, ObservedStateDigest: digest,
+		Observed: observed, Inventory: inventoryResult, Disruption: safety, Node: "k8s-3", Now: createdAt, TTL: upmplan.DefaultTTL,
+	}
+	var candidate upmplan.Plan
+	switch action {
+	case upmplan.ActionVMStop:
+		candidate, err = upmplan.NewVMStop(input)
+	case upmplan.ActionVMRestart:
+		candidate, err = upmplan.NewVMRestart(input)
+	default:
+		t.Fatalf("unexpected lifecycle action %q", action)
+	}
+	if err != nil {
+		t.Fatalf("create lifecycle Plan: %v", err)
+	}
+	if candidate.Disposition != upmplan.DispositionActionRequired || candidate.Maintenance == nil || !reflect.DeepEqual(candidate.Maintenance.Topology, binding) {
+		t.Fatalf("invalid lifecycle Plan fixture: %#v", candidate)
+	}
+	return candidate
+}
+
 func cliManagedTestAdoption() map[string]any {
 	return map[string]any{
 		"adoptedAt":     "2026-07-17T12:00:00Z",
@@ -986,10 +1551,29 @@ func newCLIPlanRunner(kubeconfig string) *cliPlanRunner {
 		results["virsh [domblklist "+uuid+" --details]"] = runner.Result{Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/" + name + ".img\n"}
 		results["vagrant [ssh-config "+name+"]"] = runner.Result{Stdout: fmt.Sprintf("HostName 192.168.100.%d\nPort 22\n", 100+index)}
 		if index != 3 {
-			results["vagrant [ssh "+name+" -c true]"] = runner.Result{}
+			results["vagrant [ssh "+name+" -c true]"] = runner.Result{Started: true, ExitCode: 0}
+		} else {
+			results["vagrant [ssh "+name+" -c true]"] = runner.Result{Started: true, ExitCode: 255}
 		}
 	}
 	return &cliPlanRunner{results: results}
+}
+
+func newCLIClusterRunner(kubeconfig string) *cliPlanRunner {
+	fixture := newCLIPlanRunner(kubeconfig)
+	fixture.results["vagrant [status --machine-readable]"] = runner.Result{Stdout: "1,k8s-1,state,running\n2,k8s-2,state,running\n3,k8s-3,state,running\n"}
+	fixture.results["virsh [domstate 33333333-3333-4333-8333-333333333333]"] = runner.Result{Stdout: "running\n"}
+	fixture.results["vagrant [ssh k8s-3 -c true]"] = runner.Result{Started: true, ExitCode: 0}
+	nodes := runner.Result{Stdout: `{"items":[{"metadata":{"name":"k8s-1","uid":"node-uid-1"},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.100.101"}]}},{"metadata":{"name":"k8s-2","uid":"node-uid-2"},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.100.102"}]}},{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.100.103"}]}}]}`}
+	fixture.results["kubectl [--kubeconfig "+kubeconfig+" get nodes -o json]"] = nodes
+	if canonical, err := filepath.EvalSymlinks(kubeconfig); err == nil {
+		fixture.results["kubectl [--kubeconfig "+filepath.Clean(canonical)+" get nodes -o json]"] = nodes
+	}
+	return fixture
+}
+
+func cliClusterInventory() string {
+	return "k8s-1 ansible_host=192.168.100.101\nk8s-2 ansible_host=192.168.100.102\nk8s-3 ansible_host=192.168.100.103\n\n[etcd]\nk8s-1\n[kube_control_plane]\nk8s-1\n[kube_node]\nk8s-1\nk8s-2\nk8s-3\n[k8s_cluster:children]\nkube_control_plane\nkube_node\n"
 }
 
 func assertNoCLIExecutionFields(t *testing.T, contents []byte) {

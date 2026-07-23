@@ -19,7 +19,8 @@
     "operationId",
     "claimedAt",
     "claimer",
-    "admissionBasis"
+    "admissionBasis",
+    "lockFencing"
   ],
   "properties": {
     "apiVersion": { "const": "upmctl.upm.io/v1alpha1" },
@@ -30,9 +31,9 @@
     "planDigest": { "$ref": "#/$defs/digest" },
     "approvalId": { "type": "string", "pattern": "^approval-[0-9a-f]{64}$" },
     "approvalDigest": { "$ref": "#/$defs/digest" },
-    "environmentId": { "type": "string", "minLength": 1, "maxLength": 256 },
-    "action": { "const": "vm.start" },
-    "scope": { "type": "string", "pattern": "^vm\\.start:k8s-[1-8]$" },
+    "environmentId": { "type": "string", "pattern": "^env-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" },
+    "action": { "enum": ["vm.start", "vm.stop", "vm.restart", "cluster.start", "cluster.stop", "cluster.restart"] },
+    "scope": { "type": "string", "pattern": "^(?:vm\\.(?:start|stop|restart):k8s-[1-8]|cluster\\.(?:start|stop|restart):cluster)$" },
     "basis": { "$ref": "#/$defs/basis" },
     "operationId": { "type": "string", "pattern": "^operation-[0-9a-f]{64}$" },
     "claimedAt": { "type": "string", "format": "date-time" },
@@ -48,7 +49,9 @@
       "properties": {
         "configDigest": { "$ref": "#/$defs/digest" },
         "managedStateDigest": { "$ref": "#/$defs/digest" },
-        "observedStateDigest": { "$ref": "#/$defs/digest" }
+        "observedStateDigest": { "$ref": "#/$defs/digest" },
+        "inventoryDigest": { "$ref": "#/$defs/digest" },
+        "disruptionDigest": { "$ref": "#/$defs/digest" }
       },
       "additionalProperties": false
     },
@@ -82,11 +85,69 @@
       "type": "object",
       "required": ["lockId", "token"],
       "properties": {
-        "lockId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "lockId": { "type": "string", "pattern": "^lock-[0-9a-f]{64}$" },
         "token": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "const": "vm.start" } }
+      },
+      "then": {
+        "properties": {
+          "scope": { "pattern": "^vm\\.start:k8s-[1-8]$" },
+          "basis": {
+            "properties": {
+              "inventoryDigest": false,
+              "disruptionDigest": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "const": "vm.stop" } }
+      },
+      "then": {
+        "properties": {
+          "scope": { "pattern": "^vm\\.stop:k8s-[1-8]$" },
+          "basis": { "required": ["inventoryDigest", "disruptionDigest"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "const": "vm.restart" } }
+      },
+      "then": {
+        "properties": {
+          "scope": { "pattern": "^vm\\.restart:k8s-[1-8]$" },
+          "basis": { "required": ["inventoryDigest", "disruptionDigest"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "enum": ["cluster.start", "cluster.stop", "cluster.restart"] } }
+      },
+      "then": {
+        "properties": {
+          "scope": { "pattern": "^cluster\\.(?:start|stop|restart):cluster$" },
+          "basis": {
+            "required": ["inventoryDigest"],
+            "properties": { "disruptionDigest": false }
+          }
+        }
+      }
+    }
+  ],
   "additionalProperties": false
 }

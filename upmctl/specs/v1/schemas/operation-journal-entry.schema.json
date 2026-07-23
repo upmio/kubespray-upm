@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upm.io/schemas/upmctl/v1alpha1/operation-journal-entry.schema.json",
+  "title": "upmctl immutable operation journal entry",
+  "description": "One create-only event file. sequence and previousEntryDigest form a contiguous hash chain; entryDigest covers every field except entryDigest itself.",
+  "type": "object",
+  "required": [
+    "apiVersion",
+    "kind",
+    "entryId",
+    "entryDigest",
+    "operationId",
+    "operationDigest",
+    "attempt",
+    "sequence",
+    "previousEntryDigest",
+    "recordedAt",
+    "payload"
+  ],
+  "properties": {
+    "apiVersion": { "const": "upmctl.upm.io/v1alpha1" },
+    "kind": { "const": "OperationJournalEntry" },
+    "entryId": { "type": "string", "pattern": "^event-[0-9a-f]{64}$" },
+    "entryDigest": { "$ref": "#/$defs/digest" },
+    "operationId": { "$ref": "#/$defs/operationId" },
+    "operationDigest": { "$ref": "#/$defs/digest" },
+    "attempt": { "type": "integer", "minimum": 1, "maximum": 4096 },
+    "sequence": { "type": "integer", "minimum": 1, "maximum": 4096 },
+    "previousEntryDigest": { "$ref": "#/$defs/digestOrNull" },
+    "recordedAt": { "type": "string", "format": "date-time" },
+    "payload": {
+      "oneOf": [
+        { "$ref": "#/$defs/claimRecorded" },
+        { "$ref": "#/$defs/stepRunning" },
+        { "$ref": "#/$defs/commandCompleted" },
+        { "$ref": "#/$defs/observationRecorded" },
+        { "$ref": "#/$defs/stepCompleted" },
+        { "$ref": "#/$defs/terminal" }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["sequence"],
+        "properties": { "sequence": { "const": 1 } }
+      },
+      "then": { "properties": { "previousEntryDigest": { "type": "null" } } },
+      "else": { "properties": { "previousEntryDigest": { "$ref": "#/$defs/digest" } } }
+    }
+  ],
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "digestOrNull": {
+      "oneOf": [
+        { "$ref": "#/$defs/digest" },
+        { "type": "null" }
+      ]
+    },
+    "operationId": { "type": "string", "pattern": "^operation-[0-9a-f]{64}$" },
+    "stepId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,127}$" },
+    "claimRecorded": {
+      "type": "object",
+      "required": ["type", "claimId", "claimDigest", "claimedAt"],
+      "properties": {
+        "type": { "const": "CLAIM_RECORDED" },
+        "claimId": { "type": "string", "pattern": "^claim-[0-9a-f]{64}$" },
+        "claimDigest": { "$ref": "#/$defs/digest" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "stepRunning": {
+      "type": "object",
+      "required": ["type", "stepId", "stepCode", "startedAt"],
+      "properties": {
+        "type": { "const": "STEP_RUNNING" },
+        "stepId": { "$ref": "#/$defs/stepId" },
+        "stepCode": { "enum": ["VM_START_NO_PROVISION", "VM_STOP_GRACEFUL", "NODE_CORDON", "NODE_DRAIN", "NODE_UNCORDON"] },
+        "startedAt": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "commandCompleted": {
+      "type": "object",
+      "required": [
+        "type",
+        "stepId",
+        "outcome",
+        "exitCode",
+        "stdoutDigest",
+        "stderrDigest",
+        "stdoutBytes",
+        "stderrBytes",
+        "stdoutTruncated",
+        "stderrTruncated",
+        "finishedAt"
+      ],
+      "properties": {
+        "type": { "const": "COMMAND_COMPLETED" },
+        "stepId": { "$ref": "#/$defs/stepId" },
+        "outcome": { "enum": ["EXITED", "START_ERROR", "TIMED_OUT", "SIGNALED", "UNKNOWN"] },
+        "exitCode": {
+          "oneOf": [
+            { "type": "integer", "minimum": 0, "maximum": 255 },
+            { "type": "null" }
+          ]
+        },
+        "stdoutDigest": { "$ref": "#/$defs/digest" },
+        "stderrDigest": { "$ref": "#/$defs/digest" },
+        "stdoutBytes": { "type": "integer", "minimum": 0, "maximum": 1048576 },
+        "stderrBytes": { "type": "integer", "minimum": 0, "maximum": 1048576 },
+        "stdoutTruncated": { "type": "boolean" },
+        "stderrTruncated": { "type": "boolean" },
+        "finishedAt": { "type": "string", "format": "date-time" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["outcome"],
+            "properties": { "outcome": { "const": "EXITED" } }
+          },
+          "then": {
+            "properties": { "exitCode": { "type": "integer", "minimum": 0, "maximum": 255 } }
+          },
+          "else": {
+            "properties": { "exitCode": { "type": "null" } }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "observationRecorded": {
+      "type": "object",
+      "required": ["type", "phase", "observedAt", "observedStateDigest", "observationComplete", "target"],
+      "properties": {
+        "type": { "const": "OBSERVATION_RECORDED" },
+        "phase": { "enum": ["PRE_EXECUTION", "POST_EXECUTION", "RECOVERY"] },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "observedStateDigest": { "$ref": "#/$defs/digest" },
+        "observationComplete": { "type": "boolean" },
+        "target": { "$ref": "#/$defs/targetObservation" },
+        "recoveryFencing": { "$ref": "#/$defs/fencing" }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["phase"], "properties": { "phase": { "const": "RECOVERY" } } },
+          "then": { "required": ["recoveryFencing"] },
+          "else": { "properties": { "recoveryFencing": false } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "stepCompleted": {
+      "type": "object",
+      "required": ["type", "stepId", "observationDigest", "receiptDigest", "completedAt"],
+      "properties": {
+        "type": { "const": "STEP_COMPLETED" },
+        "stepId": { "$ref": "#/$defs/stepId" },
+        "observationDigest": { "$ref": "#/$defs/digest" },
+        "receiptDigest": { "$ref": "#/$defs/digest" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "targetObservation": {
+      "type": "object",
+      "required": [
+        "name",
+        "health",
+        "vagrantState",
+        "libvirtState",
+        "sshState",
+        "kubernetesState",
+        "nodeReady",
+        "cniHealthy",
+        "criticalDaemonSetsHealthy",
+        "libvirtUUID",
+        "kubernetesNodeUID",
+        "internalIP"
+      ],
+      "properties": {
+        "name": { "type": "string", "pattern": "^k8s-[2-8]$" },
+        "health": { "enum": ["RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN"] },
+        "vagrantState": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "libvirtState": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sshState": { "enum": ["reachable", "unavailable", "unknown", "not-applicable"] },
+        "kubernetesState": { "enum": ["ready", "not-ready", "missing", "unavailable", "unknown"] },
+        "nodeReady": { "$ref": "#/$defs/booleanOrNull" },
+        "cniHealthy": { "$ref": "#/$defs/booleanOrNull" },
+        "criticalDaemonSetsHealthy": { "$ref": "#/$defs/booleanOrNull" },
+        "libvirtUUID": { "$ref": "#/$defs/nonEmptyStringOrNull" },
+        "kubernetesNodeUID": { "$ref": "#/$defs/nonEmptyStringOrNull" },
+        "internalIP": {
+          "oneOf": [
+            { "type": "string", "format": "ipv4" },
+            { "type": "null" }
+          ]
+        },
+        "nodeUnschedulable": { "$ref": "#/$defs/booleanOrNull" },
+        "bootId": { "$ref": "#/$defs/nonEmptyStringOrNull" },
+        "workloadsDrained": { "$ref": "#/$defs/booleanOrNull" },
+        "drainEvidenceDigest": { "$ref": "#/$defs/digestOrNull" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["workloadsDrained"],
+            "properties": { "workloadsDrained": { "const": true } }
+          },
+          "then": { "required": ["drainEvidenceDigest"], "properties": { "drainEvidenceDigest": { "$ref": "#/$defs/digest" } } }
+        },
+        {
+          "if": {
+            "required": ["drainEvidenceDigest"],
+            "properties": { "workloadsDrained": { "type": "null" } }
+          },
+          "then": false
+        }
+      ],
+      "additionalProperties": false
+    },
+    "terminal": {
+      "type": "object",
+      "required": ["type", "status", "sideEffectState", "reasonCode", "message", "completedAt", "evidence"],
+      "properties": {
+        "type": { "const": "OPERATION_TERMINAL" },
+        "status": { "enum": ["SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED", "CANCELLED"] },
+        "sideEffectState": { "enum": ["NOT_STARTED", "STARTED", "MAY_HAVE_STARTED"] },
+        "reasonCode": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "evidence": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+        }
+      },
+      "additionalProperties": false
+    },
+    "booleanOrNull": {
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "null" }
+      ]
+    },
+    "nonEmptyStringOrNull": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 512 },
+        { "type": "null" }
+      ]
+    },
+    "fencing": {
+      "type": "object",
+      "required": ["lockId", "token"],
+      "properties": {
+        "lockId": { "type": "string", "pattern": "^lock-[0-9a-f]{64}$" },
+        "token": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

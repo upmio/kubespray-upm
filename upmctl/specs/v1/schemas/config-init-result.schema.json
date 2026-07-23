@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upm.io/schemas/upmctl/v1alpha1/config-init-result.schema.json",
+  "title": "upmctl config init result data",
+  "type": "object",
+  "required": ["disposition", "path", "configDigest", "summary", "secretReferences"],
+  "properties": {
+    "disposition": { "const": "CREATED" },
+    "path": { "type": "string", "minLength": 1 },
+    "configDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "summary": {
+      "type": "object",
+      "required": ["environmentId", "nodeCount", "totalCPU", "totalMemoryMiB", "totalDataDiskGiB", "networkMode", "cni", "kubernetesVersion", "secretReferenceCount"],
+      "properties": {
+        "environmentId": { "type": "string" },
+        "nodeCount": { "type": "integer", "minimum": 3, "maximum": 8 },
+        "totalCPU": { "type": "integer", "minimum": 1 },
+        "totalMemoryMiB": { "type": "integer", "minimum": 2048 },
+        "totalDataDiskGiB": { "type": "integer", "minimum": 0 },
+        "networkMode": { "enum": ["nat", "bridge"] },
+        "cni": { "enum": ["calico", "cilium"] },
+        "kubernetesVersion": { "type": "string" },
+        "secretReferenceCount": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "secretReferences": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["field", "provider", "key", "pathBasename"],
+        "properties": {
+          "field": { "enum": ["/spec/proxy/httpProxyRef", "/spec/proxy/httpsProxyRef"] },
+          "provider": { "const": "localFile" },
+          "key": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$" },
+          "pathBasename": { "type": "string", "minLength": 1, "pattern": "^[^/\\u0000\\r\\n]+$" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

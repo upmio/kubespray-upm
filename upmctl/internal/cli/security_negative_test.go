@@ -74,6 +74,28 @@ func TestUnknownCommandRuntimeLogDoesNotCopyUserInput(t *testing.T) {
 	}
 }
 
+func TestLifecyclePlanRuntimeLogUsesCanonicalPathWithoutNodeValue(t *testing.T) {
+	secretNode := "customer-secret-node-987654"
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	for _, action := range []string{"stop", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			command := New(app.New(noOpRunner{}), &stdout, &stderr)
+			code := command.Run([]string{"plan", "vm", action, "--node", secretNode, "--output", "json", "--log-file", logPath})
+			if code != 2 || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_USAGE")) {
+				t.Fatalf("Run(plan vm %s) exit=%d stdout=%s stderr=%s", action, code, stdout.String(), stderr.String())
+			}
+			contents, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(contents, []byte(secretNode)) || !bytes.Contains(contents, []byte(`"command":"plan vm `+action+`"`)) {
+				t.Fatalf("unsafe lifecycle plan runtime log: %s", contents)
+			}
+		})
+	}
+}
+
 func TestVMObservationTimeoutReturnsStableInterruptedError(t *testing.T) {
 	workspace, _ := makeManagedPlanWorkspace(t)
 	blockingRunner := cliRunnerFunc(func(ctx context.Context, _ runner.Command) (runner.Result, error) {
@@ -132,12 +154,10 @@ func TestUnsupportedOperationsFailClosedWithoutRunnerCalls(t *testing.T) {
 	tests := [][]string{
 		{"vm", "stop", "k8s-3"},
 		{"vm", "restart", "k8s-3"},
-		{"plan", "vm", "stop", "--node", "k8s-3"},
 		{"node", "add", "--node", "k8s-6"},
 		{"node", "remove", "--node", "k8s-5"},
 		{"addon", "install", "prometheus"},
 		{"operation", "list"},
-		{"apply", "--plan-id", "plan-" + strings.Repeat("b", 64)},
 	}
 	for _, args := range tests {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
@@ -152,5 +172,17 @@ func TestUnsupportedOperationsFailClosedWithoutRunnerCalls(t *testing.T) {
 				t.Fatalf("Run(%v) invoked %d external commands", args, counting.calls)
 			}
 		})
+	}
+}
+
+func TestClusterPlanFailsClosedWithoutManagedEnvironmentOrRunnerCalls(t *testing.T) {
+	counting := &cliCountingRunner{}
+	var stdout, stderr bytes.Buffer
+	command := New(app.New(counting), &stdout, &stderr)
+	if exitCode := command.Run([]string{"plan", "cluster", "stop", "--output", "json"}); exitCode != 3 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_WORKSPACE_UNTRUSTED")) {
+		t.Fatalf("cluster plan exit=%d stdout=%s stderr=%s", exitCode, stdout.String(), stderr.String())
+	}
+	if counting.calls != 0 {
+		t.Fatalf("cluster plan invoked %d external commands", counting.calls)
 	}
 }

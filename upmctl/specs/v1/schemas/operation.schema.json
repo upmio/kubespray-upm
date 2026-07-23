@@ -1,35 +1,431 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://upm.io/schemas/upmctl/v1alpha1/operation.schema.json",
-  "title": "upmctl operation",
+  "title": "upmctl immutable operation intent",
+  "description": "Immutable intent persisted before a PlanClaim and before any external side effect. Mutable execution state is derived only from operation-journal-entry artifacts.",
   "type": "object",
-  "required": ["operationId", "planId", "status", "updatedAt", "observedStateDigest", "journal", "cancelRequested"],
+  "required": [
+    "apiVersion",
+    "kind",
+    "operationId",
+    "operationDigest",
+    "createdAt",
+    "requestId",
+    "cliVersion",
+    "planBinding",
+    "approvalBinding",
+    "claimBinding",
+    "environmentBinding",
+    "action",
+    "riskLevel",
+    "scope",
+    "target",
+    "basis",
+    "baseline",
+    "fencing",
+    "executor",
+    "recoveryPolicy"
+  ],
   "properties": {
-    "operationId": { "type": "string", "minLength": 1 },
-    "planId": { "type": "string", "minLength": 1 },
-    "status": {
-      "enum": ["PLANNED", "AWAITING_APPROVAL", "RUNNING", "SUCCEEDED", "NOOP", "PARTIAL", "BLOCKED", "FAILED", "INTERRUPTED", "CANCELLED"]
+    "apiVersion": { "const": "upmctl.upm.io/v1alpha1" },
+    "kind": { "const": "Operation" },
+    "operationId": { "$ref": "#/$defs/operationId" },
+    "operationDigest": { "$ref": "#/$defs/digest" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "cliVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "planBinding": {
+      "type": "object",
+      "required": ["planId", "planDigest"],
+      "properties": {
+        "planId": { "type": "string", "pattern": "^plan-[0-9a-f]{64}$" },
+        "planDigest": { "$ref": "#/$defs/digest" }
+      },
+      "additionalProperties": false
     },
-    "updatedAt": { "type": "string", "format": "date-time" },
-    "observedStateDigest": { "type": "string", "minLength": 1 },
-    "lastCompletedStep": { "type": "string" },
-    "message": { "type": "string" },
-    "cancelRequested": { "type": "boolean" },
-    "recoveryObservation": { "type": "object" },
-    "failureEvidence": { "type": "array", "items": { "type": "string" } },
-    "journal": {
+    "approvalBinding": {
+      "type": "object",
+      "required": ["approvalId", "approvalDigest"],
+      "properties": {
+        "approvalId": { "type": "string", "pattern": "^approval-[0-9a-f]{64}$" },
+        "approvalDigest": { "$ref": "#/$defs/digest" }
+      },
+      "additionalProperties": false
+    },
+    "claimBinding": {
+      "type": "object",
+      "required": ["claimId", "claimDigest", "claimedAt"],
+      "properties": {
+        "claimId": { "type": "string", "pattern": "^claim-[0-9a-f]{64}$" },
+        "claimDigest": { "$ref": "#/$defs/digest" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "environmentBinding": {
+      "type": "object",
+      "required": ["environmentId", "workspaceDigest", "managedEnvironmentDigest"],
+      "properties": {
+        "environmentId": { "type": "string", "pattern": "^env-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" },
+        "workspaceDigest": { "$ref": "#/$defs/digest" },
+        "managedEnvironmentDigest": { "$ref": "#/$defs/digest" }
+      },
+      "additionalProperties": false
+    },
+    "action": { "enum": ["vm.start", "vm.stop", "vm.restart", "cluster.start", "cluster.stop", "cluster.restart"] },
+    "riskLevel": { "enum": ["R1", "R2", "R3"] },
+    "scope": { "type": "string", "pattern": "^(?:vm\\.(?:start|stop|restart):k8s-[2-8]|cluster\\.(?:start|stop|restart):cluster)$" },
+    "target": { "oneOf": [{ "$ref": "#/$defs/vmTarget" }, { "$ref": "#/$defs/clusterTarget" }] },
+    "basis": { "$ref": "#/$defs/basis" },
+    "baseline": { "$ref": "#/$defs/baseline" },
+    "fencing": { "$ref": "#/$defs/fencing" },
+    "executor": {
+      "oneOf": [
+        { "$ref": "#/$defs/vmStartExecutor" },
+        { "$ref": "#/$defs/lifecycleWorkflowExecutor" },
+        { "$ref": "#/$defs/clusterWorkflowExecutor" }
+      ]
+    },
+    "workflow": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["stepId", "status", "timestamp"],
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/workflowStep" }
+    },
+    "recoveryPolicy": {
+      "type": "object",
+      "required": ["ordinaryApplyReplay", "automaticStopOnFailure", "resumeRequiredStatuses"],
+      "properties": {
+        "ordinaryApplyReplay": { "const": false },
+        "automaticStopOnFailure": { "const": false },
+        "resumeRequiredStatuses": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 2,
+          "items": { "enum": ["PARTIAL", "INTERRUPTED"] }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "action": { "const": "vm.start" } }, "required": ["action"] },
+      "then": {
         "properties": {
-          "stepId": { "type": "string" },
-          "status": { "enum": ["PENDING", "RUNNING", "SUCCEEDED", "SKIPPED", "FAILED", "INTERRUPTED"] },
-          "timestamp": { "type": "string", "format": "date-time" },
-          "evidence": { "type": "array", "items": { "type": "string" } }
-        },
-        "additionalProperties": false
+          "riskLevel": { "const": "R1" },
+          "scope": { "pattern": "^vm\\.start:k8s-[3-8]$" },
+          "target": {
+            "properties": {
+              "name": { "pattern": "^k8s-[3-8]$" },
+              "role": { "const": "worker" },
+              "vagrantMachine": { "pattern": "^k8s-[3-8]$" },
+              "kubernetesNodeName": { "pattern": "^k8s-[3-8]$" },
+              "initialHealth": { "const": "STOPPED" },
+              "initialBootId": false
+            }
+          },
+          "basis": {
+            "not": { "required": ["inventoryDigest"] }
+          },
+          "executor": {
+            "properties": {
+              "kind": { "const": "VAGRANT_LIBVIRT_VM_START" },
+              "arguments": {
+                "minItems": 4,
+                "maxItems": 4,
+                "prefixItems": [
+                  { "const": "up" },
+                  { "type": "string", "pattern": "^k8s-[3-8]$" },
+                  { "const": "--provider=libvirt" },
+                  { "const": "--no-provision" }
+                ],
+                "items": false
+              }
+            }
+          },
+          "workflow": false,
+          "recoveryPolicy": {
+            "properties": {
+              "resumeRequiredStatuses": {
+                "minItems": 2,
+                "maxItems": 2,
+                "prefixItems": [
+                  { "const": "PARTIAL" },
+                  { "const": "INTERRUPTED" }
+                ],
+                "items": false
+              }
+            }
+          }
+        }
       }
+    },
+    {
+      "if": { "properties": { "action": { "enum": ["vm.stop", "vm.restart"] } }, "required": ["action"] },
+      "then": {
+        "required": ["workflow"],
+        "properties": {
+          "riskLevel": { "const": "R2" },
+          "scope": { "pattern": "^vm\\.(?:stop|restart):k8s-[3-8]$" },
+          "target": {
+            "properties": {
+              "name": { "pattern": "^k8s-[3-8]$" },
+              "role": { "const": "worker" },
+              "vagrantMachine": { "pattern": "^k8s-[3-8]$" },
+              "kubernetesNodeName": { "pattern": "^k8s-[3-8]$" },
+              "initialHealth": { "const": "RUNNING_HEALTHY" }
+            }
+          },
+          "basis": { "required": ["inventoryDigest", "disruptionDigest"] },
+          "executor": {
+            "properties": {
+              "kind": { "const": "VAGRANT_LIBVIRT_VM_WORKFLOW" },
+              "arguments": { "maxItems": 0 }
+            }
+          },
+          "recoveryPolicy": {
+            "properties": {
+              "resumeRequiredStatuses": { "maxItems": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "vm.restart" } }, "required": ["action"] },
+      "then": {
+        "properties": {
+          "target": { "required": ["initialBootId"] },
+          "workflow": {
+            "minItems": 5,
+            "maxItems": 5,
+            "prefixItems": [
+              { "properties": { "stepCode": { "const": "NODE_CORDON" }, "commandKind": { "const": "KUBERNETES_NODE_CORDON" } } },
+              { "properties": { "stepCode": { "const": "NODE_DRAIN" }, "commandKind": { "const": "KUBERNETES_NODE_DRAIN" } } },
+              { "properties": { "stepCode": { "const": "VM_STOP_GRACEFUL" }, "commandKind": { "const": "VAGRANT_LIBVIRT_VM_STOP" } } },
+              { "properties": { "stepCode": { "const": "VM_START_NO_PROVISION" }, "commandKind": { "const": "VAGRANT_LIBVIRT_VM_START" } } },
+              { "properties": { "stepCode": { "const": "NODE_UNCORDON" }, "commandKind": { "const": "KUBERNETES_NODE_UNCORDON" } } }
+            ],
+            "items": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "vm.stop" } }, "required": ["action"] },
+      "then": {
+        "properties": {
+          "target": { "properties": { "initialBootId": false } },
+          "workflow": {
+            "minItems": 3,
+            "maxItems": 3,
+            "prefixItems": [
+              { "properties": { "stepCode": { "const": "NODE_CORDON" }, "commandKind": { "const": "KUBERNETES_NODE_CORDON" } } },
+              { "properties": { "stepCode": { "const": "NODE_DRAIN" }, "commandKind": { "const": "KUBERNETES_NODE_DRAIN" } } },
+              { "properties": { "stepCode": { "const": "VM_STOP_GRACEFUL" }, "commandKind": { "const": "VAGRANT_LIBVIRT_VM_STOP" } } }
+            ],
+            "items": false
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "enum": ["cluster.start", "cluster.stop", "cluster.restart"] } }, "required": ["action"] },
+      "then": {
+        "required": ["workflow"],
+        "properties": {
+          "riskLevel": { "const": "R3" },
+          "scope": { "pattern": "^cluster\\.(?:start|stop|restart):cluster$" },
+          "target": { "$ref": "#/$defs/clusterTarget" },
+          "basis": { "required": ["inventoryDigest"], "properties": { "disruptionDigest": false } },
+          "executor": { "$ref": "#/$defs/clusterWorkflowExecutor" },
+          "recoveryPolicy": { "properties": { "resumeRequiredStatuses": { "maxItems": 0 } } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "operationId": { "type": "string", "pattern": "^operation-[0-9a-f]{64}$" },
+    "vmTarget": {
+      "type": "object",
+      "required": ["kind", "name", "role", "vagrantMachine", "libvirtUUID", "kubernetesNodeName", "kubernetesNodeUID", "internalIP", "initialHealth"],
+      "properties": {
+        "kind": { "const": "VirtualMachine" }, "name": { "type": "string", "pattern": "^k8s-[2-8]$" }, "role": { "enum": ["worker", "service"] },
+        "vagrantMachine": { "type": "string", "pattern": "^k8s-[2-8]$" }, "libvirtUUID": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+        "kubernetesNodeName": { "type": "string", "pattern": "^k8s-[2-8]$" }, "kubernetesNodeUID": { "type": "string", "minLength": 1, "maxLength": 512 }, "internalIP": { "type": "string", "format": "ipv4" },
+        "initialHealth": { "enum": ["STOPPED", "RUNNING_HEALTHY", "RUNNING_DEGRADED"] }, "initialBootId": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }, "additionalProperties": false
+    },
+    "clusterTarget": {
+      "type": "object",
+      "required": ["kind", "name", "role", "vagrantMachine", "libvirtUUID", "kubernetesNodeName", "kubernetesNodeUID", "internalIP", "initialHealth"],
+      "properties": {
+        "kind": { "const": "Cluster" }, "name": { "const": "cluster" }, "role": { "const": "cluster" }, "vagrantMachine": { "const": "" }, "libvirtUUID": { "const": "" },
+        "kubernetesNodeName": { "type": "null" }, "kubernetesNodeUID": { "type": "null" }, "internalIP": { "const": "" }, "initialHealth": { "const": "" }, "initialBootId": false
+      }, "additionalProperties": false
+    },
+    "vmStartExecutor": {
+      "type": "object",
+      "required": ["kind", "executablePathDigest", "arguments", "workingDirectoryDigest", "environmentPolicy", "executionTimeoutSeconds", "postconditionTimeoutSeconds"],
+      "properties": {
+        "kind": { "const": "VAGRANT_LIBVIRT_VM_START" },
+        "executablePathDigest": { "$ref": "#/$defs/digest" },
+        "arguments": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4,
+          "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+        },
+        "workingDirectoryDigest": { "$ref": "#/$defs/digest" },
+        "environmentPolicy": { "const": "CLEAN_ALLOWLIST" },
+        "executionTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "postconditionTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      },
+      "additionalProperties": false
+    },
+    "lifecycleWorkflowExecutor": {
+      "type": "object",
+      "required": ["kind", "lifecycleBinding"],
+      "properties": {
+        "kind": { "const": "VAGRANT_LIBVIRT_VM_WORKFLOW" },
+        "lifecycleBinding": { "$ref": "#/$defs/lifecycleExecutionBinding" }
+      },
+      "additionalProperties": false
+    },
+    "clusterWorkflowExecutor": {
+      "type": "object",
+      "required": ["kind", "clusterBinding"],
+      "properties": { "kind": { "const": "VAGRANT_LIBVIRT_VM_WORKFLOW" }, "clusterBinding": { "$ref": "#/$defs/clusterExecutionBinding" } },
+      "additionalProperties": false
+    },
+    "clusterExecutionBinding": {
+      "type": "object",
+      "required": ["vagrantExecutablePathDigest", "workspaceDigest", "vagrantEnvironmentPolicy", "haltExecutionTimeoutSeconds", "startExecutionTimeoutSeconds", "postconditionTimeoutSeconds"],
+      "properties": {
+        "vagrantExecutablePathDigest": { "$ref": "#/$defs/digest" }, "workspaceDigest": { "$ref": "#/$defs/digest" }, "vagrantEnvironmentPolicy": { "const": "CLEAN_ALLOWLIST_VAGRANT_V1" },
+        "haltExecutionTimeoutSeconds": { "const": 300 }, "startExecutionTimeoutSeconds": { "const": 1800 }, "postconditionTimeoutSeconds": { "const": 600 }
+      }, "additionalProperties": false
+    },
+    "lifecycleExecutionBinding": {
+      "type": "object",
+      "required": ["vagrantExecutablePathDigest", "kubectlExecutablePathDigest", "kubeconfigPathDigest", "workspaceDigest", "vagrantEnvironmentPolicy", "kubectlEnvironmentPolicy", "timeoutPolicy"],
+      "properties": {
+        "vagrantExecutablePathDigest": { "$ref": "#/$defs/digest" },
+        "kubectlExecutablePathDigest": { "$ref": "#/$defs/digest" },
+        "kubeconfigPathDigest": { "$ref": "#/$defs/digest" },
+        "workspaceDigest": { "$ref": "#/$defs/digest" },
+        "vagrantEnvironmentPolicy": { "const": "CLEAN_ALLOWLIST_VAGRANT_V1" },
+        "kubectlEnvironmentPolicy": { "const": "CLEAN_ALLOWLIST_KUBECTL_V1" },
+        "timeoutPolicy": { "$ref": "#/$defs/lifecycleTimeoutPolicy" }
+      },
+      "additionalProperties": false
+    },
+    "lifecycleTimeoutPolicy": {
+      "type": "object",
+      "required": ["cordonExecutionTimeoutSeconds", "drainExecutionTimeoutSeconds", "haltExecutionTimeoutSeconds", "startExecutionTimeoutSeconds", "uncordonExecutionTimeoutSeconds", "postconditionTimeoutSeconds"],
+      "properties": {
+        "cordonExecutionTimeoutSeconds": { "const": 120 },
+        "drainExecutionTimeoutSeconds": { "const": 600 },
+        "haltExecutionTimeoutSeconds": { "const": 300 },
+        "startExecutionTimeoutSeconds": { "const": 1800 },
+        "uncordonExecutionTimeoutSeconds": { "const": 120 },
+        "postconditionTimeoutSeconds": { "const": 600 }
+      },
+      "additionalProperties": false
+    },
+    "nonEmptyStringOrNull": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 512 },
+        { "type": "null" }
+      ]
+    },
+    "basis": {
+      "type": "object",
+      "required": ["configDigest", "managedStateDigest", "observedStateDigest"],
+      "properties": {
+        "configDigest": { "$ref": "#/$defs/digest" },
+        "managedStateDigest": { "$ref": "#/$defs/digest" },
+        "observedStateDigest": { "$ref": "#/$defs/digest" },
+        "inventoryDigest": { "$ref": "#/$defs/digest" },
+        "disruptionDigest": { "$ref": "#/$defs/digest" }
+      },
+      "additionalProperties": false
+    },
+    "baseline": {
+      "type": "object",
+      "required": ["sourcesComplete", "sourcesDigest", "environmentFindingsDigest", "vms"],
+      "properties": {
+        "sourcesComplete": { "const": true },
+        "sourcesDigest": { "$ref": "#/$defs/digest" },
+        "environmentFindingsDigest": { "$ref": "#/$defs/digest" },
+        "vms": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/baselineVM" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "baselineVM": {
+      "type": "object",
+      "required": ["name", "libvirtUUID", "health", "vagrantState", "libvirtState", "kubernetesNodeName", "kubernetesNodeUID", "internalIP", "cordoned", "disksDigest", "machineDigest", "vmStartStaticDigest", "vmLifecycleStaticDigest"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^k8s-[1-8]$" },
+        "libvirtUUID": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+        "health": { "enum": ["RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN"] },
+        "vagrantState": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "libvirtState": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kubernetesNodeName": { "$ref": "#/$defs/nonEmptyStringOrNull" },
+        "kubernetesNodeUID": { "$ref": "#/$defs/nonEmptyStringOrNull" },
+        "internalIP": {
+          "oneOf": [
+            { "type": "string", "format": "ipv4" },
+            { "type": "null" }
+          ]
+        },
+        "cordoned": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "null" }
+          ]
+        },
+        "disksDigest": { "$ref": "#/$defs/digest" },
+        "machineDigest": { "$ref": "#/$defs/digest" },
+        "vmStartStaticDigest": { "$ref": "#/$defs/digest" },
+        "vmLifecycleStaticDigest": { "$ref": "#/$defs/digest" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kubernetesNodeName": { "type": "null" } } },
+          "then": { "properties": { "kubernetesNodeUID": { "type": "null" }, "internalIP": { "type": "null" }, "cordoned": { "type": "null" } } },
+          "else": { "properties": { "kubernetesNodeUID": { "type": "string" }, "internalIP": { "type": "string", "format": "ipv4" }, "cordoned": { "type": "boolean" } } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "fencing": {
+      "type": "object",
+      "required": ["lockId", "token"],
+      "properties": {
+        "lockId": { "type": "string", "pattern": "^lock-[0-9a-f]{64}$" },
+        "token": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "workflowStep": {
+      "type": "object",
+      "required": ["stepId", "stepCode", "commandKind", "requiredReceipt"],
+      "properties": {
+        "stepId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,127}$" },
+        "stepCode": { "enum": ["NODE_CORDON", "NODE_DRAIN", "VM_STOP_GRACEFUL", "VM_START_NO_PROVISION", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION"] },
+        "commandKind": { "enum": ["KUBERNETES_NODE_CORDON", "KUBERNETES_NODE_DRAIN", "VAGRANT_LIBVIRT_VM_STOP", "VAGRANT_LIBVIRT_VM_START", "KUBERNETES_NODE_UNCORDON"] },
+        "resource": { "type": "string", "pattern": "^k8s-[1-8]$" },
+        "requiredReceipt": { "const": "COMMAND_COMPLETED" }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

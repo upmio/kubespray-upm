@@ -14,10 +14,11 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/admission"
 	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	upmdigest "github.com/upmio/kubespray-upm/upmctl/internal/digest"
+	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
 )
 
-func TestApprovalApplicationLifecycleRemainsNonExecutable(t *testing.T) {
+func TestApprovalApplicationLifecycleBecomesReadyForSupportedWorker(t *testing.T) {
 	workspace, kubeconfig := managedPlanWorkspace(t)
 	createdAt := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
 	created, appErr := New(newPlanFixtureRunner(kubeconfig)).PlanVMStart(context.Background(), workspace, workspace, "k8s-3", createdAt)
@@ -66,7 +67,7 @@ func TestApprovalApplicationLifecycleRemainsNonExecutable(t *testing.T) {
 		t.Fatalf("GetApproval() error = %#v", appErr)
 	}
 	if inspection.Kind != "ApprovalInspection" || inspection.Status != readiness.ApprovalApproved ||
-		inspection.Revocation != nil || inspection.ExecutionAvailable {
+		inspection.Revocation != nil || inspection.Claim != nil || inspection.ExecutionAvailable {
 		t.Fatalf("approved inspection = %#v", inspection)
 	}
 	items, appErr := New(&countingRunner{}).ListApprovals(workspace, workspace, created.PlanID, grantAt.Add(time.Minute))
@@ -79,7 +80,7 @@ func TestApprovalApplicationLifecycleRemainsNonExecutable(t *testing.T) {
 		t.Fatalf("approved PreflightPlan() error = %#v", appErr)
 	}
 	if approvedPreflight.PreflightStatus != readiness.PreflightPassed || approvedPreflight.ApprovalStatus != readiness.ApprovalApproved ||
-		approvedPreflight.ApplyDecision != readiness.ApplyDecisionBlocked || approvedPreflight.ExecutionAvailable {
+		approvedPreflight.ApplyDecision != readiness.ApplyDecisionReady || !approvedPreflight.ExecutionAvailable {
 		t.Fatalf("approved preflight = %#v", approvedPreflight)
 	}
 
@@ -118,6 +119,61 @@ func TestApprovalApplicationLifecycleRemainsNonExecutable(t *testing.T) {
 	if _, appErr := New(&countingRunner{}).RevokeApproval(workspace, workspace, granted.ApprovalID, evidence, fixedClock(revokedAt.Add(time.Minute))); appErr == nil || appErr.Code != "UPMCTL_APPROVAL_REVOKED" {
 		t.Fatalf("second RevokeApproval error = %#v, want UPMCTL_APPROVAL_REVOKED", appErr)
 	}
+}
+
+func TestClusterApprovalRecordsHumanIntentButNeverEnablesApply(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	now := time.Date(2026, 7, 22, 1, 2, 3, 0, time.UTC)
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	created, appErr := New(newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)).PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStop, now)
+	if appErr != nil {
+		t.Fatalf("PlanClusterLifecycle() error = %#v", appErr)
+	}
+	if created.RiskLevel != "R3" || created.Target.Kind != "Cluster" || created.Target.Name != "cluster" {
+		t.Fatalf("cluster plan = %#v", created)
+	}
+
+	preparedRunner := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	prepared, appErr := New(preparedRunner).PrepareApproval(context.Background(), workspace, workspace, created.PlanID, fixedClock(now.Add(time.Minute)))
+	if appErr != nil {
+		t.Fatalf("PrepareApproval(cluster) error = %#v", appErr)
+	}
+	if prepared.Preflight.PreflightStatus != readiness.PreflightPassed || prepared.Preflight.ApprovalStatus != readiness.ApprovalMissing || prepared.Preflight.ApplyDecision != readiness.ApplyDecisionBlocked || prepared.Preflight.ExecutionAvailable || prepared.Preflight.Cluster == nil || prepared.Preflight.Cluster.PowerState != "RUNNING" {
+		t.Fatalf("cluster approval preparation = %#v", prepared)
+	}
+	if !hasPreflightBlocker(prepared.Preflight.Blockers, readiness.CodePlanOnlyCapability) {
+		t.Fatalf("cluster preflight blockers = %#v, want executor capability boundary", prepared.Preflight.Blockers)
+	}
+	assertReadOnlyCommands(t, preparedRunner.commands)
+
+	grantedRunner := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	granted, appErr := New(grantedRunner).GrantApproval(context.Background(), workspace, workspace, created.PlanID, approvalEvidence(t, "approved cluster maintenance window"), fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("GrantApproval(cluster) error = %#v", appErr)
+	}
+	if granted.PlanID != created.PlanID || granted.RiskLevel != "R3" || granted.ApprovalScope != created.ApprovalScope {
+		t.Fatalf("cluster approval = %#v", granted)
+	}
+	assertReadOnlyCommands(t, grantedRunner.commands)
+
+	approvedRunner := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	approved, appErr := New(approvedRunner).PreflightPlan(context.Background(), workspace, workspace, created.PlanID, fixedClock(now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("PreflightPlan(cluster approval) error = %#v", appErr)
+	}
+	if approved.PreflightStatus != readiness.PreflightPassed || approved.ApprovalStatus != readiness.ApprovalApproved || approved.ApplyDecision != readiness.ApplyDecisionBlocked || approved.ExecutionAvailable {
+		t.Fatalf("approved cluster preflight = %#v", approved)
+	}
+	assertReadOnlyCommands(t, approvedRunner.commands)
+}
+
+func hasPreflightBlocker(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestGrantApprovalRechecksExpiryAfterPreflight(t *testing.T) {
@@ -199,7 +255,7 @@ func TestRevokeApprovalRecognizesClaimConflict(t *testing.T) {
 		PlanValidation: admission.AdmissionPlanValid, ApprovalValidation: admission.AdmissionApprovalApproved,
 		EnvironmentValidation: admission.AdmissionEnvironmentMatch, DriftValidation: admission.AdmissionDriftMatch,
 		CheckedAt: claimAt.Add(-time.Second).Format(time.RFC3339Nano),
-	}, nil, claimAt)
+	}, &admission.LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, claimAt)
 	if err != nil {
 		t.Fatalf("NewPlanClaim() error = %v", err)
 	}
@@ -214,8 +270,8 @@ func TestRevokeApprovalRecognizesClaimConflict(t *testing.T) {
 	if appErr != nil {
 		t.Fatalf("GetApproval() error = %#v", appErr)
 	}
-	if inspection.Status != readiness.ApprovalInvalid || inspection.Revocation != nil {
-		t.Fatalf("claimed inspection = %#v, want INVALID without Revocation", inspection)
+	if inspection.Status != readiness.ApprovalClaimed || inspection.Revocation != nil || inspection.Claim == nil || inspection.Claim.ClaimID != claim.ClaimID {
+		t.Fatalf("claimed inspection = %#v, want CLAIMED with Claim", inspection)
 	}
 }
 

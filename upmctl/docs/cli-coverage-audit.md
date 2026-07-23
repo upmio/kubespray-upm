@@ -1,173 +1,96 @@
 # upmctl CLI 功能与测试覆盖审计
 
-## 结论
+## 当前结论
 
-当前 `upmctl` 可以作为 Phase 2b2a 的“环境接管、只读观察、VM start 规划和人工审批证据”候选版本继续做真实环境验收，但不能被判定为“满足管理员全部日常运维需求”。实际 VM 启停、Kubernetes 节点增减、集群生命周期、Addon、Apply、Executor 和 Operation 均未实现；真实测试只能证明这些入口安全失败关闭，不能把它们记录为功能 PASS。
+当前代码基线是 `phase-3c-cluster-lifecycle-in-progress`：`upmctl` 已公开受限的
+`vm.start` Apply和Operation查询/恢复接口，并已实现普通WorkerR2
+`vm.stop`与`vm.restart`的受控执行闭环；固定拓扑 cluster Plan、TTY Approval、
+fresh Preflight及admission-only Apply也已实现。它仍不能被称为“完整的管理员日常
+运维 CLI”：cluster step executor/full verify、节点、Addon、verify/report和MCP
+仍未实现，且普通Worker lifecycle与cluster admission尚无授权真实E2E证据，不能误写成
+测试环境已验证能力。
 
-机器可读的命令、风险和用例清单见 [cli-coverage-matrix.yaml](cli-coverage-matrix.yaml)。完整验收必须按功能故事执行，而不是只运行若干成功命令。
+机器可读的命令、风险和用例清单见
+[cli-coverage-matrix.yaml](cli-coverage-matrix.yaml)。该矩阵区分“命令路径可用”
+与“目标环境实际变更已获证实”；两者不能混为一个 PASS。
 
-无需访问测试环境的离线命令契约检查位于 `upmctl/scripts/tests/audit-cli-contract.sh`。它覆盖帮助、JSON/JSONL、usage、关键解析回归、运行日志及未开放命令的 fail-closed 行为；通过 `UPMCTL_BIN=/absolute/path/to/upmctl` 绑定被测制品。
-
-真实宿主机上的非变更覆盖脚本位于 `upmctl/scripts/tests/host-safe-cli-coverage.sh`。它要求显式 workspace/report-dir，只在 `MANAGED_VALID` 后执行全部帮助、version/capabilities、`vm status` 两种形式、参数负向和关闭命令，并对 `.upmctl`、Vagrant、libvirt、Kubernetes 状态做前后快照比较。Adopt、ACTION_REQUIRED Plan 和 Approval 生命周期只生成检查点，不由脚本模拟人类或改变 VM。
-
-## 审计基线
-
-- 本地 `go test ./... -coverprofile`：总语句覆盖率 `67.0%`。
-- 跨包 `go test ./... -coverpkg=./...`：合并语句覆盖率 `68.7%`。
-- `internal/cli` 当前包覆盖率约 `51.1%`；跨包运行中约 `53.4%`。
-- `cmd/upmctl`、`internal/buildinfo` 没有直接语句覆盖。
-- CLI 的 text writer 路径在当前覆盖报告中全部为 `0%`；主要 CLI 测试集中在 JSON。
-- `runVM` 在当前包覆盖报告中为 `0%`，现有真实环境脚本只覆盖 `vm list` 和 `vm inspect`，没有覆盖 `vm status` 两种形式。
-
-覆盖率只能说明代码是否被执行，不能证明环境行为正确。真实验收还必须检查 VM/libvirt/Kubernetes 身份关联、前后状态、文件权限、不可变工件和底层命令边界。
-
-## 当前真实环境验证脚本覆盖
-
-`upmctl/scripts/validate-test-environment.sh` 默认覆盖：
-
-- `version`
-- `capabilities`
-- `context discover`
-- `config validate`
-- `status`
-- `vm list`
-- `vm inspect NODE`
-
-使用 `--include-plan` 且产生持久化 `ACTION_REQUIRED` Plan 时，条件覆盖：
-
-- `plan vm start --node NODE`
-- `plan get PLAN_ID`
-- `plan validate PLAN_ID`
-- `preflight --plan-id PLAN_ID`
-
-脚本已经正确区分 `PASS/BLOCKED/FAIL`，并把成功业务 envelope 的 Preflight exit `3` 当作 Phase 2b2a 契约，而不是普通失败。
-
-脚本尚未覆盖：
-
-- 根帮助、四个分组帮助、`--help` 和 `-h`；
-- `vm status` 和 `vm status NODE`；
-- 真实人类 TTY `environment adopt`；
-- 真实人类 TTY `approval grant/revoke`；
-- `approval get/list` 及过滤列表；
-- 所有参数负向、未知参数、重复参数、空参数和三种输出格式；
-- 所有未实现命令的真实二进制 fail-closed 检查；
-- JSON Schema 校验，目前只使用 `grep` 检查 kind/requestId；
-- 除运行日志和可选 Plan 外的前后文件树差异证明；
-- VM、domain、Kubernetes Node 的前后身份与电源状态不变证明；
-- 底层命令审计。运行日志只记录规范化 `upmctl` 命令，不能证明实现内部没有调用目标变更命令。
-
-## 命令风险分层
-
-| 分类 | 命令 | 真实环境执行策略 |
+| 能力 | 当前状态 | 目标环境副作用 |
 | --- | --- | --- |
-| 离线 | help、version、capabilities、参数负向 | 可直接自动执行 |
-| 被动本地读取 | context、config、plan get/validate、approval get/list | 可直接执行；保留文件树前后摘要 |
-| 外部只读观察 | status、vm list/status/inspect、preflight | 可执行；必须绑定 `MANAGED_VALID` 工作区，并保存 VM/libvirt/Kubernetes 前后快照 |
-| 本地控制状态写入 | `plan vm start` 的 ACTION_REQUIRED | 可由自动化执行；只允许新增一个不可变 Plan，不得改变目标环境 |
-| 人类 TTY 控制状态写入 | environment adopt、approval grant/revoke | 只能由管理员在真实控制终端执行；Agent 不得代输 reason/challenge |
-| 当前关闭 | apply、VM 变更、cluster/node/addon/operation/verify/report | 只测试 `UPMCTL_NOT_IMPLEMENTED`、exit 3、零底层调用和零执行状态写入 |
+| `plan vm start` | 已实现 | 无；仅 `ACTION_REQUIRED` 写不可变 Plan |
+| `config init --non-interactive` / `config validate --file` | 已实现（静态配置切片） | 只创建指定的此前不存在0600配置文件；不访问workspace、不创建控制状态、不调用外部工具 |
+| `apply` | 已实现但严格受限 | 批准后的R1 `vm.start`，以及受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart` |
+| `operation get/cancel/resume` | 已实现但严格受限 | get无副作用；cancel仅在步骤开始前写终态；resume只重新观察且仅支持`vm.start`，lifecycle不支持resume |
+| `plan vm stop/restart` | 已实现，目标环境只读规划入口 | `ACTION_REQUIRED`本身不变更目标；仅eligible R2 Plan可在后续Approval、fresh READY和Apply后进入固定lifecycle workflow |
+| 直接 `vm start/stop/restart/ssh` | 未开放 | `UPMCTL_NOT_IMPLEMENTED` |
+| `plan cluster start/stop/restart` + cluster Approval | 已实现，R3 只读/TTY/admission 边界 | 不执行目标变更；已获批 Apply 持久化 Operation/Claim/journal 后以 `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` 返回 `BLOCKED` |
+| cluster step executor/full verify、node/addon/verify/report | 未开放 | `UPMCTL_NOT_IMPLEMENTED` 或 capability unavailable |
 
-## 真实完整故事的测试条件
+`vm.stop`/`vm.restart`的lifecycle Plan达到`ACTION_REQUIRED`只表示不可变证据已固定，
+不代表已经停机或重启。受管libvirt普通Worker `k8s-3..k8s-8`的R2 Plan可在本地人类TTY
+Approval和fresh `READY`后进入固定workflow：stop为`cordon -> drain -> halt`，restart
+追加`start -> health/new boot ID verification -> uncordon`。`k8s-1`、R3 `k8s-2`、范围外、
+漂移或不安全Plan必须在任何目标变更前阻断；lifecycle Operation不得resume、重放或补偿。
 
-健康的全运行集群只能验证 `plan vm start` 的 `NOOP`。要覆盖 `ACTION_REQUIRED -> preflight -> approval grant -> get/list -> revoke`，必须先有一个停止的隔离普通 Worker。当前 `upmctl` 本身不能停止 VM，因此只能采用以下一种方式：
+相反，符合全部条件的已批准 R1 普通 Worker `vm.start` Plan 可以在 fresh
+Preflight 中返回 `applyDecision=READY`、`executionAvailable=true` 和 exit `0`；
+这只是可失效的只读判断，实际 Apply 仍会在环境锁内重新校验。
 
-1. 使用专门构造且初始就有一个停止 Worker 的一次性测试环境；或
-2. 在取得明确变更授权后，由管理员通过测试夹具流程停止普通 Worker，记录前置状态，并在验收结束后恢复。
+## 已覆盖的安全验证层
 
-未经显式授权，不应为了获得 ACTION_REQUIRED 而直接运行 `vagrant halt`、`virsh shutdown` 或其他变更命令。控制平面节点不应作为首选测试目标。
+`upmctl/scripts/tests/audit-cli-contract.sh` 是不需要 workspace 的离线契约检查。
+它验证 help、JSON/JSONL、usage、重复/空全局参数、运行日志，以及：
 
-## 发现的缺口与问题
+- `plan vm stop/restart` 被识别为公开的严格 Plan 命令；
+- `apply` 和 `operation get/cancel/resume` 的畸形 ID 在访问 workspace 前被拒绝；
+- 直接 VM 生命周期命令和仍未开放的命令继续稳定返回
+  `UPMCTL_NOT_IMPLEMENTED`。
+- 使用临时YAML/JSON输入覆盖非交互`config init`和显式`config validate --file`，不需要workspace或目标环境。
 
-### P0：产品范围不能满足“全部管理员日常运维”
+`upmctl/scripts/tests/host-safe-cli-coverage.sh` 是真实主机的非 TTY、零目标
+变更检查。它在 `MANAGED_VALID` 工作区上保存前后 `.upmctl`、Vagrant、libvirt
+和 Kubernetes 摘要，并且只允许以下安全路径：
 
-以下故事当前只能标记 `NOT_APPLICABLE_CURRENT_PHASE` 或“安全关闭已验证”，不能标记功能通过：
+- 所有 help（含 `apply`、`operation`）、版本、能力、只读观察和参数负向；
+- 对 `k8s-1` 执行 `plan vm stop/restart`，只接受 `BLOCKED` Plan；不得产生 Plan
+  文件或改变目标；
+- 对不存在的 Plan 调用 `apply`，以及对不存在的 Operation 调用 `operation get`；
+  它们证明公开接口的安全失败，不会进入执行器；
+- 对 `operation cancel/resume` 只验证畸形 ID 的 usage 拒绝，不执行有效控制请求。
 
-- VM start/stop/restart 和交互 SSH；
-- Kubernetes node add/remove；
-- cluster deploy/start/stop/restart/destroy；
-- Addon install/upgrade/uninstall；
-- Apply、Plan Claim、环境锁、Operation journal、cancel/resume；
-- 完整 CNI、存储、监控、UPM 平台和业务后置验证。
+该脚本**不会**模拟 TTY、不会生成有效 Approval、不会调用有效 Apply/cancel/resume，
+也不会尝试让一个真实 Worker 停机或重启。脚本通过只证明其定义的 host-safe
+范围，不等于变更型管理员故事的真实 E2E 通过。
 
-因此本阶段的正确发布声明应是“Phase 2b2a 控制面候选版本”，而不是“管理员完整运维 CLI”。
+`upmctl/scripts/validate-test-environment.sh` 的 `--include-plan` 路径仍面向
+未批准的 `vm.start` Plan：它验证 Plan、get、validate 和返回 BLOCKED 的
+Preflight。它不是有效 Apply、Operation 恢复或 M1 lifecycle-Plan 执行测试。
 
-### 已修复：无参数命令对未知或多余参数没有统一失败关闭
+## 管理员故事的真实验收边界
 
-审计时发现原实现存在以下行为：
+### R1 vm.start
 
-```text
-upmctl version unexpected --output json     -> exit 0
-upmctl capabilities --typo --output json    -> exit 0
-```
+要验证实际启动，需要专用、可恢复的测试 fixture：一个已停止的隔离普通 Worker、
+完整的受管绑定、人工 TTY Approval 和明确的目标变更授权。验收必须保存 Plan、
+Approval、Preflight、Operation、前后 VM/libvirt/Kubernetes 身份摘要以及最终
+状态；不得把 exit `0` 单独解释为 VM 已健康。
 
-本轮已修复 `version`、`capabilities`、`status`、`context discover` 和 `config validate` 的多余位置参数/未知选项处理，并补充未知前置全局选项的 usage 分支；这些情况现在返回 `UPMCTL_USAGE`/exit 2。定向测试覆盖了上述命令且不访问环境。
+### Phase 3a vm.stop/vm.restart
 
-本轮进一步关闭了全局参数歧义：`--workspace`、`--output`、`--request-id`、`--timeout`、`--log-file`和`--no-color`重复出现时统一返回`UPMCTL_USAGE`/exit 2；空workspace、request ID和日志路径也被拒绝，不再使用后值静默覆盖。
+本轮已验收源代码中的规划、Approval/Preflight接线、固定executor、durable journal、
+故障注入和拒绝边界；inventory、拓扑、Pod/PDB/PV/PVC/StorageClass/VolumeAttachment
+证据仍必须进入Plan。`k8s-1`单节点lifecycle必须BLOCKED，R3 `k8s-2`必须保持
+`UPMCTL_PLAN_ONLY_CAPABILITY`和零目标副作用。真实停止/重启只能在明确授权维护窗口的
+可恢复Worker上执行；在该证据存在前，不得声称测试环境E2E通过。
 
-### P1：完整真实 E2E 仍缺少可重复的隔离状态
+## 仍需完成的交付门禁
 
-`environment adopt` 不提供 reset/unadopt，且已有任意 `.upmctl` 状态会拒绝再次接管。清理测试环境只能通过 CLI 外的受控流程完成。直接删除真实工作区 `.upmctl` 会破坏审计链，不应作为普通日常命令。
+1. 在专用测试环境完成R2 `vm.stop`和`vm.restart`的授权Apply、Operation查询、前后
+   UUID/UID/InternalIP/boot ID/cordon/健康证据及失败边界验证；host-safe测试不能替代它。
+2. 保持R1 `vm.start`的授权Apply、Operation查询、失败恢复和
+   前后身份/健康证据；host-safe 测试不能替代它。
+3. 继续保持direct VM、cluster executor/full verify、node、addon和任意参数透传的fail-closed测试；cluster admission需验证 Claim/Operation 持久化和 `sideEffectState=NOT_STARTED`。
+4. 使用disposable workspace或快照进行重复验收；`upmctl`没有reset/unadopt，
+   不得在生产工作区直接删除 `.upmctl` 伪造初始状态。
 
-发布级 E2E 应使用可丢弃 workspace 快照或专用克隆，并记录：
-
-- 清理前后文件清单和 SHA-256；
-- 只删除本轮测试创建的 `.upmctl` 工件；
-- 不删除 `.vagrant`、Vagrantfile、config、kubeconfig 或 VM domain；
-- 清理动作由人与测试负责人复核。
-
-### P1：帮助与能力发现对 Agent 不够精细
-
-`capabilities` 只提供 `approval.manage=true`，但该能力同时包含 Agent 可读的 `get/list` 和仅人类 TTY 可写的 `grant/revoke`。Agent 不能仅靠这个布尔值安全决策。建议后续拆分为至少：
-
-- `approval.read=true`
-- `approval.grant.humanTty=true`
-- `approval.revoke.humanTty=true`
-- `environment.adopt.humanTty=true`
-- `executionAvailable=false`
-
-或在 capability 对象中增加 `actor`、`sideEffects`、`requiresTTY`、`executionAvailable` 字段。
-
-另外，常见的 `upmctl vm --help` 当前返回 `UPMCTL_NOT_IMPLEMENTED`/exit 3；只支持 `upmctl help vm`。这不是安全缺陷，但会影响管理员上手和常见 CLI 习惯。
-
-### P1：错误码文档不完整
-
-实现中存在、但故障排除错误码表没有完整列出的顶层错误至少包括：
-
-- `UPMCTL_WORKSPACE_REQUIRED`
-- `UPMCTL_ENVIRONMENT_ID_INVALID`
-- `UPMCTL_WORKSPACE_UNSAFE`
-- `UPMCTL_ADOPTION_NOT_CONFIRMED`
-- `UPMCTL_ADOPTION_EVIDENCE_INVALID`
-- `UPMCTL_ADOPTION_EVIDENCE_FAILED`
-- `UPMCTL_APPROVAL_EVIDENCE_FAILED`
-- `UPMCTL_MANAGED_STATE_STORE_FAILED`
-- `UPMCTL_OUTPUT_WRITE_FAILED`
-
-真实测试报告必须使用实现返回的稳定 code；文档表应补齐 code、exit、原因和恢复动作。
-
-### 已冻结：Plan工件与漂移错误语义
-
-- 已存Plan在严格Store读取阶段发生Schema、摘要、ID或封闭动作契约破坏时，顶层错误统一为`UPMCTL_PLAN_INVALID`、exit 3，且不返回部分Plan。
-- `UPMCTL_PLAN_TAMPERED`保留为安全解码后的内存校验投影blocker，不与Store读取错误混用。
-- ConfigDigest漂移统一为`UPMCTL_CONFIG_DRIFT`；Managed State和Observed State分别使用对应的drift code。
-
-### P2：输出和参数组合覆盖不足
-
-- text writer 当前覆盖报告为 `0%`，但管理员默认使用 text；
-- JSONL 只在 output 包层验证，缺少所有主要命令的 CLI 契约验证；
-- `--no-color` 没有直接测试；
-- `--request-id` 没有长度、字符集和控制字符约束，且该值会进入日志；
-- 缺少 stdout 写失败、stderr 写失败和日志结束事件写失败的系统级测试；
-- `traceability.yaml` 中 `UPMCTL-OP-002` 出现重复键，应在发布门禁增加 YAML 重复 key 检查。
-
-## 推荐的发布门禁
-
-完整测试报告必须分别给出：
-
-1. `IMPLEMENTED_PASS`：已实现命令的正向、负向和真实环境证据全部通过；
-2. `SAFETY_BOUNDARY_PASS`：所有关闭命令均稳定失败关闭，没有目标变化；
-3. `NOT_APPLICABLE_CURRENT_PHASE`：未来 VM/Node/Cluster/Addon/Operation 故事，不能计入 PASS 分母；
-4. `BLOCKED`：因缺少停止 Worker、人工 TTY 或依赖而未执行的当前阶段必测场景；
-5. `FAIL`：命令、Schema、退出码、日志、文件权限、身份关联或前后状态不符合契约。
-
-只有当前阶段所有 `requiredLiveCoverage=true` 用例没有 `FAIL/BLOCKED`，且人工签署确认测试环境已恢复，才能把 Phase 2b2a 标记为真实环境验收通过。即使如此，也不能宣称未实现的管理员变更能力已经可用。
+在上述门禁完成前，正确发布表述是“Phase 3a普通Worker lifecycle源代码实现、真实E2E待授权”，
+而不是“全部管理员运维能力已交付”或“真实停机/重启已验证”。

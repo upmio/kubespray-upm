@@ -1,4 +1,4 @@
 interface:
   display_name: "UPMCTL Environment Manager"
-  short_description: "Inspect and safely plan Kubespray UPM environments"
-  default_prompt: "Use $upmctl-environment to inspect this managed environment and prepare a safe plan."
+  short_description: "Inspect, plan, and apply approved eligible Worker VM lifecycle operations"
+  default_prompt: "Use $upmctl-environment to inspect this managed environment and safely handle an approved eligible Worker VM start, stop, or restart."

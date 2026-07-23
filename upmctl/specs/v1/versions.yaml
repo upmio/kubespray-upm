@@ -1,6 +1,24 @@
-spec_version: 1.0.0
+spec_version: 1.1.0
 api_version: upmctl.upm.io/v1alpha1
 product_status: development
+
+api_compatibility:
+  current_phase: Phase 3c in progress (cluster Plan/Approval/read-only Preflight; no cluster Apply)
+  v1_frozen: false
+  rc_extension_exception: true
+  exception_scope:
+    - preflight_apply_decision_can_be_ready
+    - preflight_execution_available_can_be_true
+    - approval_status_adds_claimed
+    - apply_result_and_operation_inspection_added
+    - durable_operation_and_single_use_claim_semantics_added
+    - operation_baseline_recovery_fencing_cancel_and_observation_resume_added
+    - phase3a_r2_worker_vm_stop_restart_apply_operation_semantics_added
+  forbidden_under_exception:
+    - remove_existing_field
+    - rename_existing_field
+  consumer_requirement: Consumers must inspect CLI version and capabilities in addition to apiVersion until V1 is frozen.
+  post_freeze_policy: Any removal, rename, or semantic change to an existing field requires a new apiVersion.
 
 go:
   module: github.com/upmio/kubespray-upm/upmctl

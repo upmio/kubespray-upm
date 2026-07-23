@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upm.io/schemas/upmctl/v1alpha1/progress-event.schema.json",
+  "title": "upmctl progress event envelope",
+  "type": "object",
+  "required": ["apiVersion", "kind", "requestId", "timestamp", "data"],
+  "properties": {
+    "apiVersion": { "const": "upmctl.upm.io/v1alpha1" },
+    "kind": { "const": "ProgressEvent" },
+    "requestId": { "type": "string", "minLength": 1 },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "data": {
+      "type": "object",
+      "required": ["sequence", "phase", "state", "completedSteps", "message"],
+      "properties": {
+        "sequence": { "type": "integer", "minimum": 1 },
+        "operationId": { "type": "string", "pattern": "^operation-[a-z0-9][a-z0-9-]{0,127}$" },
+        "phase": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{1,63}$" },
+        "state": { "enum": ["STARTED", "RUNNING", "COMPLETED", "BLOCKED", "FAILED", "INTERRUPTED"] },
+        "completedSteps": { "type": "integer", "minimum": 0 },
+        "totalSteps": { "type": "integer", "minimum": 1 },
+        "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "elapsedMillis": { "type": "integer", "minimum": 0 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 512 }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["percent"] },
+          "then": { "required": ["totalSteps"] }
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

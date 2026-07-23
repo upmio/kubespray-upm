@@ -19,6 +19,7 @@ import (
 	upmdigest "github.com/upmio/kubespray-upm/upmctl/internal/digest"
 	upmlogging "github.com/upmio/kubespray-upm/upmctl/internal/logging"
 	"github.com/upmio/kubespray-upm/upmctl/internal/managedenv"
+	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	"github.com/upmio/kubespray-upm/upmctl/internal/output"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
@@ -174,23 +175,7 @@ func (c *CLI) Run(args []string) (exitCode int) {
 			return c.writeSuccess(opts, "DeploymentContext", deployment, textContext)
 		}
 	case "config":
-		if len(remaining) >= 2 && remaining[1] == "validate" {
-			if len(remaining) != 2 {
-				return c.writeError(opts, noArgumentCommandUsage("config validate", remaining[2:]))
-			}
-			validation, appErr := c.service.ValidateConfig(c.cwd, opts.workspace)
-			if appErr != nil {
-				return c.writeError(opts, appErr)
-			}
-			code := c.writeSuccess(opts, "ConfigValidation", validation, textConfigValidation)
-			if code != 0 {
-				return code
-			}
-			if !validation.Validation.Valid || !validation.Validation.Complete {
-				return 3
-			}
-			return 0
-		}
+		return c.runConfig(ctx, opts, remaining[1:])
 	case "status":
 		if len(remaining) != 1 {
 			return c.writeError(opts, noArgumentCommandUsage("status", remaining[1:]))
@@ -216,14 +201,29 @@ func (c *CLI) Run(args []string) (exitCode int) {
 		if code := c.writeSuccess(opts, "PreflightResult", result, textPreflight); code != 0 {
 			return code
 		}
+		if result.ApplyDecision == readiness.ApplyDecisionReady || result.ApplyDecision == readiness.ApplyDecisionReturnExisting {
+			return 0
+		}
 		return 3
 	case "approval":
 		return c.runApproval(ctx, opts, remaining[1:])
 	case "apply":
-		if _, parseErr := parsePlanIDOption(remaining[1:]); parseErr != nil {
+		planID, parseErr := parsePlanIDOption(remaining[1:])
+		if parseErr != nil {
 			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: parseErr.Error(), Remediation: "usage: upmctl apply --plan-id PLAN_ID", ExitCode: 2})
 		}
-		return c.writeError(opts, &app.Error{Code: "UPMCTL_NOT_IMPLEMENTED", Message: "apply is not implemented in the current Phase 2b2a release", Details: map[string]any{"capability": "vm.mutate", "available": false}, Remediation: "use preflight --plan-id to inspect read-only readiness", ExitCode: 3})
+		result, appErr := c.service.ApplyPlan(ctx, c.cwd, opts.workspace, planID, app.ApplyRequest{
+			RequestID: opts.requestID, CLIVersion: c.service.Version().Version,
+		}, c.now)
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		if code := c.writeSuccess(opts, "ApplyResult", result, textApplyResult); code != 0 {
+			return code
+		}
+		return applyExitCode(result)
+	case "operation":
+		return c.runOperation(ctx, opts, remaining[1:])
 	}
 
 	if strings.HasPrefix(remaining[0], "-") {
@@ -258,6 +258,106 @@ func noArgumentCommandUsage(command string, unexpected []string) *app.Error {
 var planNodePattern = regexp.MustCompile(`^k8s-[1-8]$`)
 var planIdentifierPattern = regexp.MustCompile(`^plan-[0-9a-f]{64}$`)
 var approvalIdentifierPattern = regexp.MustCompile(`^approval-[0-9a-f]{64}$`)
+var operationIdentifierPattern = regexp.MustCompile(`^operation-[0-9a-f]{64}$`)
+
+func (c *CLI) runOperation(ctx context.Context, opts options, args []string) int {
+	if len(args) == 0 {
+		return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "operation subcommand is required", Remediation: "use operation get, cancel, or resume", ExitCode: 2})
+	}
+	switch args[0] {
+	case "get":
+		if err := validateOperationArgument(args, "get"); err != nil {
+			return c.writeError(opts, err)
+		}
+		inspection, appErr := c.service.GetOperation(c.cwd, opts.workspace, args[1], c.now())
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		return c.writeSuccess(opts, "OperationInspection", inspection, textOperationInspection)
+	case "cancel":
+		if err := validateOperationArgument(args, "cancel"); err != nil {
+			return c.writeError(opts, err)
+		}
+		inspection, appErr := c.service.CancelOperation(ctx, c.cwd, opts.workspace, args[1], c.now)
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		if code := c.writeSuccess(opts, "OperationInspection", inspection, textOperationInspection); code != 0 {
+			return code
+		}
+		// Cancel is idempotent. Once the Application Service accepts the
+		// request and returns a trusted terminal projection, the control request
+		// itself succeeded even when that terminal was already PARTIAL or
+		// INTERRUPTED.
+		return 0
+	case "resume":
+		if err := validateOperationArgument(args, "resume"); err != nil {
+			return c.writeError(opts, err)
+		}
+		inspection, appErr := c.service.ResumeOperation(ctx, c.cwd, opts.workspace, args[1], c.now)
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		if code := c.writeSuccess(opts, "OperationInspection", inspection, textOperationInspection); code != 0 {
+			return code
+		}
+		return operationControlExitCode(inspection)
+	default:
+		return c.writeError(opts, &app.Error{Code: "UPMCTL_NOT_IMPLEMENTED", Message: fmt.Sprintf("operation command %q is not implemented", strings.Join(args, " ")), Remediation: "available Operation commands are get, cancel, and resume", ExitCode: 3})
+	}
+}
+
+func operationControlExitCode(inspection operation.Inspection) int {
+	switch inspection.Status {
+	case "SUCCEEDED", "CANCELLED", "BLOCKED", "FAILED":
+		// A supported operation control command completed and returned a trusted
+		// terminal projection. Conflict and integrity failures are app errors and
+		// never reach this mapping.
+		return 0
+	case "PARTIAL":
+		return 5
+	case "INTERRUPTED", "CREATED", "RUNNING":
+		return 6
+	default:
+		return 70
+	}
+}
+
+func validateOperationArgument(args []string, command string) *app.Error {
+	if len(args) != 2 {
+		return &app.Error{Code: "UPMCTL_USAGE", Message: fmt.Sprintf("operation %s requires exactly one OPERATION_ID", command), Remediation: fmt.Sprintf("usage: upmctl operation %s OPERATION_ID", command), ExitCode: 2}
+	}
+	if !operationIdentifierPattern.MatchString(args[1]) {
+		return &app.Error{Code: "UPMCTL_USAGE", Message: "OPERATION_ID must match operation-<64 lowercase hex>", Remediation: fmt.Sprintf("usage: upmctl operation %s OPERATION_ID", command), ExitCode: 2}
+	}
+	return nil
+}
+
+func applyExitCode(result app.ApplyResult) int {
+	switch result.Disposition {
+	case "IN_PROGRESS", "REUSED_TERMINAL":
+		return 0
+	case "CREATED":
+		// The terminal Operation state below is authoritative for this newly
+		// created synchronous execution.
+	default:
+		return 70
+	}
+	switch result.Operation.Status {
+	case "SUCCEEDED":
+		return 0
+	case "BLOCKED":
+		return 3
+	case "FAILED":
+		return 4
+	case "PARTIAL":
+		return 5
+	case "CREATED", "RUNNING", "INTERRUPTED":
+		return 6
+	default:
+		return 70
+	}
+}
 
 func parseEnvironmentIDOption(args []string) (string, error) {
 	var environmentID string
@@ -301,6 +401,13 @@ func (c *CLI) runApproval(ctx context.Context, opts options, args []string) int 
 		planID, err := parsePlanIDOption(args[1:])
 		if err != nil {
 			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: "usage: upmctl approval grant --plan-id PLAN_ID", ExitCode: 2})
+		}
+		// Validate that the immutable artifact exists before asking a human to
+		// interact.  Lifecycle eligibility is intentionally not decided here:
+		// the Application Service owns the fresh Phase 3a topology, evidence,
+		// and executor-capability checks.
+		if _, serviceErr := c.service.GetPlan(c.cwd, opts.workspace, planID, c.now()); serviceErr != nil {
+			return c.writeError(opts, serviceErr)
 		}
 		humanTTY, appErr := c.requireHumanTTY(opts)
 		if appErr != nil {
@@ -427,7 +534,7 @@ func humanInteractionError(operation string, err error) *app.Error {
 
 func grantReasonPrompt(preparation app.ApprovalPreparation) string {
 	p := preparation.Plan
-	return fmt.Sprintf("Plan: %s\nAction: %s\nTarget: %s\nRisk: %s\nScope: %s\nExpires: %s\nApply remains BLOCKED in Phase 2b2a.\nApproval reason: ", p.PlanID, p.Action, p.Target.Name, p.RiskLevel, p.ApprovalScope, p.ExpiresAt)
+	return fmt.Sprintf("Plan: %s\nAction: %s\nTarget: %s\nRisk: %s\nScope: %s\nExpires: %s\nApproval does not execute the Plan; Apply will re-observe and revalidate under the environment lock.\nApproval reason: ", p.PlanID, p.Action, p.Target.Name, p.RiskLevel, p.ApprovalScope, p.ExpiresAt)
 }
 
 func revokeReasonPrompt(inspection app.ApprovalInspection) string {
@@ -482,20 +589,47 @@ func (c *CLI) runPlan(ctx context.Context, opts options, args []string) int {
 		}
 		return 0
 	}
-	if len(args) >= 2 && args[0] == "vm" && args[1] == "start" {
-		node, err := parseNodeOption(args[2:])
-		if err != nil {
-			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: "usage: upmctl plan vm start --node k8s-N", ExitCode: 2})
+	if len(args) >= 2 && args[0] == "vm" {
+		action := args[1]
+		if action == "start" || action == "stop" || action == "restart" {
+			node, err := parseNodeOption(args[2:])
+			if err != nil {
+				return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: fmt.Sprintf("usage: upmctl plan vm %s --node k8s-N", action), ExitCode: 2})
+			}
+			var (
+				created upmplan.Plan
+				appErr  *app.Error
+			)
+			switch action {
+			case "start":
+				created, appErr = c.service.PlanVMStart(ctx, c.cwd, opts.workspace, node, c.now())
+			case "stop":
+				created, appErr = c.service.PlanVMStop(ctx, c.cwd, opts.workspace, node, c.now())
+			case "restart":
+				created, appErr = c.service.PlanVMRestart(ctx, c.cwd, opts.workspace, node, c.now())
+			}
+			if appErr != nil {
+				return c.writeError(opts, appErr)
+			}
+			return c.writeSuccess(opts, "Plan", created, textPlan)
 		}
-		created, appErr := c.service.PlanVMStart(ctx, c.cwd, opts.workspace, node, c.now())
-		if appErr != nil {
-			return c.writeError(opts, appErr)
+	}
+	if len(args) >= 2 && args[0] == "cluster" {
+		action := args[1]
+		if action == "start" || action == "stop" || action == "restart" {
+			if len(args) != 2 {
+				return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: fmt.Sprintf("usage: upmctl plan cluster %s", action), ExitCode: 2})
+			}
+			created, appErr := c.service.PlanClusterLifecycle(ctx, c.cwd, opts.workspace, "cluster."+action, c.now())
+			if appErr != nil {
+				return c.writeError(opts, appErr)
+			}
+			return c.writeSuccess(opts, "Plan", created, textPlan)
 		}
-		return c.writeSuccess(opts, "Plan", created, textPlan)
 	}
 	return c.writeError(opts, &app.Error{
-		Code: "UPMCTL_NOT_IMPLEMENTED", Message: fmt.Sprintf("plan command %q is not implemented in the current Phase 2b2a release", strings.Join(args, " ")),
-		Remediation: "the only available Plan command is: upmctl plan vm start --node NODE", ExitCode: 3,
+		Code: "UPMCTL_NOT_IMPLEMENTED", Message: fmt.Sprintf("plan command %q is not implemented in the current Phase 2b2b2 release", strings.Join(args, " ")),
+		Remediation: "available Plan commands are: vm start|stop|restart --node NODE; cluster start|stop|restart", ExitCode: 3,
 	})
 }
 
@@ -814,8 +948,11 @@ func canonicalCommand(args []string) string {
 			return "context discover"
 		}
 	case "config":
-		if len(args) > 1 && args[1] == "validate" {
-			return "config validate"
+		if len(args) > 1 {
+			switch args[1] {
+			case "init", "validate":
+				return "config " + args[1]
+			}
 		}
 	case "vm":
 		if len(args) > 1 {
@@ -1029,6 +1166,42 @@ func textPreflight(writer io.Writer, value any) error {
 	}
 	for _, blocker := range result.Blockers {
 		if _, err := fmt.Fprintf(writer, "Blocker:       %s\n", blocker); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func textApplyResult(writer io.Writer, value any) error {
+	result := value.(app.ApplyResult)
+	if _, err := fmt.Fprintf(writer, "Disposition: %s\nRequest ID:  %s\nRequested:   %s\n", result.Disposition, result.RequestID, result.RequestedAt); err != nil {
+		return err
+	}
+	return textOperationInspection(writer, result.Operation)
+}
+
+func textOperationInspection(writer io.Writer, value any) error {
+	inspection := value.(operation.Inspection)
+	item := inspection.Operation
+	if _, err := fmt.Fprintf(writer, "Operation ID: %s\nPlan ID:      %s\nAction:       %s\nTarget:       %s\nStatus:       %s\nPhase:        %s\nSide effect:  %s\nCreated:      %s\nUpdated:      %s\nChecked:      %s\nJournal:      %s (%d entries)\nResume:       %t\nCancel:       %t\nAuto replay:  %t\n", item.OperationID, item.PlanBinding.PlanID, item.Action, item.Target.Name, inspection.Status, inspection.Phase, inspection.SideEffectState, item.CreatedAt, inspection.UpdatedAt, inspection.CheckedAt, inspection.Journal.Integrity, inspection.Journal.EntryCount, inspection.Recovery.ResumeAvailable, inspection.Recovery.CancelAvailable, inspection.Recovery.AutomaticReplay); err != nil {
+		return err
+	}
+	if inspection.Recovery.ResumeAvailable {
+		if _, err := fmt.Fprintf(writer, "Next action:   upmctl operation resume %s\n", item.OperationID); err != nil {
+			return err
+		}
+	} else if inspection.Recovery.CancelAvailable {
+		if _, err := fmt.Fprintf(writer, "Next action:   upmctl operation cancel %s\n", item.OperationID); err != nil {
+			return err
+		}
+	}
+	if inspection.CurrentStep != "" {
+		if _, err := fmt.Fprintf(writer, "Current step: %s\n", inspection.CurrentStep); err != nil {
+			return err
+		}
+	}
+	if inspection.Terminal != nil {
+		if _, err := fmt.Fprintf(writer, "Result code:  %s\nMessage:      %s\n", inspection.Terminal.ReasonCode, inspection.Terminal.Message); err != nil {
 			return err
 		}
 	}

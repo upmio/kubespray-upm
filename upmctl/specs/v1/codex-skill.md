@@ -11,8 +11,9 @@ capabilities / context discover
 -> preflight
 -> explain impact and risk
 -> human approval
+-> read approval and rerun preflight
 -> apply
--> verify
+-> operation get / verify
 -> report
 ```
 
@@ -23,7 +24,8 @@ capabilities / context discover
 - 自动化调用使用JSON/JSONL。
 - 只读调用`approval get/list`解释审批状态；不得调用`approval grant/revoke`或写`.upmctl/approvals`、`.upmctl/admissions`。
 - 诊断请求只做只读发现，不自动修复。
-- PARTIAL/INTERRUPTED必须说明最后成功阶段和恢复入口。
+- 仅当用户请求执行、capabilities开放Apply、Approval为APPROVED且fresh Preflight为READY时调用`apply --plan-id`。
+- Apply后必须读取Operation状态；PARTIAL/INTERRUPTED必须说明最后成功阶段，停止自动化操作，并明确本阶段没有resume入口。
 - 含糊的“重启环境”先确认节点或全集群目标。
 
 ## 禁止行为
@@ -34,7 +36,8 @@ capabilities / context discover
 - 伪造本地TTY、OS actor、reason、typed challenge或其他人工审批上下文。
 - 跳过plan、漂移检查、PDB、drain或LocalPV检查。
 - 将命令退出0、资源存在或VM running当作完整成功。
+- 把重复Apply当作恢复、调用尚未开放的`operation cancel/resume`，或绕过Operation直接修复现场。
 
-Phase 2b2a中Skill工作流在`human approval`处暂停，由人类在本地控制TTY直接运行`upmctl approval grant`。Skill随后只能用`approval get/list`读取结果。因为Apply仍关闭，Skill必须明确报告`applyDecision=BLOCKED`，不能把`APPROVED`解释为已执行或可执行。
+当前阶段的 Skill 工作流仍在`human approval`处暂停，由人类在本地控制TTY直接运行`upmctl approval grant`。用户确认后，Skill只能用`approval get/list`读取结果并重新执行Preflight。普通Worker R1 `vm.start`及受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`可在fresh `READY`、用户明确请求执行时进入Apply；Skill仍不得grant/revoke、模拟TTY、调用底层kubectl/Vagrant或自行重复Apply。`k8s-1`、R3 `k8s-2`、范围外、漂移或不安全lifecycle Plan必须解释其阻断或`UPMCTL_PLAN_ONLY_CAPABILITY`，不得建议绕过。Apply退出码不能单独表示业务成功，Skill必须以返回的Operation及`operation get`投影为事实来源。CLAIMED表示读取既有Operation，不得创建新Approval或把Apply当成resume；lifecycle Operation不支持resume。
 
-Skill实现目录和发布方式在Go CLI的只读和plan契约稳定后创建，Skill引用本Spec，不复制另一套安全规则。
+Skill实现位于`upmctl/skills/upmctl-environment`，引用本Spec和CLI capabilities，不复制另一套执行器或安全规则。

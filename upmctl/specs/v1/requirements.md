@@ -12,6 +12,7 @@
 | UPMCTL-CTX-003 | MUST | 仅允许本地人类控制TTY将安全完整、仅含libvirt metadata且无既有控制状态的legacy工作区原子接管为Managed Environment |
 | UPMCTL-CFG-001 | MUST | 安装期拓扑、网络、CNI、版本和资源配置必须锁定 |
 | UPMCTL-CFG-002 | MUST | `config validate`必须只解析允许的有限语法并拒绝不安全Ruby、摘要和路径漂移 |
+| UPMCTL-CFG-003 | MUST | 新环境非交互配置必须只从显式YAML/JSON文件读取，严格默认化后以无覆盖、私有普通文件发布；显式静态校验不得访问workspace或执行外部命令，并且所有公开结果必须脱敏秘密引用 |
 
 ## CLI和状态
 
@@ -39,11 +40,15 @@
 | --- | --- | --- |
 | UPMCTL-VAGR-001 | MUST | `vm list/status/inspect` 严格只读 |
 | UPMCTL-VAGR-002 | MUST | 单 VM start 不得隐式执行 provision |
-| UPMCTL-VAGR-003 | MUST | Worker stop/restart 前执行工作负载和存储安全检查 |
-| UPMCTL-VAGR-004 | MUST | 不支持独立 stop/restart `k8s-1` |
-| UPMCTL-VAGR-005 | MUST | Cluster start/stop 使用固定串行顺序 |
+| UPMCTL-VAGR-003 | MUST | 单节点 stop/restart 必须先完成 PDB、Pod、剩余容量、PV/PVC、VolumeAttachment、LocalPV 和 hostPath 的角色感知检查，再执行固定 cordon/drain |
+| UPMCTL-VAGR-004 | MUST | M1 不支持独立 stop/restart 唯一 control-plane/etcd 节点 `k8s-1`；`k8s-2` UPM/存储约定节点为 R3，普通 Worker 为 R2，且必须从锁定 inventory 证明角色 |
+| UPMCTL-VAGR-005 | MUST | M1 Cluster start/stop/restart 仅支持锁定的单 control-plane/单 etcd 拓扑并使用固定串行顺序；start 先恢复 `k8s-1` 及 API/control plane，stop 最后停止 `k8s-1` |
 | UPMCTL-VAGR-006 | MUST | 不公开 VM create/destroy |
 | UPMCTL-VAGR-007 | MUST | `vm ssh` 仅人类交互 TTY，不暴露给 Skill/MCP |
+| UPMCTL-VAGR-008 | MUST | stop 只允许固定 `vagrant halt NODE`，restart 只允许受控 halt 后执行固定 `vagrant up NODE --provider=libvirt --no-provision`；禁止 reload、force、provision、virsh power mutation 和参数透传 |
+| UPMCTL-VAGR-009 | MUST | 单节点 restart 必须证明 boot ID 变化且全部节点健康后，才可恢复 Apply 前的 schedulable 状态；失败不得自动 power-on、power-off 或 uncordon |
+| UPMCTL-VAGR-010 | MUST | cluster stop 的成功以全部受管 domain 安全停机且身份不变为准，不依赖已不可用的 Kubernetes API；cluster start/restart 的成功必须完成全集群 verify |
+| UPMCTL-VAGR-011 | MUST | 在 stop/restart 的完整 mutation workflow 未交付前，M1 lifecycle Plan 只能产生不可变安全证据；Preflight必须以 `UPMCTL_PLAN_ONLY_CAPABILITY` 阻断，且不得进入Approval、Admission、Apply、Operation或目标环境变更 |
 
 ## Worker增减
 

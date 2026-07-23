@@ -2,7 +2,11 @@
 
 状态：`Accepted`
 
-> 本文定义V1最终目标范围，不代表当前Phase 2b2a已经实现全部能力。当前交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；VM实际启停、Kubernetes节点增减、Apply、Executor和Operation目前仍未实现。
+> 本文定义V1最终目标范围，不代表当前Phase 3a或产品里程碑M1已经实现全部能力。当前交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；现阶段已实现普通Worker `k8s-3..k8s-8`的R1 `vm.start`以及R2 `vm.stop` / `vm.restart`受控Apply闭环。后两者仍必须经过本地人类TTY Approval和fresh Preflight；`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`仍仅限只读Plan，lifecycle Operation不支持resume。集群生命周期、Kubernetes节点增减、Addon和MCP Server仍未实现。
+
+第一阶段产品交付以 [M1: Administrator CLI](milestone-m1.md) 为准。M1优先完成
+Vagrant/libvirt虚拟机、Kubespray Kubernetes集群和普通Worker的完整管理员CLI闭环；Addon、
+Codex Skill完整验收和MCP交付不作为M1完成条件。
 
 ## 1. 产品定义
 

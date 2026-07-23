@@ -9,22 +9,16 @@
   "$defs": {
     "inspection": {
       "type": "object",
-      "required": [
-        "apiVersion",
-        "kind",
-        "checkedAt",
-        "approval",
-        "status",
-        "executionAvailable"
-      ],
+      "required": ["apiVersion", "kind", "checkedAt", "approval", "status", "executionAvailable"],
       "properties": {
         "apiVersion": { "const": "upmctl.upm.io/v1alpha1" },
         "kind": { "const": "ApprovalInspection" },
         "checkedAt": { "type": "string", "format": "date-time" },
         "approval": { "$ref": "approval.schema.json" },
-        "status": { "enum": ["APPROVED", "REVOKED", "EXPIRED", "INVALID"] },
+        "status": { "enum": ["APPROVED", "CLAIMED", "REVOKED", "EXPIRED", "INVALID"] },
         "revocation": { "$ref": "approval-revocation.schema.json" },
-        "executionAvailable": { "const": false }
+        "claim": { "$ref": "plan-claim.schema.json" },
+        "executionAvailable": { "type": "boolean" }
       },
       "allOf": [
         {
@@ -32,7 +26,32 @@
             "required": ["status"],
             "properties": { "status": { "const": "REVOKED" } }
           },
-          "then": { "required": ["revocation"] }
+          "then": {
+            "required": ["revocation"],
+            "properties": {
+              "executionAvailable": { "const": false },
+              "claim": false
+            }
+          },
+          "else": { "properties": { "revocation": false } }
+        },
+        {
+          "if": {
+            "required": ["status"],
+            "properties": { "status": { "const": "CLAIMED" } }
+          },
+          "then": {
+            "required": ["claim"],
+            "properties": { "executionAvailable": { "const": false } }
+          },
+          "else": { "properties": { "claim": false } }
+        },
+        {
+          "if": {
+            "required": ["status"],
+            "properties": { "status": { "enum": ["EXPIRED", "INVALID"] } }
+          },
+          "then": { "properties": { "executionAvailable": { "const": false } } }
         }
       ],
       "additionalProperties": false

@@ -35,10 +35,10 @@
     "planId": { "type": "string", "pattern": "^plan-[0-9a-f]{64}$" },
     "planDigest": { "$ref": "#/$defs/digest" },
     "environmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "action": { "const": "vm.start" },
+    "action": { "enum": ["vm.start", "vm.stop", "vm.restart", "cluster.start", "cluster.stop", "cluster.restart"] },
     "target": { "$ref": "#/$defs/target" },
     "riskLevel": { "enum": ["R1", "R2", "R3"] },
-    "approvalScope": { "type": "string", "pattern": "^vm\\.start:k8s-[1-8]$" },
+    "approvalScope": { "type": "string", "pattern": "^(?:vm\\.(?:start|stop|restart):k8s-[1-8]|cluster\\.(?:start|stop|restart):cluster)$" },
     "basis": { "$ref": "#/$defs/basis" },
     "policyVersion": { "const": "human-approval-v1" },
     "approvedAt": { "type": "string", "format": "date-time" },
@@ -52,13 +52,26 @@
   "$defs": {
     "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
     "target": {
-      "type": "object",
-      "required": ["kind", "name"],
-      "properties": {
-        "kind": { "const": "VirtualMachine" },
-        "name": { "type": "string", "pattern": "^k8s-[1-8]$" }
-      },
-      "additionalProperties": false
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "name"],
+          "properties": {
+            "kind": { "const": "VirtualMachine" },
+            "name": { "type": "string", "pattern": "^k8s-[1-8]$" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "name"],
+          "properties": {
+            "kind": { "const": "Cluster" },
+            "name": { "const": "cluster" }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "basis": {
       "type": "object",
@@ -66,7 +79,9 @@
       "properties": {
         "configDigest": { "$ref": "#/$defs/digest" },
         "managedStateDigest": { "$ref": "#/$defs/digest" },
-        "observedStateDigest": { "$ref": "#/$defs/digest" }
+        "observedStateDigest": { "$ref": "#/$defs/digest" },
+        "inventoryDigest": { "$ref": "#/$defs/digest" },
+        "disruptionDigest": { "$ref": "#/$defs/digest" }
       },
       "additionalProperties": false
     },
@@ -95,5 +110,64 @@
       "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "const": "vm.start" } }
+      },
+      "then": {
+        "properties": {
+          "approvalScope": { "pattern": "^vm\\.start:k8s-[1-8]$" },
+          "basis": {
+            "properties": {
+              "inventoryDigest": false,
+              "disruptionDigest": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "const": "vm.stop" } }
+      },
+      "then": {
+        "properties": {
+          "approvalScope": { "pattern": "^vm\\.stop:k8s-[1-8]$" },
+          "basis": { "required": ["inventoryDigest", "disruptionDigest"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "const": "vm.restart" } }
+      },
+      "then": {
+        "properties": {
+          "approvalScope": { "pattern": "^vm\\.restart:k8s-[1-8]$" },
+          "basis": { "required": ["inventoryDigest", "disruptionDigest"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": { "action": { "enum": ["cluster.start", "cluster.stop", "cluster.restart"] } }
+      },
+      "then": {
+        "properties": {
+          "target": {
+            "properties": { "kind": { "const": "Cluster" }, "name": { "const": "cluster" } }
+          },
+          "riskLevel": { "const": "R3" },
+          "approvalScope": { "pattern": "^cluster\\.(?:start|stop|restart):cluster$" },
+          "basis": { "required": ["inventoryDigest"], "properties": { "disruptionDigest": false } }
+        }
+      }
+    }
+  ],
   "additionalProperties": false
 }

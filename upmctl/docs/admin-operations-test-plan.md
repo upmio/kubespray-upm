@@ -1,7 +1,7 @@
 # upmctl 管理员日常运维整体测试计划
 
 状态：`Ready for execution`
-适用版本：Phase 2b2a
+适用版本：Phase 3a
 测试对象：`upmctl` CLI、Release 安装包、Codex Skill 和本地控制状态契约
 
 ## 1. 目的
@@ -26,9 +26,9 @@
 
 | 类别 | 含义 | 当前阶段如何验收 |
 | --- | --- | --- |
-| `CURRENT_IMPLEMENTED` | Phase 2b2a 已实现能力 | 在真实测试环境执行成功、阻塞和故障分支；核对现场、输出、日志和状态工件 |
+| `CURRENT_IMPLEMENTED` | Phase 3a 已实现能力 | 在真实测试环境执行成功、阻塞和故障分支；核对现场、输出、日志和状态工件。未获授权的目标变更E2E必须记录为待执行，不能伪报PASS |
 | `CURRENT_REFUSAL_CONTRACT` | 当前必须安全拒绝的命令、输入或环境 | 返回规定的 Error、退出码和 remediation，且无目标环境变更、无越权状态写入即为 PASS |
-| `V1_FUTURE_NOT_IMPLEMENTED` | V1 Spec 最终目标，但 Phase 2b2a 尚未实现 | 只验证 `UPMCTL_NOT_IMPLEMENTED` 和零副作用；报告必须记为 `NOT_APPLICABLE_CURRENT_PHASE`，不能写成业务功能 PASS |
+| `V1_FUTURE_NOT_IMPLEMENTED` | V1 Spec 最终目标，但当前 Phase 3a 尚未实现 | 只验证 `UPMCTL_NOT_IMPLEMENTED` 或明确的范围拒绝和零副作用；报告必须记为 `NOT_APPLICABLE_CURRENT_PHASE`，不能写成业务功能 PASS |
 
 当前已实现范围：
 
@@ -36,27 +36,29 @@
 - `environment adopt`；
 - `context discover`、`config validate`、`status`；
 - `vm list/status/inspect`；
-- `plan vm start`、`plan get/validate`；
+- `plan vm start|stop|restart`、`plan get/validate`；
 - `preflight`；
 - `approval grant/get/list/revoke`；
+- 受限普通Worker `k8s-3..k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`的`apply`、`operation get/cancel`；观察式resume仅适用于`vm.start`；
 - text、JSON、JSONL 输出和显式 `--log-file` 运行日志；
 - Release 安装、升级、回滚和卸载操作流程。
 
 以下能力当前没有执行实现：
 
-- `apply`、Executor、Operation、Plan Claim、环境锁；
-- VM 实际 start/stop/restart、`vm ssh`；
+- 直接 VM start/stop/restart、`vm ssh`；
 - Cluster deploy/start/stop/restart/destroy；
 - Kubernetes Node add/remove/list/status；
 - Addon install、verify、report；
 - MCP Server。
 
-因此，本轮测试不得宣称 `upmctl` 已经完成 VM 启停、节点扩缩、集群部署或 Addon 运维。Approval 是人工意图证据，不是执行结果；Preflight 即使通过也必须保持：
+因此，本轮测试不得宣称 `upmctl` 已经完成节点扩缩、集群部署或Addon运维。Approval是人工意图证据，不是执行结果；只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`才可能得到：
 
 ```text
-applyDecision=BLOCKED
-executionAvailable=false
+applyDecision=READY
+executionAvailable=true
 ```
+
+`vm.stop`/`vm.restart`的Plan本身不变更目标；只有受管libvirt普通Worker `k8s-3..k8s-8`的R2 Plan可在本地人类TTY Approval和fresh READY后进入固定workflow。`k8s-1`、R3 `k8s-2`、范围外、漂移或不安全lifecycle Plan必须BLOCKED并保持零目标副作用；lifecycle Operation不支持resume。
 
 ## 3. 管理员角色与功能故事
 
@@ -82,13 +84,13 @@ executionAvailable=false
 | OPS-03 | 作为环境管理员，我希望把身份完整的 legacy libvirt 工作区一次性接管为受管环境 | 已实现，仅本地人类 TTY |
 | OPS-04 | 作为值班管理员，我希望快速确认上下文、配置和总体状态是否可信 | 已实现 |
 | OPS-05 | 作为值班管理员，我希望关联 Vagrant、libvirt 和 Kubernetes Node 身份并查看单 VM 详情 | 已实现，只读 |
-| OPS-06 | 作为变更发起人，我希望对 VM start 先生成不可变计划并判断 NOOP、BLOCKED 或 ACTION_REQUIRED | 已实现，仅 Plan |
-| OPS-07 | 作为变更发起人，我希望在审批和执行前重新检查配置、身份和现场漂移 | 已实现，只读且 Apply 固定阻塞 |
-| OPS-08 | 作为审批人，我希望在可信 TTY 上批准或撤销一份精确 Plan，并可供他人查询 | 已实现，不授予执行能力 |
+| OPS-06 | 作为变更发起人，我希望对 VM start/stop/restart 先生成不可变计划并判断 NOOP、BLOCKED 或 ACTION_REQUIRED | 已实现；Plan本身不变更目标，eligible lifecycle可在后续受控执行 |
+| OPS-07 | 作为变更发起人，我希望在审批和执行前重新检查配置、身份和现场漂移 | 已实现；符合范围的R1 vm.start和R2 lifecycle可READY |
+| OPS-08 | 作为审批人，我希望在可信 TTY 上批准或撤销一份精确 Plan，并可供他人查询 | 已实现；包括普通Worker `k8s-3..k8s-8`的R2 lifecycle Plan |
 | OPS-09 | 作为故障处理人，我希望按 requestId 关联 stdout/stderr 和最小化 JSONL 日志 | 已实现 |
 | OPS-10 | 作为安全管理员，我希望 symlink、路径逃逸、不安全权限、篡改工件和非 TTY 操作被拒绝 | 已实现的安全契约 |
 | OPS-11 | 作为发布管理员，我希望卸载 CLI 时保留环境、VM 和审计状态 | 已实现为部署流程 |
-| OPS-12 | 作为环境管理员，我希望通过 upmctl 实际启动、停止和重启 VM | V1 Future；当前不支持 |
+| OPS-12 | 作为环境管理员，我希望通过 upmctl 实际启动、停止和重启 VM | R1 vm.start与eligible普通Worker R2 stop/restart已实现；真实lifecycle E2E待明确维护窗口授权 |
 | OPS-13 | 作为集群管理员，我希望添加下一个 Worker 或安全删除最高编号 Worker | V1 Future；当前不支持 |
 | OPS-14 | 作为平台管理员，我希望部署集群、管理 Addon、执行、恢复和生成报告 | V1 Future；当前不支持 |
 
@@ -144,7 +146,7 @@ executionAvailable=false
 - Kubernetes Node、Pod、PV/PVC、CNI、Addon；
 - SSH key、Vagrant 用户目录或其他 checkout。
 
-Phase 2b2a 没有 `environment reset` 命令。若为测试 adoption 必须删除 `.upmctl`，应先停止所有 `upmctl` 会话，记录目录清单和摘要，将旧证据归档到工作区外，再由测试负责人对精确绝对路径进行人工复核。删除后必须证明 `.vagrant`、VM UUID 和 Kubernetes Node 未变化。该清理动作是测试夹具管理，不是产品能力。
+Phase 2b2b2 没有 `environment reset` 命令。若为测试 adoption 必须删除 `.upmctl`，应先停止所有 `upmctl` 会话，记录目录清单和摘要，将旧证据归档到工作区外，再由测试负责人对精确绝对路径进行人工复核。删除后必须证明 `.vagrant`、VM UUID 和 Kubernetes Node 未变化。该清理动作是测试夹具管理，不是产品能力。
 
 ### 5.2 基线证据
 
@@ -184,8 +186,8 @@ Phase 2b2a 没有 `environment reset` 命令。若为测试 adoption 必须删�
 5. `Wave 4 — 日常只读巡检`：status、VM list/status/inspect、真实身份关联。
 6. `Wave 5 — Plan`：运行中节点验证 NOOP；经单独授权准备的关机普通 Worker 验证 ACTION_REQUIRED。
 7. `Wave 6 — Preflight 与 Approval`：get/validate、漂移前后 Preflight、grant/get/list/revoke、到期行为。
-8. `Wave 7 — 故障和安全负向`：日志、路径、权限、依赖、超时、非 TTY、篡改夹具。
-9. `Wave 8 — 未实现能力拒绝`：Apply、VM 变更、Cluster、Node、Addon、Operation、Verify/Report。
+8. `Wave 7 — 受限执行与故障`：经授权的vm.start与eligible R2 lifecycle Apply/Operation、日志、路径、权限、依赖、超时、非TTY、篡改夹具；lifecycle E2E未获授权时必须记为BLOCKED/PENDING。
+9. `Wave 8 — 范围拒绝与未实现能力`：`k8s-1`/R3 `k8s-2`/范围外lifecycle的Approval/Apply拒绝、直接VM变更、Cluster、Node、Addon、Verify/Report。
 10. `Wave 9 — 升级、回滚和卸载`：验证二进制生命周期，证明工作区和 VM 不受影响。
 11. `Wave 10 — 恢复与复核`：恢复全部 VM/Node 基线，生成摘要和签署结论。
 
@@ -249,7 +251,8 @@ Phase 2b2a 没有 `environment reset` 命令。若为测试 adoption 必须删�
 - 只完成单元测试或 fixture，没有真实 Vagrant/libvirt/Kubernetes 观察；
 - 由 Agent、CI、pipe 或 `expect` 代替人类完成 adopt/grant/revoke；
 - Release commit 含 `-dirty` 或与报告中的 SHA-256 不一致；
-- 把 `UPMCTL_NOT_IMPLEMENTED` 写成 VM 启停、节点扩缩或 Apply 已验证。
+- 把 `UPMCTL_PLAN_ONLY_CAPABILITY` 或 `UPMCTL_NOT_IMPLEMENTED` 写成 VM 停机/重启、节点扩缩已验证；
+- 把一次 vm.start Apply exit 0 写成没有 Operation 后置证据的业务成功。
 
 ## 10. 证据与报告
 

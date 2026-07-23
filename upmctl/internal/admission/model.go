@@ -35,7 +35,8 @@ var (
 	revocationPattern = regexp.MustCompile(`^revocation-[0-9a-f]{64}$`)
 	claimIDPattern    = regexp.MustCompile(`^claim-[0-9a-f]{64}$`)
 	operationPattern  = regexp.MustCompile(`^operation-[0-9a-f]{64}$`)
-	claimScopePattern = regexp.MustCompile(`^vm\.start:k8s-[1-8]$`)
+	lockIDPattern     = regexp.MustCompile(`^lock-[0-9a-f]{64}$`)
+	claimScopePattern = regexp.MustCompile(`^(?:vm\.(?:start|stop|restart):k8s-[1-8]|cluster\.(?:start|stop|restart):cluster)$`)
 )
 
 // ActorObservation is an audit observation of the local principal that
@@ -156,9 +157,8 @@ type AdmissionBasis struct {
 	CheckedAt             string `json:"checkedAt"`
 }
 
-// LockFencing optionally records the environment-lock fencing generation.
-// It remains optional until the lock implementation is delivered; once
-// populated, both fields are integrity-protected by ClaimDigest.
+// LockFencing records the environment-lock fencing generation. Phase 2b2b1
+// requires it for every Claim and integrity-protects both fields.
 type LockFencing struct {
 	LockID string `json:"lockId"`
 	Token  uint64 `json:"token"`
@@ -264,6 +264,9 @@ func NewPlanClaim(p plan.Plan, a approval.Approval, claimer ActorObservation, ba
 	var result PlanClaim
 	if now.IsZero() {
 		return result, fmt.Errorf("claim time is required")
+	}
+	if fencing == nil {
+		return result, fmt.Errorf("lock fencing is required")
 	}
 	operationID, err := DeriveOperationID(p.PlanID, a.ApprovalID, p.EnvironmentID, p.Action, p.ApprovalScope)
 	if err != nil {

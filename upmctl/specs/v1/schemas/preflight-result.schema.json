@@ -30,10 +30,19 @@
     },
     "checkedAt": { "type": "string", "format": "date-time" },
     "preflightStatus": { "enum": ["PASSED", "BLOCKED"] },
-    "applyDecision": { "const": "BLOCKED" },
-    "executionAvailable": { "const": false },
+    "applyDecision": { "enum": ["READY", "BLOCKED", "RETURN_EXISTING"] },
+    "executionAvailable": { "type": "boolean" },
     "approvalStatus": {
-      "enum": ["MISSING", "APPROVED", "REVOKED", "EXPIRED", "INVALID"]
+      "enum": ["MISSING", "APPROVED", "CLAIMED", "REVOKED", "EXPIRED", "INVALID"]
+    },
+    "admissionStatus": {
+      "enum": ["OPEN", "CLAIMED", "REVOKED", "INVALID"]
+    },
+    "operationStatus": {
+      "oneOf": [
+        { "enum": ["CREATED", "RUNNING", "SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED"] },
+        { "type": "null" }
+      ]
     },
     "basis": {
       "type": "object",
@@ -45,10 +54,12 @@
       },
       "additionalProperties": false
     },
+    "maintenance": { "$ref": "#/$defs/maintenance" },
+    "cluster": { "$ref": "#/$defs/cluster" },
     "checks": {
       "type": "array",
       "minItems": 10,
-      "maxItems": 10,
+      "maxItems": 15,
       "prefixItems": [
         { "$ref": "#/$defs/checkPlanIntegrity" },
         { "$ref": "#/$defs/checkPlanTimeValid" },
@@ -56,12 +67,9 @@
         { "$ref": "#/$defs/checkConfigMatch" },
         { "$ref": "#/$defs/checkManagedStateMatch" },
         { "$ref": "#/$defs/checkObservationSafe" },
-        { "$ref": "#/$defs/checkObservedStateMatch" },
-        { "$ref": "#/$defs/checkExecutorCapability" },
-        { "$ref": "#/$defs/checkConcurrencyControl" },
-        { "$ref": "#/$defs/checkApprovalSubsystem" }
+        { "$ref": "#/$defs/checkObservedStateMatch" }
       ],
-      "items": false
+      "items": { "$ref": "#/$defs/check" }
     },
     "blockers": {
       "type": "array",
@@ -73,6 +81,90 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["applyDecision"],
+        "properties": { "applyDecision": { "const": "READY" } }
+      },
+      "then": {
+        "required": ["admissionStatus", "operationStatus"],
+        "properties": {
+          "preflightStatus": { "const": "PASSED" },
+          "executionAvailable": { "const": true },
+          "approvalStatus": { "const": "APPROVED" },
+          "admissionStatus": { "const": "OPEN" },
+          "operationStatus": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["applyDecision"],
+        "properties": { "applyDecision": { "const": "RETURN_EXISTING" } }
+      },
+      "then": {
+        "required": ["admissionStatus", "operationStatus"],
+        "properties": {
+          "executionAvailable": { "const": false },
+          "approvalStatus": { "const": "CLAIMED" },
+          "admissionStatus": { "const": "CLAIMED" },
+          "operationStatus": { "enum": ["CREATED", "RUNNING", "SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["approvalStatus"],
+        "properties": { "approvalStatus": { "const": "CLAIMED" } }
+      },
+      "then": {
+        "required": ["admissionStatus", "operationStatus"],
+        "properties": {
+          "applyDecision": { "const": "RETURN_EXISTING" },
+          "executionAvailable": { "const": false },
+          "admissionStatus": { "const": "CLAIMED" },
+          "operationStatus": { "enum": ["CREATED", "RUNNING", "SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["admissionStatus"],
+        "properties": { "admissionStatus": { "const": "CLAIMED" } }
+      },
+      "then": {
+        "properties": {
+          "approvalStatus": { "const": "CLAIMED" },
+          "applyDecision": { "const": "RETURN_EXISTING" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["applyDecision"],
+        "properties": { "applyDecision": { "const": "BLOCKED" } }
+      },
+      "then": {
+        "properties": {
+          "executionAvailable": { "const": false }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["operationStatus"],
+        "properties": { "operationStatus": { "const": "CREATED" } }
+      },
+      "then": {
+        "required": ["admissionStatus"],
+        "properties": {
+          "executionAvailable": { "const": false },
+          "admissionStatus": { "enum": ["OPEN", "CLAIMED"] }
+        }
+      }
+    }
+  ],
   "$defs": {
     "digestOrNull": {
       "oneOf": [
@@ -109,6 +201,11 @@
             "MANAGED_STATE_MATCH",
             "OBSERVATION_SAFE",
             "OBSERVED_STATE_MATCH",
+            "INVENTORY_MATCH",
+            "DISRUPTION_MATCH",
+            "LIFECYCLE_TARGET_ELIGIBILITY",
+            "CLUSTER_TOPOLOGY_MATCH",
+            "CLUSTER_POWER_STATE",
             "EXECUTOR_CAPABILITY",
             "CONCURRENCY_CONTROL",
             "APPROVAL_SUBSYSTEM"
@@ -186,6 +283,31 @@
         { "$ref": "#/$defs/check" },
         { "properties": { "id": { "const": "APPROVAL_SUBSYSTEM" } } }
       ]
+    },
+    "maintenance": {
+      "type": "object",
+      "required": ["inventory", "disruption", "disruptionSafe", "targetIdentitySafe", "targetInitiallySchedulable"],
+      "properties": {
+        "inventory": { "$ref": "#/$defs/basisComparison" },
+        "disruption": { "$ref": "#/$defs/basisComparison" },
+        "disruptionSafe": { "type": "boolean" },
+        "targetIdentitySafe": { "type": "boolean" },
+        "targetInitiallySchedulable": { "type": "boolean" },
+        "failureCode": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" }
+      },
+      "additionalProperties": false
+    },
+    "cluster": {
+      "type": "object",
+      "required": ["inventory", "topologySafe", "powerState", "powerStateSafe"],
+      "properties": {
+        "inventory": { "$ref": "#/$defs/basisComparison" },
+        "topologySafe": { "type": "boolean" },
+        "powerState": { "enum": ["", "RUNNING", "STOPPED", "MIXED"] },
+        "powerStateSafe": { "type": "boolean" },
+        "failureCode": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

@@ -66,6 +66,7 @@ type Kubernetes struct {
 	Ready         bool   `json:"ready"`
 	Unschedulable bool   `json:"unschedulable"`
 	State         string `json:"state"`
+	BootID        string `json:"bootID,omitempty"`
 	UID           string `json:"-"`
 	InternalIP    string `json:"-"`
 }
@@ -116,6 +117,14 @@ type Service struct {
 	runner runner.Runner
 }
 
+type sshProbeExpectation uint8
+
+const (
+	sshProbeNotApplicable sshProbeExpectation = iota
+	sshProbeReachable
+	sshProbeUnavailable
+)
+
 var (
 	machineNamePattern = regexp.MustCompile(`^k8s-[1-8]$`)
 	libvirtUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -144,7 +153,11 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 	})
 	vagrantAvailable := err == nil
 	states := map[string]string{}
-	list := List{Workspace: deployment.Workspace, Sources: ListSources{Vagrant: "unavailable", Libvirt: "unavailable", Kubernetes: "unavailable", KubernetesAPI: "unknown"}}
+	observedWorkspace := deployment.Workspace
+	if canonical, canonicalErr := filepath.EvalSymlinks(deployment.Workspace); canonicalErr == nil {
+		observedWorkspace = filepath.Clean(canonical)
+	}
+	list := List{Workspace: observedWorkspace, Sources: ListSources{Vagrant: "unavailable", Libvirt: "unavailable", Kubernetes: "unavailable", KubernetesAPI: "unknown"}}
 	if err != nil {
 		if ctx.Err() != nil {
 			return List{}, ctx.Err()
@@ -367,17 +380,35 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 					if !contains(machine.Network.Addresses, machine.Network.SSHHost) {
 						machine.Network.Addresses = append(machine.Network.Addresses, machine.Network.SSHHost)
 					}
-					if machine.VagrantState == "running" && machine.LibvirtState == "running" {
-						_, probeErr := s.runner.Run(ctx, runner.Command{
+					if expectation := expectedSSHProbe(machine); expectation != sshProbeNotApplicable {
+						probeResult, probeErr := s.runner.Run(ctx, runner.Command{
 							Executable: "vagrant",
 							Args:       []string{"ssh", name, "-c", "true"},
 							Dir:        deployment.Workspace,
 						})
-						if probeErr == nil {
+						if probeErr == nil && probeResult.Started && probeResult.ExitCode == 0 {
 							machine.Network.SSHState = "reachable"
 							machine.Sources["ssh"] = "observed"
+							if expectation == sshProbeUnavailable {
+								machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_UNEXPECTED_SUCCESS", "ssh", name, "fixed read-only SSH reachability probe succeeded after Vagrant and libvirt reported the VM stopped"))
+							}
 						} else if ctx.Err() != nil {
 							return List{}, ctx.Err()
+						} else if expectation == sshProbeUnavailable && probeResult.Started && probeResult.ExitCode != 0 {
+							// A started, nonzero fixed probe is the expected witness that a
+							// Vagrant/libvirt-confirmed stopped VM is no longer reachable.
+							// Keep the existing failed-probe source semantics so callers can
+							// distinguish a successful reachability observation from this
+							// negative witness.
+							machine.Network.SSHState = "unavailable"
+							machine.Sources["ssh"] = "unavailable"
+							machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_FAILED", "ssh", name, "fixed read-only SSH reachability probe failed"))
+						} else if expectation == sshProbeUnavailable {
+							// A failure to start the probe, or another indeterminate runner
+							// result, does not prove that the powered-off guest is unreachable.
+							machine.Network.SSHState = "unknown"
+							machine.Sources["ssh"] = "unknown"
+							machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_OUTCOME_UNKNOWN", "ssh", name, "fixed read-only SSH reachability probe did not produce a conclusive stopped-VM result"))
 						} else {
 							machine.Network.SSHState = "unavailable"
 							machine.Sources["ssh"] = "unavailable"
@@ -435,6 +466,9 @@ func (s *Service) readKubernetesNodes(ctx context.Context, deployment upmcontext
 					Type    string `json:"type"`
 					Address string `json:"address"`
 				} `json:"addresses"`
+				NodeInfo struct {
+					BootID string `json:"bootID"`
+				} `json:"nodeInfo"`
 			} `json:"status"`
 		} `json:"items"`
 	}
@@ -443,7 +477,7 @@ func (s *Service) readKubernetesNodes(ctx context.Context, deployment upmcontext
 		return states, &finding, false, nil
 	}
 	for _, item := range payload.Items {
-		node := Kubernetes{Present: true, State: "not-ready", Unschedulable: item.Spec.Unschedulable, UID: item.Metadata.UID}
+		node := Kubernetes{Present: true, State: "not-ready", Unschedulable: item.Spec.Unschedulable, BootID: sanitizeBootID(item.Status.NodeInfo.BootID), UID: item.Metadata.UID}
 		for _, condition := range item.Status.Conditions {
 			if condition.Type == "Ready" && condition.Status == "True" {
 				node.Ready = true
@@ -460,6 +494,17 @@ func (s *Service) readKubernetesNodes(ctx context.Context, deployment upmcontext
 		states[item.Metadata.Name] = node
 	}
 	return states, nil, true, nil
+}
+
+// sanitizeBootID retains the stable Kubernetes Node boot identifier only when
+// it is a bounded, printable value. A malformed value remains absent rather
+// than becoming an untrusted identity field in observations and Plan bases.
+func sanitizeBootID(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 256 || hasControl(value) {
+		return ""
+	}
+	return value
 }
 
 func (s *Service) readLibvirtInventory(ctx context.Context) (map[string]domainObservation, []Finding, bool, error) {
@@ -595,19 +640,39 @@ func normalize(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
+func expectedSSHProbe(machine Machine) sshProbeExpectation {
+	if machine.VagrantState == "running" && machine.LibvirtState == "running" {
+		return sshProbeReachable
+	}
+	if isStoppedPowerState(machine.VagrantState) && isStoppedPowerState(machine.LibvirtState) {
+		return sshProbeUnavailable
+	}
+	return sshProbeNotApplicable
+}
+
+func isStoppedPowerState(value string) bool {
+	switch normalize(value) {
+	case "stopped", "poweroff", "power off", "shutoff", "shut off":
+		return true
+	default:
+		return false
+	}
+}
+
 func deriveHealth(machine Machine, vagrantAvailable, kubernetesAvailable bool) string {
 	if !machine.Expected && (machine.VagrantState != "unknown" || machine.LibvirtID != "" || machine.Kubernetes.Present) {
 		return "ORPHANED"
 	}
-	switch machine.VagrantState {
-	case "poweroff", "shutoff", "shut off":
-		if machine.LibvirtState == "running" || machine.KubernetesState == "ready" {
+	if isStoppedPowerState(machine.VagrantState) {
+		if machine.LibvirtState == "running" || machine.KubernetesState == "ready" || machine.Network.SSHState == "reachable" {
 			return "INCONSISTENT"
 		}
-		if (machine.LibvirtState == "shut off" || machine.LibvirtState == "shutoff") && kubernetesAvailable && !machine.Kubernetes.Ready {
+		if isStoppedPowerState(machine.LibvirtState) && kubernetesAvailable && !machine.Kubernetes.Ready && machine.Network.SSHState == "unavailable" {
 			return "STOPPED"
 		}
 		return "UNKNOWN"
+	}
+	switch machine.VagrantState {
 	case "saved":
 		return "INCONSISTENT"
 	case "not_created", "not created":

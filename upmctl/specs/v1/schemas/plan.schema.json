@@ -78,6 +78,14 @@
         "observedStateDigest": {
           "type": "string",
           "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "inventoryDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "disruptionDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
         }
       },
       "additionalProperties": false
@@ -221,6 +229,9 @@
         },
         "additionalProperties": false
       }
+    },
+    "maintenance": {
+      "$ref": "maintenance-evidence.schema.json"
     }
   },
   "allOf": [
@@ -290,6 +301,21 @@
         "properties": {
           "steps": { "maxItems": 0 },
           "blockers": { "minItems": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": { "enum": ["vm.stop", "vm.restart"] },
+          "disposition": { "const": "ACTION_REQUIRED" }
+        },
+        "required": ["action", "disposition"]
+      },
+      "then": {
+        "required": ["maintenance"],
+        "properties": {
+          "basis": { "required": ["inventoryDigest", "disruptionDigest"] }
         }
       }
     }

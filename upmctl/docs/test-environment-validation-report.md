@@ -68,7 +68,7 @@ UPMCTL_BIN=/usr/local/bin/upmctl \
 
 `--include-plan`要求目标节点能够产生`ACTION_REQUIRED` Plan。如果节点已经满足start目标，CLI可能返回`NOOP`；如果安全条件不足，可能返回`BLOCKED`。这两种结果都不会持久化Plan，因此脚本不会伪造Plan ID或继续调用get/validate/preflight，最终判定为`BLOCKED`。应选择合适的测试Worker后重新执行，不得为了通过验收而启动、停止或破坏VM。
 
-当前Phase 2b2a的Preflight即使检查通过也固定返回exit code 3、`applyDecision=BLOCKED`、`executionAvailable=false`。只有stdout是`PreflightResult`成功envelope、requestId和runtime exit code均匹配时，脚本才把这个exit code 3视为正确契约证据；同为exit 3的`Error` envelope仍判定为FAIL。
+本脚本刻意覆盖未批准的`vm.start` Plan，因此其Preflight预期返回exit code 3、`applyDecision=BLOCKED`、`executionAvailable=false`。这不是Phase 3a所有动作的全局规则：eligible普通Worker R2 lifecycle在本地人类Approval和fresh READY后可以执行，但不属于此只读/Plan验证脚本的范围。只有stdout是`PreflightResult`成功envelope、requestId和runtime exit code均匹配时，脚本才把这个exit code 3视为正确契约证据；同为exit 3的`Error` envelope仍判定为FAIL。
 
 ## 4. 自动生成的证据目录
 

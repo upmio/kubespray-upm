@@ -1,6 +1,6 @@
 ---
 name: upmctl-environment
-description: Inspect, diagnose, and safely plan operations for a Kubespray UPM environment through the Go upmctl CLI. Use when Codex is asked to discover a kubespray-upm workspace, inspect Vagrant/libvirt/Kubernetes VM state, generate or validate an upmctl Plan, run read-only preflight, or report Approval state. Enforce human-only Approval writes and never bypass upmctl with direct infrastructure mutation commands.
+description: Inspect, diagnose, plan, and apply supported operations for a Kubespray UPM environment through the Go upmctl CLI. Use when Codex is asked to discover a kubespray-upm workspace, inspect Vagrant/libvirt/Kubernetes VM state, generate or validate an upmctl Plan, run preflight, report Approval or Operation state, or execute an approved eligible ordinary Worker VM start, stop, or restart. Enforce human-only Approval writes and never bypass upmctl with direct infrastructure mutation commands.
 ---
 
 # UPMCTL Environment
@@ -15,7 +15,7 @@ Use `upmctl` as the sole management interface. Keep every operation bound to the
 4. Stop if the workspace is unknown, untrusted, ambiguous, or different from the environment the user named.
 5. Use `--output json` for every automated call. Preserve request IDs and stable error codes in the report.
 
-Read [references/phase-2b2a-contract.md](references/phase-2b2a-contract.md) when selecting commands or interpreting status fields.
+Read [references/phase-3a-worker-vm-lifecycle-contract.md](references/phase-3a-worker-vm-lifecycle-contract.md) when selecting commands or interpreting status fields.
 
 ## Follow the controlled workflow
 
@@ -29,7 +29,8 @@ For a requested environment change:
 
 ```text
 capabilities -> context discover -> status -> plan -> preflight -> explain
--> pause for human approval -> read approval -> capability-gated apply -> verify -> report
+-> pause for human approval -> read approval -> preflight -> capability-gated apply
+-> operation get -> status/inspect -> report
 ```
 
 At each step:
@@ -64,16 +65,19 @@ When Approval is required:
 2. Show the human the exact `approval grant --plan-id ... --workspace ...` command to run directly in their own local terminal.
 3. Pause until the user confirms that action is complete.
 4. Resume with only `approval get` or `approval list`.
-5. Treat `APPROVED` as evidence only. It is not execution and does not override `applyDecision=BLOCKED`.
+5. Treat `APPROVED` as evidence only. It is not execution and does not override a non-`READY` Preflight result.
 
 ## Enforce capability boundaries
 
-- Call `apply` only if `capabilities` reports `plan.apply.available=true`, Preflight is current, and a human Approval is `APPROVED`.
-- In Phase 2b2a, stop after reporting that Apply is unavailable; do not fall back to legacy Shell.
+- Call `apply --plan-id PLAN_ID` only when the user requested the change, `capabilities` reports `plan.apply.available=true`, a fresh Preflight reports `applyDecision=READY`/`executionAvailable=true`, and a human Approval is `APPROVED`.
+- After Apply, read the returned Operation status and call `upmctl operation get OPERATION_ID`; do not infer success from exit code alone.
+- Treat `PARTIAL` or `INTERRUPTED` as a stop condition. Do not repeat Apply as recovery, and do not call `operation cancel/resume` from this Skill.
+- If Apply is unavailable or the Plan is outside the current Phase 3a execution scope, stop and report it; do not fall back to legacy Shell.
+- `plan vm stop` and `plan vm restart` are target-environment read-only planning commands. An `ACTION_REQUIRED` Plan for a managed libvirt ordinary Worker `k8s-3..k8s-8` may proceed to human Approval, fresh `READY` Preflight, and an explicitly user-requested capability-gated Apply. `k8s-1`, R3 `k8s-2`, non-allowlist, drifted, or unsafe lifecycle Plans must not proceed; report their blocker or `UPMCTL_PLAN_ONLY_CAPABILITY` and do not create a workaround.
 - Never call `vagrant`, `virsh`, `ssh`, `kubectl`, `helm`, `ansible-playbook`, or the legacy setup scripts to perform a mutation.
 - Never call `vm ssh` from this Skill.
 - Never create or edit `.upmctl/plans`, `.upmctl/approvals`, `.upmctl/admissions`, operations, or lock files directly.
-- Do not claim support for VM stop/restart, cluster lifecycle, node add/remove, Addon mutation, Operation, Claim, or MCP writes unless `capabilities` explicitly enables them.
+- Do not claim that cluster lifecycle execution, node add/remove, Addon mutation, lifecycle Operation resume, or MCP writes are supported. Fixed-topology R3 `plan cluster start|stop|restart`, local-human Approval and read-only Preflight are available. An explicitly requested cluster Apply may persist a durable Operation/Claim and then return `BLOCKED` with `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED`; it never performs Vagrant/Kubernetes mutation until the executor and full verify are released. Never fall back to Vagrant or legacy scripts. Phase 3a supports only the fixed R2 stop/restart workflows for eligible ordinary Workers; it does not permit direct Vagrant or kubectl mutations, parameters, retries, rollback, or lifecycle resume.
 
 ## Report the result
 
@@ -81,7 +85,7 @@ Return a compact audit-oriented summary containing:
 
 - workspace and environment ID;
 - observed health and incomplete sources;
-- Plan/Approval identifiers and statuses when present;
+- Plan/Approval/Operation identifiers and statuses when present;
 - blockers and remediation from upmctl;
 - whether any target environment mutation occurred;
 - the exact next human or CLI action.

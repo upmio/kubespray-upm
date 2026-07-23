@@ -11,8 +11,13 @@ Master Spec -> Requirements -> Contracts/Schemas -> Acceptance -> Implementation
 | 文档 | 权威内容 |
 | --- | --- |
 | [master-spec.md](master-spec.md) | 产品范围、支持矩阵、非目标和冻结条款 |
+| [milestone-m1.md](milestone-m1.md) | 第一阶段管理员CLI交付范围、交互要求和完成标准 |
+| [phase-3a-worker-vm-lifecycle.md](phase-3a-worker-vm-lifecycle.md) | 普通 Worker VM stop/restart 的受控执行子阶段和边界 |
+| [phase-3b-declarative-config.md](phase-3b-declarative-config.md) | 新环境声明式配置的安全非交互初始化与显式静态校验切片 |
+| [phase-3c-cluster-lifecycle.md](phase-3c-cluster-lifecycle.md) | M1 集群 start/stop/restart 的冻结拓扑、顺序和执行边界 |
 | [requirements.md](requirements.md) | 带稳定 ID 的功能和非功能需求 |
 | [architecture.md](architecture.md) | Go 核心、适配器和交付边界 |
+| [configuration-and-cli-ux.md](configuration-and-cli-ux.md) | M1声明式配置、交互向导、进度、错误和秘密引用边界 |
 | [cli-contract.md](cli-contract.md) | CLI、输出、退出码和兼容规则 |
 | [state-and-safety.md](state-and-safety.md) | 状态、计划、审批、漂移和操作状态机 |
 | [vm-lifecycle.md](vm-lifecycle.md) | Vagrant/libvirt VM 查询、启停、重启和 SSH 边界 |
@@ -33,3 +38,4 @@ Master Spec -> Requirements -> Contracts/Schemas -> Acceptance -> Implementation
 4. Shell 是迁移基线，不是 Go V1 的最终产品契约。
 5. `Implemented` 不等于 `Verified`；验收未通过不能标记发布完成。
 6. Spec 变更必须先更新需求、契约和验收，再修改实现。
+7. M1 是产品交付里程碑，不等同于实现计划中的 Phase 1a/1b；M1 必须完成核心 VM、集群和 Worker 管理闭环。

@@ -254,7 +254,7 @@ func ValidateIntegrity(a Approval) error {
 	if err := validateText("environmentId", a.EnvironmentID, 128); err != nil {
 		return err
 	}
-	if a.Action != plan.ActionVMStart || a.Target.Kind != "VirtualMachine" || !nodePattern.MatchString(a.Target.Name) {
+	if !supportedApprovalTarget(a.Action, a.Target) {
 		return fmt.Errorf("approval action or target is invalid")
 	}
 	if a.RiskLevel != "R1" && a.RiskLevel != "R2" && a.RiskLevel != "R3" {
@@ -271,6 +271,9 @@ func ValidateIntegrity(a Approval) error {
 		if !digestPattern.MatchString(value) {
 			return fmt.Errorf("%s is invalid", name)
 		}
+	}
+	if isClusterAction(a.Action) && !digestPattern.MatchString(a.Basis.InventoryDigest) {
+		return fmt.Errorf("cluster approval inventoryDigest is invalid")
 	}
 
 	approvedAt, err := parseCanonicalTime("approvedAt", a.ApprovedAt)
@@ -328,6 +331,26 @@ func ValidateIntegrity(a Approval) error {
 		return fmt.Errorf("approvalId does not match approval digest")
 	}
 	return nil
+}
+
+// supportedAction is intentionally a closed artifact-level set. Availability
+// remains an Application Service decision: Phase 3a only grants lifecycle
+// approval for ordinary R2 workers, while direct model validation must still
+// be able to audit an immutable R3 lifecycle artifact without treating it as
+// executable.
+func supportedAction(action string) bool {
+	return action == plan.ActionVMStart || action == plan.ActionVMStop || action == plan.ActionVMRestart || isClusterAction(action)
+}
+
+func isClusterAction(action string) bool {
+	return action == plan.ActionClusterStart || action == plan.ActionClusterStop || action == plan.ActionClusterRestart
+}
+
+func supportedApprovalTarget(action string, target plan.Target) bool {
+	if isClusterAction(action) {
+		return target.Kind == "Cluster" && target.Name == "cluster"
+	}
+	return (action == plan.ActionVMStart || action == plan.ActionVMStop || action == plan.ActionVMRestart) && target.Kind == "VirtualMachine" && nodePattern.MatchString(target.Name)
 }
 
 func (a Approval) Expired(now time.Time) (bool, error) {

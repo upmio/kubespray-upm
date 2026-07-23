@@ -143,8 +143,11 @@ func ValidatePlanClaimIntegrity(c PlanClaim) error {
 			return err
 		}
 	}
-	if c.Action != plan.ActionVMStart || !claimScopePattern.MatchString(c.Scope) {
+	if !claimActionAndScopeValid(c.Action, c.Scope) {
 		return fmt.Errorf("claim action or scope is invalid")
+	}
+	if err := validateClaimBasis(c.Action, c.Basis); err != nil {
+		return err
 	}
 	if err := validateCanonicalTime("claimedAt", c.ClaimedAt); err != nil {
 		return err
@@ -163,13 +166,14 @@ func ValidatePlanClaimIntegrity(c PlanClaim) error {
 	if checkedAt.After(claimedAt) {
 		return fmt.Errorf("admissionBasis.checkedAt is after claimedAt")
 	}
-	if c.LockFencing != nil {
-		if err := validateText("lockFencing.lockId", c.LockFencing.LockID, 256); err != nil {
-			return err
-		}
-		if c.LockFencing.Token == 0 {
-			return fmt.Errorf("lockFencing.token must be positive")
-		}
+	if c.LockFencing == nil {
+		return fmt.Errorf("lockFencing is required")
+	}
+	if !lockIDPattern.MatchString(c.LockFencing.LockID) {
+		return fmt.Errorf("lockFencing.lockId is invalid")
+	}
+	if c.LockFencing.Token == 0 {
+		return fmt.Errorf("lockFencing.token must be positive")
 	}
 	expectedOperationID, err := DeriveOperationID(c.PlanID, c.ApprovalID, c.EnvironmentID, c.Action, c.Scope)
 	if err != nil {
@@ -191,6 +195,51 @@ func ValidatePlanClaimIntegrity(c PlanClaim) error {
 	}
 	if c.ClaimID != expectedID {
 		return fmt.Errorf("claimId does not match claim digest")
+	}
+	return nil
+}
+
+func claimActionAndScopeValid(action, scope string) bool {
+	if !claimScopePattern.MatchString(scope) {
+		return false
+	}
+	name, found := strings.CutPrefix(scope, action+":")
+	if !found || name == "" {
+		return false
+	}
+	switch action {
+	case plan.ActionVMStart, plan.ActionVMStop, plan.ActionVMRestart:
+		return strings.HasPrefix(scope, "vm.")
+	case plan.ActionClusterStart, plan.ActionClusterStop, plan.ActionClusterRestart:
+		return scope == action+":cluster"
+	default:
+		return false
+	}
+}
+
+// validateClaimBasis keeps the internal admission artifact at least as strict
+// as the Plan contract. This matters because stored Claims are independently
+// decodable audit artifacts, and therefore must not rely on a caller having
+// also retained a valid Plan in memory.
+func validateClaimBasis(action string, basis plan.Basis) error {
+	switch action {
+	case plan.ActionVMStart:
+		if basis.InventoryDigest != "" || basis.DisruptionDigest != "" {
+			return fmt.Errorf("vm.start claim must not carry maintenance evidence")
+		}
+	case plan.ActionVMStop, plan.ActionVMRestart:
+		if !digestPattern.MatchString(basis.InventoryDigest) || !digestPattern.MatchString(basis.DisruptionDigest) {
+			return fmt.Errorf("maintenance claim requires inventoryDigest and disruptionDigest")
+		}
+	case plan.ActionClusterStart, plan.ActionClusterStop, plan.ActionClusterRestart:
+		if !digestPattern.MatchString(basis.InventoryDigest) {
+			return fmt.Errorf("cluster claim requires inventoryDigest")
+		}
+		if basis.DisruptionDigest != "" {
+			return fmt.Errorf("cluster claim must not carry disruptionDigest")
+		}
+	default:
+		return fmt.Errorf("claim action is unsupported")
 	}
 	return nil
 }

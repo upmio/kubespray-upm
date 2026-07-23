@@ -60,18 +60,40 @@ func BuildValidation(input ValidationInput) PlanValidation {
 }
 
 func BuildPreflight(input PreflightInput) PreflightResult {
+	// Lifecycle Plans remain readable and auditable outside the delivered
+	// executor boundary.  A supported Phase 3a ordinary Worker is different:
+	// it may pass the same preflight and enter the human-approval path.
+	planOnly := lifecyclePlanOnly(input.Plan) && !input.ExecutorAvailable
+	lifecycle := lifecycleMaintenanceRequired(input.Plan)
+	clusterLifecycle := clusterLifecycleRequired(input.Plan)
 	approvalStatus := normalizeApprovalStatus(input.ApprovalStatus)
+	admissionStatus := input.AdmissionStatus
+	// No valid Approval, Claim, or Operation can be consumed for an M1
+	// lifecycle Plan in this release. Preserve a missing state, but reject any
+	// supplied approval/operation projection rather than accidentally rendering
+	// it as an executable or resumable path.
+	if planOnly && (approvalStatus != ApprovalMissing || input.OperationStatus != "") {
+		approvalStatus = ApprovalInvalid
+		admissionStatus = "INVALID"
+	}
 	result := PreflightResult{
 		APIVersion: APIVersion, Kind: KindPreflightResult,
 		PlanID: input.Plan.PlanID, PlanDigest: input.Plan.PlanDigest, CheckedAt: formatTime(input.Now),
 		PreflightStatus: PreflightPassed, ApplyDecision: ApplyDecisionBlocked,
 		ExecutionAvailable: false, ApprovalStatus: approvalStatus,
+		AdmissionStatus: admissionStatus,
 		Basis: Basis{
 			Config:        compareBasis(input.Plan.Basis.ConfigDigest, input.Current.ConfigDigest, input.Current.ConfigStatus),
 			ManagedState:  compareBasis(input.Plan.Basis.ManagedStateDigest, input.Current.ManagedStateDigest, input.Current.ManagedStateStatus),
 			ObservedState: compareBasis(input.Plan.Basis.ObservedStateDigest, input.Current.ObservedStateDigest, input.Current.ObservedStateStatus),
 		},
-		Checks: make([]PreflightCheck, 0, 10), Blockers: []string{},
+		Checks: make([]PreflightCheck, 0, 13), Blockers: []string{},
+	}
+	if lifecycle {
+		result.Maintenance = buildMaintenancePreflight(input.Plan, input.Maintenance)
+	}
+	if clusterLifecycle {
+		result.Cluster = buildClusterPreflight(input.Plan, input.Cluster)
 	}
 
 	artifactOK := validateArtifact(input.Plan) == nil
@@ -90,8 +112,25 @@ func BuildPreflight(input PreflightInput) PreflightResult {
 		} {
 			result.Checks = append(result.Checks, PreflightCheck{ID: item.id, Status: CheckSkipped, Code: CodeCheckSkipped, Message: item.message})
 		}
-		result.add(CheckExecutorCapability, false, CodeExecutorUnavailable, "The vm.start executor is not implemented in Phase 2b1")
-		result.add(CheckConcurrencyControl, false, CodeConcurrencyUnavailable, "Operation locking and concurrency admission are not implemented in Phase 2b1")
+		if lifecycle {
+			for _, item := range []struct{ id, message string }{
+				{CheckInventoryMatch, "Lifecycle inventory comparison requires a valid Plan artifact"},
+				{CheckDisruptionMatch, "Lifecycle disruption comparison requires a valid Plan artifact"},
+				{CheckLifecycleTarget, "Lifecycle target eligibility requires a valid Plan artifact"},
+			} {
+				result.Checks = append(result.Checks, PreflightCheck{ID: item.id, Status: CheckSkipped, Code: CodeCheckSkipped, Message: item.message})
+			}
+		}
+		if clusterLifecycle {
+			for _, item := range []struct{ id, message string }{
+				{CheckClusterTopology, "Cluster topology comparison requires a valid Plan artifact"},
+				{CheckClusterPowerState, "Cluster power-state comparison requires a valid Plan artifact"},
+			} {
+				result.Checks = append(result.Checks, PreflightCheck{ID: item.id, Status: CheckSkipped, Code: CodeCheckSkipped, Message: item.message})
+			}
+		}
+		result.add(CheckExecutorCapability, false, CodeExecutorUnavailable, "The Plan is not eligible for the Phase 2b2b1 vm.start executor")
+		result.add(CheckConcurrencyControl, false, CodeConcurrencyUnavailable, "Operation locking and concurrency admission are unavailable")
 		result.addApprovalCheck()
 		result.PreflightStatus = PreflightBlocked
 		return result
@@ -115,22 +154,194 @@ func BuildPreflight(input PreflightInput) PreflightResult {
 	observationAvailable := input.Current.ObservedStateStatus == StateValid
 	result.addOrSkip(CheckObservationSafe, observationAvailable, observationAvailable && input.Current.ObservedStateSafe, CodeObservationUnsafe, "Observed VM and cluster identity is safe for comparison")
 	result.addBindingCheck(CheckObservedStateMatch, result.Basis.ObservedState, CodeObservedStateDrift, CodeObservedStateInvalid, CodeObservedStateUnavailable, "Observed State digest matches the Plan basis")
+	if lifecycle {
+		result.addMaintenanceChecks()
+	}
+	if clusterLifecycle {
+		result.addClusterChecks(input.Plan)
+	}
 
-	result.add(CheckExecutorCapability, false, CodeExecutorUnavailable, "The vm.start executor is not implemented in Phase 2b1")
-	result.add(CheckConcurrencyControl, false, CodeConcurrencyUnavailable, "Operation locking and concurrency admission are not implemented in Phase 2b1")
+	executorAvailable, executorCode, executorMessage := executorCapability(input.Plan, input.ExecutorAvailable)
+	result.add(CheckExecutorCapability, executorAvailable, executorCode, executorMessage)
+	result.add(CheckConcurrencyControl, input.ConcurrencyAvailable, CodeConcurrencyUnavailable, "Workspace-scoped operation locking and concurrency admission are available")
 	result.addApprovalCheck()
-	for index := 0; index < 7; index++ {
-		if result.Checks[index].Status != CheckPass {
+	for _, check := range result.Checks {
+		if check.ID == CheckExecutorCapability || check.ID == CheckConcurrencyControl || check.ID == CheckApprovalSubsystem {
+			continue
+		}
+		if check.Status != CheckPass {
 			result.PreflightStatus = PreflightBlocked
 			break
 		}
 	}
+	if planOnly {
+		// Unlike ordinary vm.start readiness, planning-only lifecycle actions
+		// must not be considered an approvable baseline. This closes the path
+		// used by approval prepare/grant, which intentionally keys off PASSED.
+		result.PreflightStatus = PreflightBlocked
+	}
+	if input.OperationStatus != "" && !planOnly {
+		result.OperationStatus = stringPointer(input.OperationStatus)
+		if result.ApprovalStatus != ApprovalClaimed {
+			result.PreflightStatus = PreflightBlocked
+			result.Blockers = append(result.Blockers, CodeOperationRecoveryBlocked)
+		}
+	}
+	if !planOnly && result.PreflightStatus == PreflightPassed && executorAvailable && input.ConcurrencyAvailable && result.ApprovalStatus == ApprovalApproved && result.OperationStatus == nil && (result.AdmissionStatus == "" || result.AdmissionStatus == "OPEN") {
+		result.ApplyDecision = ApplyDecisionReady
+		result.ExecutionAvailable = true
+		if result.AdmissionStatus == "" {
+			result.AdmissionStatus = "OPEN"
+		}
+	} else if !planOnly && result.ApprovalStatus == ApprovalClaimed && result.OperationStatus != nil {
+		result.ApplyDecision = ApplyDecisionReturnExisting
+		result.AdmissionStatus = "CLAIMED"
+	}
 	return result
+}
+
+func lifecycleMaintenanceRequired(candidate plan.Plan) bool {
+	return candidate.Action == plan.ActionVMStop || candidate.Action == plan.ActionVMRestart
+}
+
+func clusterLifecycleRequired(candidate plan.Plan) bool {
+	return candidate.Action == plan.ActionClusterStart || candidate.Action == plan.ActionClusterStop || candidate.Action == plan.ActionClusterRestart
+}
+
+func buildClusterPreflight(candidate plan.Plan, current *ClusterCurrentState) *ClusterPreflight {
+	result := &ClusterPreflight{Inventory: BasisComparison{Status: BasisUnavailable}}
+	if current == nil {
+		return result
+	}
+	result.Inventory = compareBasis(candidate.Basis.InventoryDigest, current.InventoryDigest, current.InventoryStatus)
+	result.TopologySafe = current.TopologySafe
+	result.PowerState = current.PowerState
+	result.PowerStateSafe = current.PowerStateSafe
+	result.FailureCode = current.FailureCode
+	return result
+}
+
+func (result *PreflightResult) addClusterChecks(candidate plan.Plan) {
+	if result.Cluster == nil {
+		result.add(CheckClusterTopology, false, CodeClusterTopologyUnavailable, "Fresh fixed cluster topology evidence is unavailable")
+		result.add(CheckClusterPowerState, false, CodeClusterPowerState, "Fresh cluster power-state evidence is unavailable")
+		return
+	}
+	topologyOK := result.Cluster.Inventory.Status == BasisMatch && result.Cluster.TopologySafe
+	topologyCode := CodeClusterTopologyUnavailable
+	switch result.Cluster.Inventory.Status {
+	case BasisMatch:
+		if !result.Cluster.TopologySafe {
+			topologyCode = CodeClusterTopologyInvalid
+		}
+	case BasisDrift:
+		topologyCode = CodeClusterTopologyDrift
+	case BasisInvalid:
+		topologyCode = CodeClusterTopologyInvalid
+	}
+	result.add(CheckClusterTopology, topologyOK, topologyCode, "Fresh inventory topology matches the immutable cluster Plan")
+	expectedState := ""
+	switch candidate.Action {
+	case plan.ActionClusterStart:
+		expectedState = "STOPPED"
+	case plan.ActionClusterStop, plan.ActionClusterRestart:
+		expectedState = "RUNNING"
+	}
+	powerOK := result.Cluster.PowerStateSafe && result.Cluster.PowerState == expectedState
+	result.add(CheckClusterPowerState, powerOK, CodeClusterPowerState, "All bound cluster VMs remain in the immutable Plan power state")
+	if result.Cluster.FailureCode != "" && !containsBlocker(result.Blockers, result.Cluster.FailureCode) {
+		result.Blockers = append(result.Blockers, result.Cluster.FailureCode)
+	}
+}
+
+func buildMaintenancePreflight(candidate plan.Plan, current *MaintenanceCurrentState) *MaintenancePreflight {
+	result := &MaintenancePreflight{
+		Inventory:                  BasisComparison{Status: BasisUnavailable},
+		Disruption:                 BasisComparison{Status: BasisUnavailable},
+		DisruptionSafe:             false,
+		TargetIdentitySafe:         false,
+		TargetInitiallySchedulable: false,
+	}
+	if candidate.Maintenance == nil {
+		return result
+	}
+	result.Inventory = compareBasis(candidate.Basis.InventoryDigest, "", StateUnavailable)
+	result.Disruption = compareBasis(candidate.Basis.DisruptionDigest, "", StateUnavailable)
+	if current == nil {
+		return result
+	}
+	result.Inventory = compareBasis(candidate.Basis.InventoryDigest, current.InventoryDigest, current.InventoryStatus)
+	result.Disruption = compareBasis(candidate.Basis.DisruptionDigest, current.DisruptionDigest, current.DisruptionStatus)
+	result.DisruptionSafe = current.DisruptionSafe
+	result.TargetIdentitySafe = current.TargetIdentitySafe
+	result.TargetInitiallySchedulable = current.TargetInitiallySchedulable
+	result.FailureCode = current.FailureCode
+	return result
+}
+
+func (result *PreflightResult) addMaintenanceChecks() {
+	if result.Maintenance == nil {
+		result.add(CheckInventoryMatch, false, CodeInventoryUnavailable, "Fresh Kubespray inventory evidence is unavailable")
+		result.add(CheckDisruptionMatch, false, CodeDisruptionUnavailable, "Fresh Kubernetes disruption evidence is unavailable")
+		result.add(CheckLifecycleTarget, false, CodeLifecycleTargetInvalid, "Fresh lifecycle target eligibility is unavailable")
+		return
+	}
+	result.addBindingCheck(CheckInventoryMatch, result.Maintenance.Inventory, CodeInventoryDrift, CodeInventoryInvalid, CodeInventoryUnavailable, "Kubespray inventory role binding matches the immutable lifecycle Plan")
+	disruptionOK := result.Maintenance.Disruption.Status == BasisMatch && result.Maintenance.DisruptionSafe
+	disruptionCode := CodeDisruptionUnsafe
+	switch result.Maintenance.Disruption.Status {
+	case BasisDrift:
+		disruptionCode = CodeDisruptionDrift
+	case BasisInvalid:
+		disruptionCode = CodeDisruptionInvalid
+	case BasisUnavailable:
+		disruptionCode = CodeDisruptionUnavailable
+	}
+	result.add(CheckDisruptionMatch, disruptionOK, disruptionCode, "Kubernetes disruption evidence is complete, safe, and matches the immutable lifecycle Plan")
+	targetOK := result.Maintenance.TargetIdentitySafe && result.Maintenance.TargetInitiallySchedulable
+	targetCode := CodeLifecycleTargetInvalid
+	if result.Maintenance.TargetIdentitySafe && !result.Maintenance.TargetInitiallySchedulable {
+		targetCode = CodeLifecycleScheduling
+	}
+	result.add(CheckLifecycleTarget, targetOK, targetCode, "Target VM/Node identity is stable and was schedulable before lifecycle maintenance")
+	if result.Maintenance.FailureCode != "" && !containsBlocker(result.Blockers, result.Maintenance.FailureCode) {
+		result.Blockers = append(result.Blockers, result.Maintenance.FailureCode)
+	}
+}
+
+func containsBlocker(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+// lifecyclePlanOnly identifies the lifecycle action family.  BuildPreflight
+// combines it with the application-owned executor eligibility decision: only
+// lifecycle Plans outside the delivered Phase 3a executor boundary are
+// planning-only.
+func lifecyclePlanOnly(candidate plan.Plan) bool {
+	return candidate.Action == plan.ActionVMStop || candidate.Action == plan.ActionVMRestart
+}
+
+func executorCapability(candidate plan.Plan, requested bool) (bool, string, string) {
+	if clusterLifecycleRequired(candidate) {
+		return false, CodePlanOnlyCapability, "This R3 cluster lifecycle Plan may be human-approved, but no cluster executor is delivered yet; Apply remains blocked"
+	}
+	if lifecyclePlanOnly(candidate) && !requested {
+		return false, CodePlanOnlyCapability, "This lifecycle Plan is outside the executable Phase 3a ordinary Worker scope and remains planning-only"
+	}
+	if lifecyclePlanOnly(candidate) {
+		return true, "", "The Plan is eligible for the Phase 3a ordinary Worker lifecycle executor"
+	}
+	return requested, CodeExecutorUnavailable, "The Plan is eligible for the Phase 2b2b1 ordinary Worker vm.start executor"
 }
 
 func normalizeApprovalStatus(status string) string {
 	switch status {
-	case ApprovalApproved, ApprovalRevoked, ApprovalExpired, ApprovalInvalid:
+	case ApprovalApproved, ApprovalClaimed, ApprovalRevoked, ApprovalExpired, ApprovalInvalid:
 		return status
 	default:
 		return ApprovalMissing
@@ -141,6 +352,8 @@ func (result *PreflightResult) addApprovalCheck() {
 	switch result.ApprovalStatus {
 	case ApprovalApproved:
 		result.add(CheckApprovalSubsystem, true, "", "A current immutable human Approval is bound to this Plan")
+	case ApprovalClaimed:
+		result.add(CheckApprovalSubsystem, false, CodeApprovalInvalid, "The Approval was permanently consumed by an existing Operation")
 	case ApprovalRevoked:
 		result.add(CheckApprovalSubsystem, false, CodeApprovalRevoked, "The Approval bound to this Plan was revoked")
 	case ApprovalExpired:

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upm.io/schemas/upmctl/v1alpha1/environment-config-validation.schema.json",
+  "title": "upmctl declarative environment configuration validation data",
+  "type": "object",
+  "required": ["path", "valid", "checks", "findings"],
+  "properties": {
+    "path": { "type": "string", "minLength": 1 },
+    "configDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "valid": { "type": "boolean" },
+    "checks": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["group", "status", "message"],
+        "properties": {
+          "group": { "enum": ["schema", "semantics", "capacity", "network", "secrets"] },
+          "status": { "enum": ["PASSED", "FAILED", "NOT_CHECKED"] },
+          "message": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "field", "message"],
+        "properties": {
+          "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "field": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "message": { "type": "string", "minLength": 1, "maxLength": 512 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["environmentId", "nodeCount", "totalCPU", "totalMemoryMiB", "totalDataDiskGiB", "networkMode", "cni", "kubernetesVersion", "secretReferenceCount"],
+      "properties": {
+        "environmentId": { "type": "string" },
+        "nodeCount": { "type": "integer", "minimum": 3, "maximum": 8 },
+        "totalCPU": { "type": "integer", "minimum": 1 },
+        "totalMemoryMiB": { "type": "integer", "minimum": 2048 },
+        "totalDataDiskGiB": { "type": "integer", "minimum": 0 },
+        "networkMode": { "enum": ["nat", "bridge"] },
+        "cni": { "enum": ["calico", "cilium"] },
+        "kubernetesVersion": { "type": "string" },
+        "secretReferenceCount": { "type": "integer", "minimum": 0, "maximum": 2 }
+      },
+      "additionalProperties": false
+    },
+    "secretReferences": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["field", "provider", "key", "pathBasename"],
+        "properties": {
+          "field": { "enum": ["/spec/proxy/httpProxyRef", "/spec/proxy/httpsProxyRef"] },
+          "provider": { "const": "localFile" },
+          "key": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$" },
+          "pathBasename": { "type": "string", "minLength": 1, "pattern": "^[^/\\u0000\\r\\n]+$" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "valid": { "const": true } }, "required": ["valid"] },
+      "then": {
+        "required": ["configDigest", "summary", "secretReferences"],
+        "properties": { "findings": { "maxItems": 0 } }
+      },
+      "else": {
+        "properties": {
+          "configDigest": false,
+          "summary": false,
+          "secretReferences": false
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

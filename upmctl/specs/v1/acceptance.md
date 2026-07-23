@@ -1,6 +1,6 @@
 # Acceptance and Release Gates
 
-## Phase 2b2a 当前发布必须通过的场景
+## Phase 3a 当前发布必须通过的场景
 
 | ID | Scenario |
 | --- | --- |
@@ -13,6 +13,9 @@
 | AC-CFG-001 | 当前NAT模板通过安全config validate |
 | AC-CFG-002 | 不安全Ruby、重复字段、摘要或路径漂移被拒绝 |
 | AC-CFG-003 | Managed State拒绝未知字段、重复JSON key、非法文件身份和重复UUID |
+| AC-M1-CFG-INIT-001 | `config init --file FILE --from SOURCE --non-interactive`严格解析YAML/JSON、默认化后只发布0600普通目标文件；不创建workspace或控制状态，不调用Runner |
+| AC-M1-CFG-INIT-002 | 目标已存在、source/target symlink、目录、FIFO、超限、父目录缺失、路径替换、并发竞争和无效内容均fail-closed；失败不留下有效目标，且任何公开输出不含秘密值或完整引用路径 |
+| AC-M1-CFG-VAL-001 | `config validate --file FILE`与legacy workspace validate完全分流；有效文件固定输出schema/semantics通过与capacity/network/secrets的NOT_CHECKED，静态无效文件返回脱敏findings和exit 3 |
 | AC-STATUS-001 | status聚合context、trust、config和VM摘要 |
 | AC-VM-001 | VM list关联Vagrant、libvirt UUID/domain和Kubernetes Node |
 | AC-VM-002 | 健康running VM执行 `plan vm start` 返回NOOP |
@@ -22,7 +25,7 @@
 | AC-VM-009 | legacy工作区不执行Vagrantfile或kubeconfig |
 | AC-VM-010 | Managed State登记但metadata缺失的libvirt domain仍可观察并标记不一致 |
 | AC-VM-011 | SSH endpoint配置不能被解释为SSH可达；只有固定执行`vagrant ssh NODE -c true`成功后才标记`reachable`并参与完整健康判定 |
-| AC-PLAN-001 | Phase 2b2a只开放 `plan vm start --node NODE` 生成Plan；其他Plan生成、Apply和Operation返回UPMCTL_NOT_IMPLEMENTED |
+| AC-PLAN-001 | 当前阶段开放 `plan vm start|stop|restart --node NODE` 与 `plan cluster start|stop|restart`；stop/restart生成带 inventory/disruption/boot ID 证据的不可变M1 Plan，cluster Plan绑定固定M1 topology、inventory和全体VM观察。只有受管libvirt普通Worker `k8s-3..k8s-8`的R2 lifecycle Plan可进入目标环境执行；cluster Plan可进入人类Approval、read-only Preflight以及不产生目标副作用的 Apply admission |
 | AC-PLAN-002 | 普通Worker start产生R1规划结果，`k8s-1`/`k8s-2` start产生R2规划结果 |
 | AC-PLAN-003 | 已满足start目标返回NOOP且不写Plan文件 |
 | AC-PLAN-004 | 上下文、配置、观察完整性、身份或安全前置条件异常返回BLOCKED且不写Plan文件 |
@@ -37,42 +40,106 @@
 | AC-PLAN-013 | `now == expiresAt`或晚于expiresAt时Plan返回EXPIRED和exit 3 |
 | AC-PLAN-014 | Plan属于其他Environment或Workspace时返回ENVIRONMENT_MISMATCH和exit 3 |
 | AC-PREFLIGHT-001 | 对有效未过期Plan执行preflight会重新读取Context、Config、Managed State并重新观察现场 |
-| AC-PREFLIGHT-002 | 三个basis摘要一致时preflightStatus为PASSED，但applyDecision仍为BLOCKED且executionAvailable为false |
+| AC-PREFLIGHT-002 | 三个basis摘要一致、Approval为APPROVED且目标属于受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`时，preflightStatus为PASSED、applyDecision为READY且executionAvailable为true；任一执行门槛不满足则为BLOCKED/false |
 | AC-PREFLIGHT-003 | ConfigDigest变化时返回UPMCTL_CONFIG_DRIFT并指出configDigest差异 |
 | AC-PREFLIGHT-004 | ManagedStateDigest变化时返回BLOCKED并指出Managed State漂移 |
 | AC-PREFLIGHT-005 | ObservedStateDigest变化时返回BLOCKED和计划值/当前值，且不扩大或重写Plan |
 | AC-PREFLIGHT-006 | 身份冲突、orphan或观察不完整时返回BLOCKED和结构化检查及blockers |
 | AC-PREFLIGHT-007 | Plan在preflight检查过程中到期时最终结果为BLOCKED |
 | AC-PREFLIGHT-008 | Preflight只运行既有只读观察命令，禁止Vagrant、virsh、kubectl和SSH变更 |
-| AC-PREFLIGHT-009 | Apply和Operation命令继续返回UPMCTL_NOT_IMPLEMENTED；Preflight不创建执行状态或回退legacy脚本 |
+| AC-PREFLIGHT-009 | Preflight本身不创建Operation、lock或Claim，不回退legacy脚本；Operation控制必须由显式`operation cancel/resume`进入 |
 | AC-PREFLIGHT-010 | Preflight取消或超时时exit 6，不写Operation或临时控制面状态，也不报告PASSED |
-| AC-APR-001 | R1、R2、R3 ACTION_REQUIRED Plan都只能由本地人类控制TTY执行approval grant，非TTY、Skill和MCP调用被拒绝 |
+| AC-PREFLIGHT-011 | `k8s-1`、R3 `k8s-2`、非精确allowlist或不满足拓扑/身份/disruption/schedulability门槛的 `vm.stop` / `vm.restart` Plan固定返回 `preflightStatus=BLOCKED`、`applyDecision=BLOCKED`、`executionAvailable=false`；R3/范围外lifecycle Plan包含 `UPMCTL_PLAN_ONLY_CAPABILITY`，不得返回READY或RETURN_EXISTING |
+| AC-APR-001 | 当前可审批的普通Worker R1 `vm.start`、普通Worker `k8s-3..k8s-8` R2 `vm.stop`/`vm.restart`和固定拓扑R3 `cluster.start`/`cluster.stop`/`cluster.restart` Plan只能由本地人类控制TTY执行approval grant，非TTY、Skill和MCP调用被拒绝；`k8s-1`、R3 `k8s-2`和范围外lifecycle Plan必须在TTY读取前拒绝。cluster Approval不赋予Apply权限 |
 | AC-APR-002 | grant/revoke拒绝subject、reason和actor参数；reason与typed challenge从控制TTY读取，UID、用户名、主机名和终端由OS观察 |
 | AC-APR-003 | Approval完整绑定Plan ID、摘要、Environment、action、target、riskLevel、approvalScope和basis，并记录policyVersion、requestId及cliVersion |
 | AC-APR-004 | Approval TTL严格为min(approvedAt+10m, plan.expiresAt)，confirmedAt等于approvedAt，now等于expiresAt时状态为EXPIRED |
 | AC-APR-005 | 每个Plan最多原子创建一个Approval；已有、撤销、过期或无效Approval都不能覆盖、续期或重新批准 |
-| AC-APR-006 | approval get/list只读、稳定排序并对已存Approval返回APPROVED、REVOKED、EXPIRED或INVALID；Plan无Approval时由Preflight返回MISSING，且Skill只能使用这两个审批查询 |
+| AC-APR-006 | approval get/list只读、稳定排序并对已存Approval返回APPROVED、CLAIMED、REVOKED、EXPIRED或INVALID；Plan无Approval时由Preflight返回MISSING |
 | AC-APR-007 | revoke APPROVAL_ID仅由本地人类控制TTY原子创建与Approval和Plan绑定的ApprovalRevocation，不修改Approval；已有Admission槽时拒绝覆盖 |
-| AC-APR-008 | Revocation与未来Plan Claim共享admissions/<planId>.json互斥槽；Phase 2b2a不开放或创建Claim |
+| AC-APR-008 | Revocation与Plan Claim共享`admissions/<planId>.json`互斥槽；并发claim/revoke恰好一个成功，合法Claim投影为CLAIMED |
 | AC-APR-009 | Approval、Revocation、Admission和状态投影拒绝symlink、路径逃逸、非普通文件、重复key、未知字段、尾随JSON、超限、摘要和绑定篡改 |
-| AC-APR-010 | Preflight报告五态approvalStatus，但任意状态下applyDecision仍为BLOCKED、executionAvailable仍为false，且不创建Operation、lock或Claim |
+| AC-APR-010 | Preflight报告六态approvalStatus；只有APPROVED且其他门槛全部通过时才可READY，CLAIMED/REVOKED/EXPIRED/INVALID/MISSING均BLOCKED，且Preflight不创建Operation、lock或Claim |
+| AC-M1-CLUSTER-004 | 有效R3 cluster Plan可在本地TTY获得唯一Approval；每次prepare/grant前均重新观察config、Managed State、全体VM identity、固定inventory topology和目标初始统一电源状态。即使Approval为APPROVED，结果仍为`preflightStatus=PASSED`、`applyDecision=BLOCKED`、`executionAvailable=false`，且包含`UPMCTL_PLAN_ONLY_CAPABILITY` |
+| AC-M1-CLUSTER-005 | 对已获批且 fresh admission 通过的cluster Plan，Apply在canonical环境锁内持久化Operation intent、Plan Claim和`CLAIM_RECORDED` journal后，以`BLOCKED` / `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED`终止；不得调用Vagrant/Kubernetes/legacy脚本，且Operation必须为`sideEffectState=NOT_STARTED` |
 | AC-SKILL-001 | Skill全程不直接调用底层变更命令 |
+
+## Phase 2b2b1 Apply 与 Operation 场景
+
+| ID | Scenario |
+| --- | --- |
+| AC-APPLY-001 | 只有`action=vm.start`、`riskLevel=R1`、libvirt provider且目标为`k8s-3..k8s-8`普通Worker的Plan可进入执行；`k8s-1`、`k8s-2`和其他动作在副作用前拒绝 |
+| AC-APPLY-002 | Approval缺失、过期、撤销、无效或已经被其他Operation消费时，Apply在副作用前拒绝且runner调用数为0 |
+| AC-APPLY-003 | Config、Managed State或Observed State任一basis漂移，或者VM/Node身份漂移时，Apply在副作用前拒绝 |
+| AC-APPLY-004 | durable Operation intent和PlanClaim均成功落盘前不得执行任何目标环境变更命令 |
+| AC-APPLY-005 | Claim与revoke并发时共享同一Admission槽且恰好一个成功；失败方不得覆盖既有工件 |
+| AC-APPLY-006 | Executor只以参数数组执行绝对Vagrant路径及`up NODE --provider=libvirt --no-provision`，使用canonical workspace为cwd、清洁环境、无shell、无额外参数 |
+| AC-APPLY-007 | libvirt domain缺失、UUID不一致或Vagrant metadata不一致时拒绝；不得创建、provision、recreate或destroy VM |
+| AC-APPLY-008 | 成功必须证明原domain UUID running、Vagrant running、固定SSH探针成功、原Node UID/InternalIP Ready、CNI和规定DaemonSet Ready；Config/Managed State保持不变且Observed State变化仅为Plan允许的目标转换 |
+| AC-APPLY-009 | vm.start保持既有Node cordon状态，不执行kubectl写操作，不自动uncordon |
+| AC-APPLY-010 | 同Plan重复或32路并发Apply最多执行一次Vagrant；终态Operation被原样复用，运行中Operation返回同一ID且不重放 |
+| AC-APPLY-011 | `k8s-1`、R3 `k8s-2`、范围外或不满足普通Worker条件的R2 lifecycle目标，以及cluster/node/addon、create/provision/destroy、force及任意参数透传保持Executor unavailable |
+| AC-APPLY-012 | Vagrant可能已启动但后置条件失败时Operation为PARTIAL，保留现场且绝不自动stop回滚 |
+| AC-APPLY-013 | Vagrant非零退出后重新观察：明确仍STOPPED则FAILED，已running但不健康则PARTIAL，结果未知则INTERRUPTED |
+| AC-APPLY-014 | 外部命令输出有界且脱敏；runtime log、Operation和journal均不保存reason、challenge、kubeconfig、token、私钥或无约束原始输出 |
+| AC-APPLY-015 | 成功退出后以固定5秒间隔、10分钟总超时轮询后置条件；FakeClock/FakeWaiter证明边界，身份或cordon漂移必须在首次发现时立即停止且无后续等待 |
+| AC-OP-001 | Operation使用不可变header和append-only hash-chain journal；每个状态转换原子落盘并能严格重建projection |
+| AC-OP-002 | 在Operation intent、Claim、STEP_RUNNING、外部调用和终态等每个边界注入崩溃，普通Apply均不盲目重放；intent已落盘而Claim缺失时保持Approval=APPROVED、Admission=OPEN、Operation=CREATED但永久`ordinaryApplyAllowed=false`，Preflight阻断且重复Apply零Claim、零runner调用 |
+| AC-OP-003 | PARTIAL、INTERRUPTED或步骤开始后崩溃的stale RUNNING只能由显式观察式resume恢复，普通Apply不得重放 |
+| AC-OP-004 | cancel只在无STEP_RUNNING时产生CANCELLED/NOT_STARTED，步骤开始后零写入、零补偿 |
+| AC-OP-005 | 超时、信号或无法判定外部结果时记录INTERRUPTED，并保存尽力而为的结构化恢复观察 |
+| AC-OP-006 | Operation拒绝symlink、重复key、未知字段、尾随JSON、超限、hash-chain或绑定篡改及不安全权限 |
+| AC-OP-007 | 单Environment跨进程锁互斥；锁含正fencing token，但锁不能替代每个副作用边界的新鲜观察；Linux/Darwin文件系统使用明确本地持久类型allowlist，未知、网络、FUSE、overlay和tmpfs均fail closed |
+| AC-OP-008 | Claim成功后Plan/Approval TTL到期不终止同一Operation；不得产生第二个Operation或第二个Claim |
+| AC-OP-009 | `operation get`严格只读并返回同一Operation projection；缺失、非法或篡改ID安全拒绝 |
+| AC-OP-010 | 专用真实环境中由upmctl启动经安全停机的普通Worker，并证明5/5 VM健康、5/5 Node Ready、UUID/UID/磁盘/Managed State/cordon无非预期变化 |
+
+## M1 Operation恢复与控制场景
+
+下列场景是Phase 2b2b2当前验收项。
+
+| ID | Scenario |
+| --- | --- |
+| AC-M1-OP-001 | `PARTIAL/INTERRUPTED`只能由显式`operation resume`进入新的连续attempt，且首事件必须为`RECOVERY`观察；普通Apply和resume均不得以`STEP_RUNNING`盲目开始恢复 |
+| AC-M1-OP-002 | `vm.start`首个resume只重新观察和有界等待；已经满足全部身份与健康后置条件时零runner调用收敛为`SUCCEEDED` |
+| AC-M1-OP-003 | resume遇到STOPPED、身份/basis漂移、观察不完整或超时均不重放Vagrant，并追加可审计的`PARTIAL`/`INTERRUPTED`恢复结果或安全拒绝 |
+| AC-M1-OP-004 | `operation cancel`仅能把无`STEP_RUNNING`的CREATED/CLAIM_RECORDED Operation终结为`CANCELLED/NOT_STARTED` |
+| AC-M1-OP-005 | `STEP_RUNNING`之后cancel零journal写入、零补偿命令，不终止进程且不伪造回滚；既有终态重复cancel返回原投影 |
+| AC-M1-OP-006 | cancel/resume均取得同一Environment锁并严格验证Operation、Claim、journal、workspace、Config、Managed State及目标身份 |
+| AC-M1-OP-007 | attempt跳号、倒退、不可恢复终态后追加、hash-chain篡改和并发resume/cancel均在副作用前fail-closed |
+
+## Phase 3a 普通 Worker VM 生命周期场景
+
+下列是当前Phase 3a的源代码、unit、race、contract、schema和故障注入验收契约。真实E2E仍只能在明确授权的维护窗口和可恢复普通Worker上执行；在该E2E证据存在前，任何发布说明不得把实际测试环境lifecycle验证报告为PASS。
+
+| ID | Scenario |
+| --- | --- |
+| AC-M1-VM-STOP-001 | Plan、Preflight 和 Apply 均证明 M1 锁定 inventory 角色；`k8s-1` 单节点 stop/restart 阻止，`k8s-2` 为 R3，普通 Worker 为 R2，其他拓扑零副作用阻止 |
+| AC-M1-VM-STOP-002 | stop 在任何 mutation 前完整检查 PDB、所有受影响 Pod、非 controller/static Pod、剩余调度容量、PV/PVC、StorageClass、VolumeAttachment、LocalPV、hostPath 和 emptyDir impact；未知项 fail-closed |
+| AC-M1-VM-STOP-003 | Executor 仅按顺序无 shell 执行固定 `kubectl cordon`、`kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=10m` 和 `vagrant halt NODE`，不接受 force、disable-eviction、grace-period=0、virsh mutation 或参数透传 |
+| AC-M1-VM-STOP-004 | stop 只在同 UUID domain 为 shut off、Vagrant poweroff、SSH 不可达、Node cordoned 且 Config/Managed State 未漂移时成功；单纯退出码0不构成成功 |
+| AC-M1-VM-STOP-005 | cordon/drain 后任一失败保留 cordon 和现场并为 PARTIAL/INTERRUPTED；不自动 uncordon、force poweroff 或重新启动 |
+| AC-M1-VM-RESTART-001 | restart 只是受控 stop 加固定 `vagrant up NODE --provider=libvirt --no-provision`，禁止 `vagrant reload`、provision 和额外参数 |
+| AC-M1-VM-RESTART-002 | restart 必须证明同 UUID/Node UID/InternalIP、新 boot ID、Node Ready、CNI/关键 DaemonSet 健康；仅对 Apply 前可调度的节点在全部验收后 uncordon |
+| AC-M1-VM-RESTART-003 | Phase 3a lifecycle Operation的resume必须返回 capability-unavailable；不得猜测、继续、重放或补偿cordon、drain、halt、start或uncordon边界 |
+| AC-M1-CLUSTER-001 | cluster stop 不 drain/cordon，严格按 `k8s-N..k8s-3 -> k8s-2 -> k8s-1` 逐台优雅 halt 并验证；任一失败停止序列且不自动补偿启动 |
+| AC-M1-CLUSTER-002 | cluster start 仅支持全停机且身份一致的 M1 拓扑，按 `k8s-1 -> API/control plane -> k8s-2 -> k8s-3..N -> full verify` 串行启动；部分 running 不被当作 reconcile |
+| AC-M1-CLUSTER-003 | cluster restart 只在 stop 全部完成后进入 start，每个 Node boot ID 变化并通过全集群 verify；resume 从第一个未证明完成的持久步骤继续，不从头重放 |
 
 ## V1 Future 场景
 
-以下场景属于V1最终目标，但在Phase 2b2a中统一为`NOT_APPLICABLE_CURRENT_PHASE`，不得作为当前发布已实现或已验收能力。
+以下场景属于V1最终目标，但在Phase 3a中仍为`NOT_APPLICABLE_CURRENT_PHASE`，不得作为当前发布已实现或已验收能力。
 
-| ID | Scenario | Phase 2b2a status |
+| ID | Scenario | Phase 3a status |
 | --- | --- | --- |
-| AC-VM-003 | 普通Worker安全stop/start并恢复Ready | NOT_APPLICABLE_CURRENT_PHASE |
-| AC-VM-004 | 独立stop/restart k8s-1被拒绝 | NOT_APPLICABLE_CURRENT_PHASE |
+| AC-VM-003 | 由upmctl完成普通Worker安全stop/restart | IMPLEMENTED_SOURCE_E2E_PENDING |
+| AC-VM-004 | 独立stop/restart k8s-1被拒绝 | IMPLEMENTED_SOURCE_E2E_PENDING |
 | AC-VM-005 | cluster stop/start按固定顺序且完成全链路verify | NOT_APPLICABLE_CURRENT_PHASE |
 | AC-NODE-001 | 添加下一个连续Worker并通过Addon reconcile | NOT_APPLICABLE_CURRENT_PHASE |
 | AC-NODE-002 | 删除无本地数据的最高编号Worker | NOT_APPLICABLE_CURRENT_PHASE |
 | AC-NODE-003 | 有Bound LocalPV时拒绝删除 | NOT_APPLICABLE_CURRENT_PHASE |
-| AC-SAFE-001 | stale plan、状态漂移和审批缺失均被拒绝 | NOT_APPLICABLE_CURRENT_PHASE |
+| AC-SAFE-001 | 非vm.start动作的stale plan、状态漂移和审批缺失均被拒绝 | NOT_APPLICABLE_CURRENT_PHASE |
 | AC-ADDON-001 | LVM、Prometheus、Engine、Platform执行真实后置验证 | NOT_APPLICABLE_CURRENT_PHASE |
-| AC-OP-001 | PARTIAL/INTERRUPTED保留journal并重新观察后resume | NOT_APPLICABLE_CURRENT_PHASE |
 
 ## 发布门禁
 
@@ -82,9 +149,9 @@
 - 无默认密码、私钥、token或未脱敏日志进入输出。
 - destructive E2E只能在专用fixture环境运行且需要显式开关。
 - Legacy差异已记录，README没有扩大Spec范围。
-- Phase 2b2a发布物在Phase 2b1基础上新增安全`environment adopt`及`approval grant/get/list/revoke`；不得宣称Apply、Operation、Executor、环境锁、Plan Claim或其他Plan生成能力可用。
+- Phase 3a在Phase 2b2b2基础上新增普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`受控执行；不得宣称lifecycle resume会重放或继续命令，也不得宣称`k8s-1`、R3 `k8s-2`、node、cluster或addon可用。
 - V1 Future场景在当前阶段只能标记为`NOT_APPLICABLE_CURRENT_PHASE`，不得报告为PASS。
-- Preflight通过仍必须固定`applyDecision=BLOCKED`和`executionAvailable=false`；`approvalStatus`只能是MISSING、APPROVED、REVOKED、EXPIRED或INVALID。
+- Preflight只有在APPROVED及全部执行能力门槛满足时才可报告READY/true；`approvalStatus`只能是MISSING、APPROVED、CLAIMED、REVOKED、EXPIRED或INVALID。
 - Plan审计、approval get/list和Preflight前后的控制面状态不得发生变化；adopt、grant、revoke只能写各自规定的单个本地控制面工件。
 - 自动化、Skill和MCP不能写审批；本地OS和TTY观察证据不得被描述为独立强认证。
 
@@ -92,6 +159,6 @@
 
 - Unit：参数、状态归一化、摘要、策略、解析器。
 - Contract：JSON/JSONL、错误码、退出码以及PlanInspection、PlanValidation、PreflightResult、Approval、Revocation、Admission和ApprovalStatus Schema。
-- Adapter：fixture模拟Vagrant/virsh/kubectl输出。
-- Integration：临时工作区、`.upmctl/plans/`和Approval/Admission原子持久化、安全读取、TTY策略、TTL/漂移和fake runner只读断言。
+- Adapter：线程安全ScriptedRunner模拟有序Vagrant/virsh/kubectl输出、阻塞、取消和状态序列。
+- Integration：临时工作区、Plan/Approval/Admission/Operation/journal原子持久化、安全读取、TTY策略、TTL/漂移、环境锁、幂等与故障注入。
 - E2E：专用Rocky Linux/libvirt宿主机上的真实环境。

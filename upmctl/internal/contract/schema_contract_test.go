@@ -20,6 +20,7 @@ import (
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
 	upmlogging "github.com/upmio/kubespray-upm/upmctl/internal/logging"
 	"github.com/upmio/kubespray-upm/upmctl/internal/managedenv"
+	upmoperation "github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	upmreadiness "github.com/upmio/kubespray-upm/upmctl/internal/readiness"
 	upmstatus "github.com/upmio/kubespray-upm/upmctl/internal/status"
@@ -61,6 +62,71 @@ func TestEnvironmentStatusConformsToSchema(t *testing.T) {
 	validateDocument(t, "observed-state.schema.json", value)
 }
 
+func TestDeclarativeEnvironmentConfigSchemasConformToPublicDefaultsAndRedaction(t *testing.T) {
+	input := map[string]any{
+		"apiVersion": "upmctl.upm.io/v1alpha1",
+		"kind":       "EnvironmentConfig",
+		"metadata":   map[string]any{"environmentId": "env-contract"},
+		"spec": map[string]any{
+			"provider": "libvirt",
+			"topology": map[string]any{
+				"prefix": "k8s", "controlPlaneCount": 1, "etcdCount": 1, "upmServiceWorkerCount": 1,
+			},
+			"virtualization": map[string]any{
+				"guestOS": "rockylinux9", "timeZone": "Asia/Shanghai",
+				"resources": map[string]any{
+					"controlPlane":     map[string]any{"cpu": 4, "memoryMiB": 4096},
+					"upmServiceWorker": map[string]any{"cpu": 4, "memoryMiB": 4096},
+					"worker":           map[string]any{"cpu": 6, "memoryMiB": 8192},
+				},
+				"dataDisks": map[string]any{},
+			},
+			"network":    map[string]any{"mode": "nat", "dnsServers": []string{"8.8.8.8"}},
+			"kubernetes": map[string]any{"version": "1.36.1", "cni": map[string]any{"name": "calico"}},
+		},
+	}
+	// Published defaults are optional at the serialized input boundary and are
+	// materialized by environmentconfig.Decode before any digest is computed.
+	validateDocument(t, "environment-config.schema.json", input)
+
+	summary := map[string]any{
+		"environmentId": "env-contract", "nodeCount": 5, "totalCPU": 26,
+		"totalMemoryMiB": 32768, "totalDataDiskGiB": 0, "networkMode": "nat",
+		"cni": "calico", "kubernetesVersion": "1.36.1", "secretReferenceCount": 0,
+	}
+	initResult := map[string]any{
+		"disposition": "CREATED", "path": "/configs/env-contract.json",
+		"configDigest": "sha256:" + strings.Repeat("a", 64), "summary": summary,
+		"secretReferences": []any{},
+	}
+	validateDocument(t, "config-init-result.schema.json", initResult)
+	// The public init result intentionally has no raw EnvironmentConfig field:
+	// a raw secret reference would expose its absolute local path.
+	unsafeInit := asJSONDocument(t, initResult).(map[string]any)
+	unsafeInit["config"] = input
+	assertSchemaRejects(t, "config-init-result.schema.json", unsafeInit)
+
+	checks := []any{
+		map[string]any{"group": "schema", "status": "PASSED", "message": "strict document decoding passed"},
+		map[string]any{"group": "semantics", "status": "PASSED", "message": "typed semantic validation passed"},
+		map[string]any{"group": "capacity", "status": "NOT_CHECKED", "message": "requires deploy-time host observation"},
+		map[string]any{"group": "network", "status": "NOT_CHECKED", "message": "requires deploy-time host observation"},
+		map[string]any{"group": "secrets", "status": "NOT_CHECKED", "message": "only reference shape was checked"},
+	}
+	validateDocument(t, "environment-config-validation.schema.json", map[string]any{
+		"path": "/configs/env-contract.json", "valid": true,
+		"configDigest": "sha256:" + strings.Repeat("b", 64), "checks": checks,
+		"findings": []any{}, "summary": summary, "secretReferences": []any{},
+	})
+	invalidChecks := append([]any{}, checks...)
+	invalidChecks[0] = map[string]any{"group": "schema", "status": "FAILED", "message": "strict document decoding failed"}
+	invalidChecks[1] = map[string]any{"group": "semantics", "status": "NOT_CHECKED", "message": "not evaluated after decode failure"}
+	validateDocument(t, "environment-config-validation.schema.json", map[string]any{
+		"path": "/configs/env-contract.json", "valid": false, "checks": invalidChecks,
+		"findings": []any{map[string]any{"code": "DECODE", "field": "/", "message": "configuration content could not be decoded safely"}},
+	})
+}
+
 func TestVMInspectionConformsToSchema(t *testing.T) {
 	value := vm.Machine{
 		Name: "k8s-1", Index: 1, Expected: true, Managed: true,
@@ -88,6 +154,14 @@ func TestRuntimeLogEventsConformToSchema(t *testing.T) {
 		LogVersion: "upmctl.runtime/v1", Timestamp: "2026-07-17T01:02:04Z",
 		RequestID: "req-runtime-log", Command: "approval grant", Event: "error",
 		ExitCode: &exitCode, ErrorCode: &errorCode,
+	})
+	validateDocument(t, "runtime-log-event.schema.json", upmlogging.Event{
+		LogVersion: "upmctl.runtime/v1", Timestamp: "2026-07-17T01:02:05Z",
+		RequestID: "req-runtime-log", Command: "apply", Event: "complete", ExitCode: &exitCode,
+	})
+	validateDocument(t, "runtime-log-event.schema.json", upmlogging.Event{
+		LogVersion: "upmctl.runtime/v1", Timestamp: "2026-07-17T01:02:06Z",
+		RequestID: "req-runtime-log", Command: "operation get", Event: "complete", ExitCode: &exitCode,
 	})
 
 	invalid := asJSONDocument(t, upmlogging.Event{
@@ -164,7 +238,7 @@ func TestPhase2b2aApprovalArtifactsConformToSchemas(t *testing.T) {
 		PlanValidation: admission.AdmissionPlanValid, ApprovalValidation: admission.AdmissionApprovalApproved,
 		EnvironmentValidation: admission.AdmissionEnvironmentMatch, DriftValidation: admission.AdmissionDriftMatch,
 		CheckedAt: approvedAt.Add(90 * time.Second).Format(time.RFC3339Nano),
-	}, nil, claimedAt)
+	}, &admission.LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, claimedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +264,242 @@ func TestPhase2b2aApprovalArtifactsConformToSchemas(t *testing.T) {
 	})
 }
 
-func TestCodexSkillEnforcesPhase2b2aHumanBoundary(t *testing.T) {
+func TestPhase2b2b1OperationArtifactsConformToSchemas(t *testing.T) {
+	value := representativeOperation(t)
+	validateDocument(t, "operation.schema.json", value)
+
+	entry, err := upmoperation.NewJournalEntry(value, 1, 1, nil, operationContractTime.Add(time.Second), upmoperation.ClaimRecorded{
+		Type: upmoperation.PayloadClaimRecorded, ClaimID: value.ClaimBinding.ClaimID,
+		ClaimDigest: value.ClaimBinding.ClaimDigest, ClaimedAt: value.ClaimBinding.ClaimedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation-journal-entry.schema.json", entry)
+	recoveryFencing := upmoperation.Fencing{LockID: value.Fencing.LockID, Token: 2}
+	ready, healthy := true, true
+	libvirtUUID, nodeUID, internalIP := value.Target.LibvirtUUID, *value.Target.KubernetesNodeUID, value.Target.InternalIP
+	recoveryEntry, err := upmoperation.NewJournalEntry(value, 2, 2, &entry.EntryDigest, operationContractTime.Add(2*time.Second), upmoperation.ObservationRecorded{
+		Type: upmoperation.PayloadObservation, Phase: "RECOVERY", ObservedAt: operationContractTime.Add(2 * time.Second).Format(time.RFC3339Nano), ObservedStateDigest: contractDigest("e"), ObservationComplete: true,
+		Target: upmoperation.TargetObservation{Name: "k8s-3", Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "ready", NodeReady: &ready, CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, LibvirtUUID: &libvirtUUID, KubernetesNodeUID: &nodeUID, InternalIP: &internalIP}, RecoveryFencing: &recoveryFencing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation-journal-entry.schema.json", recoveryEntry)
+	missingRecoveryFencing := asJSONDocument(t, recoveryEntry).(map[string]any)
+	delete(missingRecoveryFencing["payload"].(map[string]any), "recoveryFencing")
+	assertSchemaRejects(t, "operation-journal-entry.schema.json", missingRecoveryFencing)
+
+	inspection, err := upmoperation.BuildInspection(value, nil, operationContractTime.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation-inspection.schema.json", inspection)
+	validateDocument(t, "apply-result.schema.json", map[string]any{
+		"apiVersion": upmoperation.APIVersion, "kind": "ApplyResult", "requestId": "req-contract-apply",
+		"requestedAt": operationContractTime.Add(2 * time.Second).Format(time.RFC3339Nano),
+		"disposition": "CREATED", "replayed": false, "operation": inspection,
+	})
+	cancelledAt := operationContractTime.Add(3 * time.Second)
+	cancelledEntry, err := upmoperation.NewJournalEntry(value, 1, 1, nil, cancelledAt, upmoperation.OperationTerminal{Type: upmoperation.PayloadOperationTerminal, Status: "CANCELLED", SideEffectState: "NOT_STARTED", ReasonCode: "OPERATION_CANCELLED", Message: "cancelled before the side-effect boundary", CompletedAt: cancelledAt.Format(time.RFC3339Nano), Evidence: []string{"no step started"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := upmoperation.BuildInspection(value, []upmoperation.JournalEntry{cancelledEntry}, cancelledAt.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "apply-result.schema.json", map[string]any{
+		"apiVersion": upmoperation.APIVersion, "kind": "ApplyResult", "requestId": "req-contract-cancelled",
+		"requestedAt": cancelledAt.Add(time.Second).Format(time.RFC3339Nano), "disposition": "REUSED_TERMINAL", "replayed": false, "operation": cancelled,
+	})
+}
+
+func TestPhase2b2b1SchemasRejectInvalidCombinations(t *testing.T) {
+	t.Run("operation rejects unknown fields and malformed identities", func(t *testing.T) {
+		for _, test := range []struct {
+			name   string
+			mutate func(map[string]any)
+		}{
+			{"unknown-field", func(value map[string]any) { value["command"] = "vagrant up k8s-3" }},
+			{"operation-id-shape", func(value map[string]any) { value["operationId"] = "operation-not-a-hash" }},
+			{"operation-digest-shape", func(value map[string]any) { value["operationDigest"] = "sha256:ABCDEF" }},
+			{"executor-arguments", func(value map[string]any) {
+				value["executor"].(map[string]any)["arguments"] = []any{"up", "k8s-3", "--no-provision", "--provider=libvirt"}
+			}},
+			{"baseline-incomplete", func(value map[string]any) { value["baseline"].(map[string]any)["sourcesComplete"] = false }},
+			{"baseline-missing-machine-digest", func(value map[string]any) {
+				delete(value["baseline"].(map[string]any)["vms"].([]any)[0].(map[string]any), "machineDigest")
+			}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				value := asJSONDocument(t, representativeOperation(t)).(map[string]any)
+				test.mutate(value)
+				assertSchemaRejects(t, "operation.schema.json", value)
+			})
+		}
+	})
+
+	t.Run("journal rejects unknown fields hash shapes and sequence conditions", func(t *testing.T) {
+		operation := representativeOperation(t)
+		entry, err := upmoperation.NewJournalEntry(operation, 1, 1, nil, operationContractTime.Add(time.Second), upmoperation.ClaimRecorded{
+			Type: upmoperation.PayloadClaimRecorded, ClaimID: operation.ClaimBinding.ClaimID,
+			ClaimDigest: operation.ClaimBinding.ClaimDigest, ClaimedAt: operation.ClaimBinding.ClaimedAt,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, test := range []struct {
+			name   string
+			mutate func(map[string]any)
+		}{
+			{"unknown-payload-field", func(value map[string]any) { value["payload"].(map[string]any)["argv"] = []any{"up"} }},
+			{"entry-id-shape", func(value map[string]any) { value["entryId"] = "event-short" }},
+			{"entry-digest-shape", func(value map[string]any) { value["entryDigest"] = "sha256:not-hex" }},
+			{"first-entry-has-previous", func(value map[string]any) { value["previousEntryDigest"] = contractDigest("b") }},
+			{"later-entry-misses-previous", func(value map[string]any) { value["sequence"] = float64(2) }},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				value := asJSONDocument(t, entry).(map[string]any)
+				test.mutate(value)
+				assertSchemaRejects(t, "operation-journal-entry.schema.json", value)
+			})
+		}
+
+		t.Run("EXITED requires an exit code", func(t *testing.T) {
+			value := representativeCommandCompletedEntry(t)
+			value["payload"].(map[string]any)["exitCode"] = nil
+			assertSchemaRejects(t, "operation-journal-entry.schema.json", value)
+		})
+		t.Run("timeout forbids an exit code", func(t *testing.T) {
+			value := representativeCommandCompletedEntry(t)
+			payload := value["payload"].(map[string]any)
+			payload["outcome"] = "TIMED_OUT"
+			assertSchemaRejects(t, "operation-journal-entry.schema.json", value)
+		})
+	})
+
+	t.Run("inspection enforces terminal and recovery conditions", func(t *testing.T) {
+		created := representativeCreatedInspection(t)
+		created["unknown"] = true
+		assertSchemaRejects(t, "operation-inspection.schema.json", created)
+
+		terminal := representativeTerminalInspection(t)
+		delete(terminal, "terminal")
+		assertSchemaRejects(t, "operation-inspection.schema.json", terminal)
+
+		partial := representativeTerminalInspection(t)
+		partial["status"] = "PARTIAL"
+		partial["recovery"].(map[string]any)["resumeRequired"] = false
+		assertSchemaRejects(t, "operation-inspection.schema.json", partial)
+
+		createdReplay := representativeCreatedInspection(t)
+		createdReplay["recovery"].(map[string]any)["ordinaryApplyAllowed"] = true
+		assertSchemaRejects(t, "operation-inspection.schema.json", createdReplay)
+
+		createdJournal := representativeCreatedInspection(t)
+		createdJournal["journal"].(map[string]any)["entryCount"] = float64(1)
+		assertSchemaRejects(t, "operation-inspection.schema.json", createdJournal)
+
+		terminalJournal := representativeTerminalInspection(t)
+		terminalJournal["journal"].(map[string]any)["lastSequence"] = float64(0)
+		assertSchemaRejects(t, "operation-inspection.schema.json", terminalJournal)
+	})
+
+	t.Run("apply disposition constrains operation status", func(t *testing.T) {
+		created := representativeCreatedInspection(t)
+		value := map[string]any{
+			"apiVersion": upmoperation.APIVersion, "kind": "ApplyResult", "requestId": "req-contract-apply",
+			"requestedAt": operationContractTime.Format(time.RFC3339Nano), "disposition": "REUSED_TERMINAL",
+			"replayed": false, "operation": created,
+		}
+		assertSchemaRejects(t, "apply-result.schema.json", value)
+
+		valid := map[string]any{
+			"apiVersion": upmoperation.APIVersion, "kind": "ApplyResult", "requestId": "req-contract-apply",
+			"requestedAt": operationContractTime.Format(time.RFC3339Nano), "disposition": "CREATED",
+			"replayed": false, "operation": representativeCreatedInspection(t), "unknown": true,
+		}
+		assertSchemaRejects(t, "apply-result.schema.json", valid)
+	})
+}
+
+func TestPhase2b2b1ReadyAndClaimedSchemaConditions(t *testing.T) {
+	candidate := validRepresentativePlan(t)
+	now := time.Date(2026, 7, 17, 0, 10, 0, 0, time.UTC)
+	current := upmreadiness.CurrentState{
+		EnvironmentID: candidate.EnvironmentID, ConfigDigest: candidate.Basis.ConfigDigest,
+		ConfigStatus: upmreadiness.CurrentStateValid, ManagedStateDigest: candidate.Basis.ManagedStateDigest,
+		ManagedStateStatus: upmreadiness.CurrentStateValid, ObservedStateDigest: candidate.Basis.ObservedStateDigest,
+		ObservedStateStatus: upmreadiness.CurrentStateValid, ObservedStateSafe: true,
+	}
+	ready := upmreadiness.BuildPreflight(upmreadiness.PreflightInput{
+		Plan: candidate, Now: now, Current: current, ApprovalStatus: upmreadiness.ApprovalApproved,
+		ExecutorAvailable: true, ConcurrencyAvailable: true, AdmissionStatus: "OPEN",
+	})
+	validateDocument(t, "preflight-result.schema.json", ready)
+	for _, test := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"ready-execution-unavailable", func(value map[string]any) { value["executionAvailable"] = false }},
+		{"ready-approval-claimed", func(value map[string]any) { value["approvalStatus"] = "CLAIMED" }},
+		{"ready-operation-present", func(value map[string]any) { value["operationStatus"] = "RUNNING" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := asJSONDocument(t, ready).(map[string]any)
+			test.mutate(value)
+			assertSchemaRejects(t, "preflight-result.schema.json", value)
+		})
+	}
+
+	approved, claim := representativeApprovalAndClaim(t, candidate, now)
+	claimedInspection := app.ApprovalInspection{
+		APIVersion: approval.APIVersion, Kind: "ApprovalInspection", CheckedAt: now.Add(time.Minute).Format(time.RFC3339Nano),
+		Approval: approved, Status: upmreadiness.ApprovalClaimed, Claim: &claim, ExecutionAvailable: false,
+	}
+	validateDocument(t, "approval-status.schema.json", claimedInspection)
+	for _, test := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"claimed-missing-claim", func(value map[string]any) { delete(value, "claim") }},
+		{"claimed-execution-available", func(value map[string]any) { value["executionAvailable"] = true }},
+		{"approved-carries-claim", func(value map[string]any) { value["status"] = "APPROVED" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := asJSONDocument(t, claimedInspection).(map[string]any)
+			test.mutate(value)
+			assertSchemaRejects(t, "approval-status.schema.json", value)
+		})
+	}
+
+	claimed := upmreadiness.BuildPreflight(upmreadiness.PreflightInput{
+		Plan: candidate, Now: now, Current: current, ApprovalStatus: upmreadiness.ApprovalClaimed,
+		ExecutorAvailable: true, ConcurrencyAvailable: true, AdmissionStatus: "CLAIMED", OperationStatus: "RUNNING",
+	})
+	validateDocument(t, "preflight-result.schema.json", claimed)
+	missingOperation := asJSONDocument(t, claimed).(map[string]any)
+	delete(missingOperation, "operationStatus")
+	assertSchemaRejects(t, "preflight-result.schema.json", missingOperation)
+
+	claimedBlocked := asJSONDocument(t, claimed).(map[string]any)
+	claimedBlocked["applyDecision"] = "BLOCKED"
+	assertSchemaRejects(t, "preflight-result.schema.json", claimedBlocked)
+
+	claimedOpen := asJSONDocument(t, claimed).(map[string]any)
+	claimedOpen["admissionStatus"] = "OPEN"
+	assertSchemaRejects(t, "preflight-result.schema.json", claimedOpen)
+
+	orphan := upmreadiness.BuildPreflight(upmreadiness.PreflightInput{
+		Plan: candidate, Now: now, Current: current, ApprovalStatus: upmreadiness.ApprovalApproved,
+		ExecutorAvailable: true, ConcurrencyAvailable: true, AdmissionStatus: "OPEN", OperationStatus: "CREATED",
+	})
+	validateDocument(t, "preflight-result.schema.json", orphan)
+}
+
+func TestCodexSkillEnforcesPhase2b2b1HumanBoundary(t *testing.T) {
 	root := repositoryRoot(t)
 	skillPath := filepath.Join(root, "upmctl", "skills", "upmctl-environment", "SKILL.md")
 	contents, err := os.ReadFile(skillPath)
@@ -200,17 +509,19 @@ func TestCodexSkillEnforcesPhase2b2aHumanBoundary(t *testing.T) {
 	text := string(contents)
 	for _, required := range []string{
 		"name: upmctl-environment",
-		"capabilities -> context discover -> status -> plan -> preflight -> explain",
+		"capability-gated apply",
 		"Never execute or automate either command",
 		"Never execute or automate environment adoption",
 		"upmctl environment adopt --environment-id ENV_ID --workspace PATH",
 		"upmctl approval grant --plan-id PLAN_ID",
 		"Do not simulate a TTY",
-		"applyDecision=BLOCKED",
+		"applyDecision=READY",
+		"upmctl operation get OPERATION_ID",
+		"Do not repeat Apply as recovery",
 		"Never call `vagrant`, `virsh`, `ssh`, `kubectl`, `helm`, `ansible-playbook`",
 	} {
 		if !strings.Contains(text, required) {
-			t.Fatalf("Skill is missing required Phase 2b2a guardrail %q", required)
+			t.Fatalf("Skill is missing required Phase 2b2b1 guardrail %q", required)
 		}
 	}
 	metadata, err := os.ReadFile(filepath.Join(root, "upmctl", "skills", "upmctl-environment", "agents", "openai.yaml"))
@@ -371,6 +682,144 @@ func validRepresentativePlan(t *testing.T) upmplan.Plan {
 		t.Fatal(err)
 	}
 	return candidate
+}
+
+var operationContractTime = time.Date(2026, 7, 20, 4, 0, 0, 0, time.UTC)
+
+func contractDigest(character string) string {
+	return "sha256:" + strings.Repeat(character, 64)
+}
+
+func representativeOperation(t *testing.T) upmoperation.Operation {
+	t.Helper()
+	planID := "plan-" + strings.Repeat("1", 64)
+	approvalID := "approval-" + strings.Repeat("2", 64)
+	operationID, err := admission.DeriveOperationID(planID, approvalID, "env-contract", upmoperation.ActionVMStart, "vm.start:k8s-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := contractDigest("a")
+	nodeName, nodeUID, internalIP, cordoned := "k8s-3", "node-uid-3", "192.168.200.103", false
+	value, err := upmoperation.NewIntent(upmoperation.Operation{
+		OperationID: operationID, CreatedAt: operationContractTime.Format(time.RFC3339Nano),
+		RequestID: "req-operation-contract", CLIVersion: "0.1.0-test",
+		PlanBinding:     upmoperation.PlanBinding{PlanID: planID, PlanDigest: digest},
+		ApprovalBinding: upmoperation.ApprovalBinding{ApprovalID: approvalID, ApprovalDigest: digest},
+		ClaimBinding: upmoperation.ClaimBinding{
+			ClaimID: "claim-" + strings.Repeat("3", 64), ClaimDigest: digest,
+			ClaimedAt: operationContractTime.Add(time.Second).Format(time.RFC3339Nano),
+		},
+		EnvironmentBinding: upmoperation.EnvironmentBinding{
+			EnvironmentID: "env-contract", WorkspaceDigest: digest, ManagedEnvironmentDigest: digest,
+		},
+		Scope: "vm.start:k8s-3",
+		Target: upmoperation.Target{
+			Name: "k8s-3", VagrantMachine: "k8s-3", LibvirtUUID: "11111111-2222-3333-4444-555555555555", KubernetesNodeName: &nodeName, KubernetesNodeUID: &nodeUID, InternalIP: "192.168.200.103",
+		},
+		Basis: upmplan.Basis{ConfigDigest: digest, ManagedStateDigest: digest, ObservedStateDigest: digest},
+		Baseline: upmoperation.BaselineSnapshot{SourcesComplete: true, SourcesDigest: digest, EnvironmentFindingsDigest: digest, VMs: []upmoperation.BaselineVM{{
+			Name: "k8s-3", LibvirtUUID: "11111111-2222-3333-4444-555555555555", Health: "STOPPED", VagrantState: "poweroff", LibvirtState: "shut off",
+			KubernetesNodeName: &nodeName, KubernetesNodeUID: &nodeUID, InternalIP: &internalIP, Cordoned: &cordoned,
+			DisksDigest: digest, MachineDigest: digest, VMStartStaticDigest: digest, VMLifecycleStaticDigest: digest,
+		}}},
+		Fencing: upmoperation.Fencing{LockID: "lock-" + strings.Repeat("4", 64), Token: 1},
+		Executor: upmoperation.Executor{
+			ExecutablePathDigest: digest, Arguments: []string{"up", "k8s-3", "--provider=libvirt", "--no-provision"},
+			WorkingDirectoryDigest: digest, ExecutionTimeoutSeconds: 60, PostconditionTimeoutSeconds: 120,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func representativeCreatedInspection(t *testing.T) map[string]any {
+	t.Helper()
+	inspection, err := upmoperation.BuildInspection(representativeOperation(t), nil, operationContractTime.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return asJSONDocument(t, inspection).(map[string]any)
+}
+
+func representativeCommandCompletedEntry(t *testing.T) map[string]any {
+	t.Helper()
+	operation := representativeOperation(t)
+	exitCode := 0
+	previous := contractDigest("b")
+	entry, err := upmoperation.NewJournalEntry(operation, 1, 3, &previous, operationContractTime.Add(3*time.Second), upmoperation.CommandCompleted{
+		Type: upmoperation.PayloadCommandCompleted, StepID: "start-worker", Outcome: "EXITED", ExitCode: &exitCode,
+		StdoutDigest: contractDigest("c"), StderrDigest: contractDigest("d"), FinishedAt: operationContractTime.Add(3 * time.Second).Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return asJSONDocument(t, entry).(map[string]any)
+}
+
+func representativeTerminalInspection(t *testing.T) map[string]any {
+	t.Helper()
+	operation := representativeOperation(t)
+	payloads := []upmoperation.JournalPayload{
+		upmoperation.ClaimRecorded{Type: upmoperation.PayloadClaimRecorded, ClaimID: operation.ClaimBinding.ClaimID, ClaimDigest: operation.ClaimBinding.ClaimDigest, ClaimedAt: operation.ClaimBinding.ClaimedAt},
+		upmoperation.StepRunning{Type: upmoperation.PayloadStepRunning, StepID: "start-worker", StepCode: upmoperation.StepCodeVMStartNoProvision, StartedAt: operationContractTime.Add(2 * time.Second).Format(time.RFC3339Nano)},
+	}
+	exitCode := 0
+	ready, healthy := true, true
+	libvirtUUID, nodeUID, internalIP := operation.Target.LibvirtUUID, *operation.Target.KubernetesNodeUID, operation.Target.InternalIP
+	payloads = append(payloads,
+		upmoperation.CommandCompleted{Type: upmoperation.PayloadCommandCompleted, StepID: "start-worker", Outcome: "EXITED", ExitCode: &exitCode, StdoutDigest: contractDigest("c"), StderrDigest: contractDigest("d"), FinishedAt: operationContractTime.Add(3 * time.Second).Format(time.RFC3339Nano)},
+		upmoperation.ObservationRecorded{Type: upmoperation.PayloadObservation, Phase: "POST_EXECUTION", ObservedAt: operationContractTime.Add(4 * time.Second).Format(time.RFC3339Nano), ObservedStateDigest: contractDigest("e"), ObservationComplete: true, Target: upmoperation.TargetObservation{Name: "k8s-3", Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "ready", NodeReady: &ready, CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, LibvirtUUID: &libvirtUUID, KubernetesNodeUID: &nodeUID, InternalIP: &internalIP}},
+		upmoperation.OperationTerminal{Type: upmoperation.PayloadOperationTerminal, Status: "SUCCEEDED", SideEffectState: "STARTED", ReasonCode: "VM_START_SUCCEEDED", Message: "worker is healthy", CompletedAt: operationContractTime.Add(5 * time.Second).Format(time.RFC3339Nano), Evidence: []string{"target:k8s-3"}},
+	)
+	entries := make([]upmoperation.JournalEntry, 0, len(payloads))
+	var previous *string
+	for index, payload := range payloads {
+		entry, err := upmoperation.NewJournalEntry(operation, 1, index+1, previous, operationContractTime.Add(time.Duration(index+1)*time.Second), payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, entry)
+		head := entry.EntryDigest
+		previous = &head
+	}
+	inspection, err := upmoperation.BuildInspection(operation, entries, operationContractTime.Add(6*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return asJSONDocument(t, inspection).(map[string]any)
+}
+
+func representativeApprovalAndClaim(t *testing.T, candidate upmplan.Plan, approvedAt time.Time) (approval.Approval, admission.PlanClaim) {
+	t.Helper()
+	approved, err := approval.New(candidate, approval.Actor{
+		Subject: "os-user:501", UID: "501", Username: "operator", Hostname: "control-host",
+	}, approval.Presence{
+		Terminal: "/dev/tty", ChallengeDigest: contractDigest("e"),
+	}, "reviewed immutable plan impact", "req-claimed-contract", "0.1.0-test", approvedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := admission.NewPlanClaim(candidate, approved, admission.ActorObservation{
+		Subject: "upmctl-apply", UID: "501", Username: "operator", Hostname: "control-host",
+		Source: "application-service", AuthMethod: "internal-admission",
+	}, admission.AdmissionBasis{
+		PlanValidation: admission.AdmissionPlanValid, ApprovalValidation: admission.AdmissionApprovalApproved,
+		EnvironmentValidation: admission.AdmissionEnvironmentMatch, DriftValidation: admission.AdmissionDriftMatch,
+		CheckedAt: approvedAt.Add(30 * time.Second).Format(time.RFC3339Nano),
+	}, &admission.LockFencing{LockID: "lock-" + strings.Repeat("f", 64), Token: 7}, approvedAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return approved, claim
+}
+
+func assertSchemaRejects(t *testing.T, schemaName string, document any) {
+	t.Helper()
+	if err := validateSchemaDocument(t, schemaName, document); err == nil {
+		t.Fatalf("%s accepted an invalid document: %#v", schemaName, document)
+	}
 }
 
 func asJSONDocument(t *testing.T, value any) any {

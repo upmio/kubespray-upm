@@ -38,9 +38,8 @@ type ApprovalPreparation struct {
 }
 
 // ApprovalInspection is the strict Plan-bound projection returned by get and
-// list. Revocation is populated only when Status is REVOKED. A claimed Plan is
-// reported as INVALID because a Claim permanently consumes its Approval and
-// no CLAIMED value exists in the public five-state approval contract.
+// list. Revocation is populated only when Status is REVOKED and Claim only
+// when Status is CLAIMED. A valid Claim permanently consumes the Approval.
 type ApprovalInspection struct {
 	APIVersion         string                        `json:"apiVersion"`
 	Kind               string                        `json:"kind"`
@@ -48,12 +47,16 @@ type ApprovalInspection struct {
 	Approval           approval.Approval             `json:"approval"`
 	Status             string                        `json:"status"`
 	Revocation         *admission.ApprovalRevocation `json:"revocation,omitempty"`
+	Claim              *admission.PlanClaim          `json:"claim,omitempty"`
 	ExecutionAvailable bool                          `json:"executionAvailable"`
 }
 
 // PrepareApproval re-observes the environment through the normal read-only
 // preflight path and rejects Plans that already have Approval evidence.
 func (s *Service) PrepareApproval(ctx context.Context, cwd, workspace, planID string, clock func() time.Time) (ApprovalPreparation, *Error) {
+	if appErr := s.rejectPlanOnlyApproval(cwd, workspace, planID); appErr != nil {
+		return ApprovalPreparation{}, appErr
+	}
 	preflight, appErr := s.PreflightPlan(ctx, cwd, workspace, planID, clock)
 	if appErr != nil {
 		return ApprovalPreparation{}, appErr
@@ -88,6 +91,9 @@ func (s *Service) PrepareApproval(ctx context.Context, cwd, workspace, planID st
 func (s *Service) GrantApproval(ctx context.Context, cwd, workspace, planID string, evidence ApprovalEvidence, clock func() time.Time) (approval.Approval, *Error) {
 	if clock == nil {
 		clock = time.Now
+	}
+	if appErr := s.rejectPlanOnlyApproval(cwd, workspace, planID); appErr != nil {
+		return approval.Approval{}, appErr
 	}
 	var checkedAt time.Time
 	preflight, appErr := s.PreflightPlan(ctx, cwd, workspace, planID, func() time.Time {
@@ -136,7 +142,7 @@ func (s *Service) GrantApproval(ctx context.Context, cwd, workspace, planID stri
 		return approval.Approval{}, invalidPlanError(planID, fmt.Errorf("Plan is no longer approvable: %w", err))
 	}
 	// Store create-if-absent is the final concurrency boundary.
-	status, _, statusErr := inspectApprovalState(deployment.Workspace, finalPlan, grantAt)
+	status, _, _, statusErr := inspectApprovalState(deployment.Workspace, finalPlan, grantAt)
 	if statusErr != nil {
 		return approval.Approval{}, statusErr
 	}
@@ -228,6 +234,9 @@ func (s *Service) RevokeApproval(cwd, workspace, approvalID string, evidence App
 	if appErr != nil {
 		return admission.ApprovalRevocation{}, appErr
 	}
+	if appErr := planOnlyCapabilityError(candidate); appErr != nil {
+		return admission.ApprovalRevocation{}, appErr
+	}
 	if err := approval.Validate(value, candidate); err != nil {
 		return admission.ApprovalRevocation{}, invalidApprovalError(value.ApprovalID, value.PlanID, err)
 	}
@@ -298,6 +307,44 @@ func (s *Service) RevokeApproval(cwd, workspace, approvalID string, evidence App
 	return revocation, nil
 }
 
+// rejectPlanOnlyApproval is deliberately called before the normal preflight.
+// It prevents any caller of the Application Service—not just the CLI—from
+// creating human approval control-state for lifecycle Plans outside the
+// explicitly released executable boundary. R3 cluster lifecycle Plans are a
+// deliberate exception: a local human may record an immutable Approval after
+// fresh read-only evidence, while Apply remains unavailable until the full
+// cluster Operation/executor protocol is implemented.
+func (s *Service) rejectPlanOnlyApproval(cwd, workspace, planID string) *Error {
+	deployment, appErr := s.DiscoverContext(cwd, workspace)
+	if appErr != nil {
+		return appErr
+	}
+	if deployment.Workspace == "" {
+		return workspaceNotFound(deployment)
+	}
+	candidate, appErr := readStoredPlan(deployment.Workspace, planID)
+	if appErr != nil {
+		return appErr
+	}
+	if (candidate.Action == upmplan.ActionVMStop || candidate.Action == upmplan.ActionVMRestart) && lifecycleExecutionCandidate(candidate) {
+		return nil
+	}
+	if clusterApprovalCandidate(candidate) {
+		return nil
+	}
+	return planOnlyCapabilityError(candidate)
+}
+
+func clusterApprovalCandidate(candidate upmplan.Plan) bool {
+	if candidate.Action != upmplan.ActionClusterStart && candidate.Action != upmplan.ActionClusterStop && candidate.Action != upmplan.ActionClusterRestart {
+		return false
+	}
+	if candidate.Disposition != upmplan.DispositionActionRequired || candidate.RiskLevel != "R3" || candidate.Target.Kind != "Cluster" || candidate.Target.Name != "cluster" || candidate.ApprovalScope != candidate.Action+":cluster" {
+		return false
+	}
+	return upmplan.ValidateActionContract(candidate) == nil
+}
+
 func inspectStoredApproval(workspace string, value approval.Approval, now time.Time) (ApprovalInspection, *Error) {
 	candidate, appErr := readStoredPlan(workspace, value.PlanID)
 	if appErr != nil {
@@ -306,7 +353,7 @@ func inspectStoredApproval(workspace string, value approval.Approval, now time.T
 	if err := approval.Validate(value, candidate); err != nil {
 		return ApprovalInspection{}, invalidApprovalError(value.ApprovalID, value.PlanID, err)
 	}
-	status, revocation, appErr := inspectApprovalState(workspace, candidate, now)
+	status, revocation, claim, appErr := inspectApprovalState(workspace, candidate, now)
 	if appErr != nil {
 		return ApprovalInspection{}, appErr
 	}
@@ -323,29 +370,29 @@ func inspectStoredApproval(workspace string, value approval.Approval, now time.T
 	return ApprovalInspection{
 		APIVersion: readiness.APIVersion, Kind: "ApprovalInspection",
 		CheckedAt: now.UTC().Format(time.RFC3339Nano), Approval: value,
-		Status: status, Revocation: revocation, ExecutionAvailable: false,
+		Status: status, Revocation: revocation, Claim: claim, ExecutionAvailable: false,
 	}, nil
 }
 
-// inspectApprovalState is deliberately side-effect free. Store corruption or
-// a Claim is represented as INVALID for preflight instead of being mistaken
-// for missing approval evidence.
-func inspectApprovalState(workspace string, candidate upmplan.Plan, now time.Time) (string, *admission.ApprovalRevocation, *Error) {
+// inspectApprovalState is deliberately side-effect free. A valid Claim is
+// projected as CLAIMED; malformed or orphaned admission state is INVALID and
+// is never mistaken for missing approval evidence.
+func inspectApprovalState(workspace string, candidate upmplan.Plan, now time.Time) (string, *admission.ApprovalRevocation, *admission.PlanClaim, *Error) {
 	value, err := approval.NewStore(workspace).ReadByPlan(candidate.PlanID)
 	if errors.Is(err, approval.ErrApprovalNotFound) {
 		// A Revocation or Claim without its immutable Approval is not an empty
 		// slot. Treat the orphaned admission state as INVALID so Grant cannot
 		// publish over a previously consumed or corrupted Plan lifecycle.
 		if _, admissionErr := admission.NewStore(workspace).Read(candidate.PlanID); errors.Is(admissionErr, admission.ErrAdmissionNotFound) {
-			return readiness.ApprovalMissing, nil, nil
+			return readiness.ApprovalMissing, nil, nil, nil
 		}
-		return readiness.ApprovalInvalid, nil, nil
+		return readiness.ApprovalInvalid, nil, nil, nil
 	}
 	if err != nil {
-		return readiness.ApprovalInvalid, nil, nil
+		return readiness.ApprovalInvalid, nil, nil, nil
 	}
 	if err := approval.Validate(value, candidate); err != nil {
-		return readiness.ApprovalInvalid, nil, nil
+		return readiness.ApprovalInvalid, nil, nil, nil
 	}
 
 	artifact, err := admission.NewStore(workspace).Read(candidate.PlanID)
@@ -353,30 +400,31 @@ func inspectApprovalState(workspace string, candidate upmplan.Plan, now time.Tim
 		switch {
 		case artifact.Revocation != nil:
 			if err := admission.ValidateApprovalRevocation(*artifact.Revocation, value, candidate); err != nil {
-				return readiness.ApprovalInvalid, nil, nil
+				return readiness.ApprovalInvalid, nil, nil, nil
 			}
 			copy := *artifact.Revocation
-			return readiness.ApprovalRevoked, &copy, nil
+			return readiness.ApprovalRevoked, &copy, nil, nil
 		case artifact.Claim != nil:
 			if err := admission.ValidatePlanClaim(*artifact.Claim, value, candidate); err != nil {
-				return readiness.ApprovalInvalid, nil, nil
+				return readiness.ApprovalInvalid, nil, nil, nil
 			}
-			return readiness.ApprovalInvalid, nil, nil
+			copy := *artifact.Claim
+			return readiness.ApprovalClaimed, nil, &copy, nil
 		default:
-			return readiness.ApprovalInvalid, nil, nil
+			return readiness.ApprovalInvalid, nil, nil, nil
 		}
 	}
 	if !errors.Is(err, admission.ErrAdmissionNotFound) {
-		return readiness.ApprovalInvalid, nil, nil
+		return readiness.ApprovalInvalid, nil, nil, nil
 	}
 	expired, err := value.Expired(now)
 	if err != nil {
-		return readiness.ApprovalInvalid, nil, nil
+		return readiness.ApprovalInvalid, nil, nil, nil
 	}
 	if expired {
-		return readiness.ApprovalExpired, nil, nil
+		return readiness.ApprovalExpired, nil, nil, nil
 	}
-	return readiness.ApprovalApproved, nil, nil
+	return readiness.ApprovalApproved, nil, nil, nil
 }
 
 func observeLocalActor() (approval.Actor, *Error) {
@@ -407,6 +455,8 @@ func approvalStateError(planID, status string) *Error {
 		code, message, remediation = "UPMCTL_APPROVAL_REVOKED", "The Approval for this Plan has been revoked", "generate a new Plan before requesting another Approval"
 	case readiness.ApprovalExpired:
 		code, message, remediation = "UPMCTL_APPROVAL_EXPIRED", "The Approval for this Plan has expired", "generate a new Plan and request a fresh Approval"
+	case readiness.ApprovalClaimed:
+		code, message, remediation = "UPMCTL_PLAN_ALREADY_CLAIMED", "The Approval for this Plan has already been consumed", "inspect the existing Operation instead of granting or revoking again"
 	case readiness.ApprovalMissing:
 		code, message, remediation = "UPMCTL_APPROVAL_NOT_FOUND", "This Plan has no Approval", "grant human Approval from a controlling terminal"
 	}

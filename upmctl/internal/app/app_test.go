@@ -16,6 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/upmio/kubespray-upm/upmctl/internal/admission"
+	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
+	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
+	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
 	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
@@ -108,6 +112,466 @@ func TestPlanVMStartCreatesAuditableReadOnlyPlan(t *testing.T) {
 		t.Fatalf("runner received unexpected commands: %#v", commandRunner.unexpected)
 	}
 	assertReadOnlyCommands(t, commandRunner.commands)
+}
+
+func TestPlanVMLifecycleCreatesImmutablePlanOnlyArtifacts(t *testing.T) {
+	for _, action := range []string{upmplan.ActionVMStop, upmplan.ActionVMRestart} {
+		t.Run(action, func(t *testing.T) {
+			workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+			kubectlExecutable := lifecycleKubectlExecutable(t)
+			fixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+			service := New(fixture)
+			service.kubectlExecutable = kubectlExecutable
+			if service.disruptionChecker == nil {
+				t.Fatal("New() did not create the M1 disruption checker")
+			}
+			now := time.Date(2026, 7, 20, 4, 5, 6, 0, time.UTC)
+
+			var (
+				created upmplan.Plan
+				appErr  *Error
+			)
+			switch action {
+			case upmplan.ActionVMStop:
+				created, appErr = service.PlanVMStop(context.Background(), workspace, workspace, "k8s-3", now)
+			case upmplan.ActionVMRestart:
+				created, appErr = service.PlanVMRestart(context.Background(), workspace, workspace, "k8s-3", now)
+			}
+			if appErr != nil {
+				t.Fatalf("%s Plan error = %#v", action, appErr)
+			}
+			if created.Action != action || created.Disposition != upmplan.DispositionActionRequired || created.RiskLevel != "R2" || created.ApprovalScope != action+":k8s-3" {
+				t.Fatalf("lifecycle Plan = %#v", created)
+			}
+			if created.Maintenance == nil || !created.Maintenance.Disruption.Safe || created.Maintenance.TargetBootID != "boot-k8s-3" || created.Basis.InventoryDigest == "" || created.Basis.DisruptionDigest == "" {
+				t.Fatalf("lifecycle evidence = %#v", created)
+			}
+			if action == upmplan.ActionVMRestart && !containsStepCode(created.Steps, "KUBECTL_UNCORDON") {
+				t.Fatalf("restart Plan did not preserve schedulable-node uncordon semantics: %#v", created.Steps)
+			}
+
+			planPath := filepath.Join(workspace, ".upmctl", "plans", created.PlanID+".json")
+			contents, err := os.ReadFile(planPath)
+			if err != nil {
+				t.Fatalf("read persisted lifecycle Plan: %v", err)
+			}
+			assertNoExecutionFields(t, contents)
+			stored, err := upmplan.NewStore(workspace).Read(created.PlanID)
+			if err != nil {
+				t.Fatalf("read stored lifecycle Plan: %v", err)
+			}
+			if !reflect.DeepEqual(stored, created) {
+				t.Fatalf("stored lifecycle Plan differs\nwant: %#v\n got: %#v", created, stored)
+			}
+			if len(fixture.unexpected) != 0 {
+				t.Fatalf("lifecycle Plan issued unexpected commands: %#v", fixture.unexpected)
+			}
+			assertReadOnlyCommands(t, fixture.commands)
+			assertNoLifecycleMutationCommand(t, fixture.commands)
+			if got := lifecycleKubectlGetCount(fixture.commands, kubectlExecutable); got != 7 {
+				t.Fatalf("lifecycle disruption kubectl get calls = %d, want exactly 7", got)
+			}
+			assertLifecycleControlStateAbsent(t, workspace)
+		})
+	}
+}
+
+func TestPlanVMLifecycleRejectsUnsafeInventoryBeforeEnvironmentObservation(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, workspace string)
+		code  string
+	}{
+		{
+			name:  "missing inventory",
+			setup: func(t *testing.T, workspace string) {},
+			code:  "UPMCTL_INVENTORY_NOT_FOUND",
+		},
+		{
+			name: "symlinked inventory",
+			setup: func(t *testing.T, workspace string) {
+				t.Helper()
+				inventoryPath := filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory")
+				// Establish the preferred file first. The missing-inventory fixture
+				// deliberately has no generated inventory at all.
+				if err := os.WriteFile(inventoryPath, []byte(validLifecycleInventory()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(inventoryPath); err != nil {
+					t.Fatal(err)
+				}
+				target := filepath.Join(t.TempDir(), "inventory")
+				if err := os.WriteFile(target, []byte(validLifecycleInventory()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, inventoryPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+			code: "UPMCTL_INVENTORY_UNSAFE",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			workspace, _ := managedPlanWorkspace(t)
+			test.setup(t, workspace)
+			commandRunner := &countingRunner{}
+			_, appErr := New(commandRunner).PlanVMStop(context.Background(), workspace, workspace, "k8s-3", time.Date(2026, 7, 20, 5, 0, 0, 0, time.UTC))
+			if appErr == nil || appErr.Code != test.code || appErr.ExitCode != 3 {
+				t.Fatalf("PlanVMStop() error = %#v, want %s exit 3", appErr, test.code)
+			}
+			if commandRunner.calls != 0 {
+				t.Fatalf("unsafe inventory invoked %d environment commands", commandRunner.calls)
+			}
+			if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", "plans")); !os.IsNotExist(err) {
+				t.Fatalf("unsafe inventory created a Plan store: %v", err)
+			}
+		})
+	}
+}
+
+func TestPlanVMLifecycleUnsupportedTopologyBlocksBeforeDisruptionQueries(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	inventoryPath := filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory")
+	unsupported := strings.Replace(validLifecycleInventory(), "[etcd]\nk8s-1", "[etcd]\nk8s-[1:2]", 1)
+	if err := os.WriteFile(inventoryPath, []byte(unsupported), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	service := New(fixture)
+	service.kubectlExecutable = kubectlExecutable
+
+	created, appErr := service.PlanVMStop(context.Background(), workspace, workspace, "k8s-3", time.Date(2026, 7, 20, 5, 10, 0, 0, time.UTC))
+	if appErr != nil {
+		t.Fatalf("PlanVMStop() error = %#v", appErr)
+	}
+	if created.Disposition != upmplan.DispositionBlocked || !containsString(created.Blockers, "INVENTORY_TOPOLOGY_UNSUPPORTED") || created.Maintenance != nil {
+		t.Fatalf("unsupported topology Plan = %#v", created)
+	}
+	if got := lifecycleKubectlGetCount(fixture.commands, kubectlExecutable); got != 0 {
+		t.Fatalf("unsupported topology ran %d disruption queries, want 0", got)
+	}
+	if _, err := os.Lstat(filepath.Join(workspace, ".upmctl", "plans")); !os.IsNotExist(err) {
+		t.Fatalf("BLOCKED topology Plan was persisted: %v", err)
+	}
+	assertReadOnlyCommands(t, fixture.commands)
+}
+
+func TestPlanVMLifecycleEligibleWorkerSupportsHumanApproval(t *testing.T) {
+	for _, action := range []string{upmplan.ActionVMStop, upmplan.ActionVMRestart} {
+		t.Run(action, func(t *testing.T) {
+			workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+			kubectlExecutable := lifecycleKubectlExecutable(t)
+			plannerFixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+			planner := New(plannerFixture)
+			planner.kubectlExecutable = kubectlExecutable
+			now := time.Date(2026, 7, 20, 6, 0, 0, 0, time.UTC)
+			var (
+				created upmplan.Plan
+				appErr  *Error
+			)
+			if action == upmplan.ActionVMStop {
+				created, appErr = planner.PlanVMStop(context.Background(), workspace, workspace, "k8s-3", now)
+			} else {
+				created, appErr = planner.PlanVMRestart(context.Background(), workspace, workspace, "k8s-3", now)
+			}
+			if appErr != nil {
+				t.Fatalf("create lifecycle Plan: %#v", appErr)
+			}
+
+			preflightFixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+			preflightService := New(preflightFixture)
+			preflightService.kubectlExecutable = kubectlExecutable
+			preflight, appErr := preflightService.PreflightPlan(context.Background(), workspace, workspace, created.PlanID, fixedClock(now.Add(time.Minute)))
+			if appErr != nil {
+				t.Fatalf("PreflightPlan() error = %#v", appErr)
+			}
+			if preflight.PreflightStatus != readiness.PreflightPassed || preflight.ApplyDecision != readiness.ApplyDecisionBlocked || preflight.ExecutionAvailable || preflight.ApprovalStatus != readiness.ApprovalMissing || containsString(preflight.Blockers, readiness.CodePlanOnlyCapability) {
+				t.Fatalf("pre-approval lifecycle preflight = %#v", preflight)
+			}
+			assertReadOnlyCommands(t, preflightFixture.commands)
+			assertNoLifecycleMutationCommand(t, preflightFixture.commands)
+
+			before := snapshotTree(t, workspace)
+			prepareRunner := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+			prepareService := New(prepareRunner)
+			prepareService.kubectlExecutable = kubectlExecutable
+			prepared, appErr := prepareService.PrepareApproval(context.Background(), workspace, workspace, created.PlanID, fixedClock(now.Add(2*time.Minute)))
+			if appErr != nil || prepared.Preflight.PreflightStatus != readiness.PreflightPassed || prepared.Preflight.ApprovalStatus != readiness.ApprovalMissing {
+				t.Fatalf("PrepareApproval() = %#v, %#v", prepared, appErr)
+			}
+			if afterPrepare := snapshotTree(t, workspace); !reflect.DeepEqual(afterPrepare, before) {
+				t.Fatalf("PrepareApproval changed workspace\nbefore: %#v\nafter:  %#v", before, afterPrepare)
+			}
+			assertReadOnlyCommands(t, prepareRunner.commands)
+
+			grantRunner := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+			grantService := New(grantRunner)
+			grantService.kubectlExecutable = kubectlExecutable
+			granted, appErr := grantService.GrantApproval(context.Background(), workspace, workspace, created.PlanID, approvalEvidence(t, "scheduled worker maintenance"), fixedClock(now.Add(3*time.Minute)))
+			if appErr != nil || granted.PlanID != created.PlanID {
+				t.Fatalf("GrantApproval() = %#v, %#v", granted, appErr)
+			}
+			assertReadOnlyCommands(t, grantRunner.commands)
+
+			readyRunner := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+			readyService := New(readyRunner)
+			readyService.kubectlExecutable = kubectlExecutable
+			ready, appErr := readyService.PreflightPlan(context.Background(), workspace, workspace, created.PlanID, fixedClock(now.Add(4*time.Minute)))
+			if appErr != nil || ready.PreflightStatus != readiness.PreflightPassed || ready.ApprovalStatus != readiness.ApprovalApproved || ready.ApplyDecision != readiness.ApplyDecisionReady || !ready.ExecutionAvailable {
+				t.Fatalf("approved lifecycle PreflightPlan() = %#v, %#v", ready, appErr)
+			}
+			assertReadOnlyCommands(t, readyRunner.commands)
+			assertNoLifecycleMutationCommand(t, readyRunner.commands)
+			if _, err := approval.NewStore(workspace).ReadByPlan(created.PlanID); err != nil {
+				t.Fatalf("read granted lifecycle Approval: %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifyLifecycleAdmissionRebuildsExactFreshEvidence(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	now := time.Date(2026, 7, 21, 1, 2, 3, 0, time.UTC)
+
+	plannerFixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	planner := New(plannerFixture)
+	planner.kubectlExecutable = kubectlExecutable
+	created, appErr := planner.PlanVMRestart(context.Background(), workspace, workspace, "k8s-3", now)
+	if appErr != nil || created.Maintenance == nil {
+		t.Fatalf("PlanVMRestart() = %#v, %#v", created, appErr)
+	}
+
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	service := New(fixture)
+	service.kubectlExecutable = kubectlExecutable
+	deployment, appErr := service.DiscoverContext(workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	if !validation.Safe || !validation.Valid || !validation.Complete {
+		t.Fatalf("config validation = %#v", validation)
+	}
+	observed, err := service.vm.List(context.Background(), deployment, validation.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission, appErr := service.verifyLifecycleAdmission(context.Background(), deployment, validation.Config, created, observed)
+	if appErr != nil {
+		t.Fatalf("verifyLifecycleAdmission() error = %#v", appErr)
+	}
+	if admission.Topology.InventoryDigest != created.Basis.InventoryDigest || admission.Disruption.Digest != created.Basis.DisruptionDigest || !admission.WasScheduled || admission.Kubeconfig == "" || admission.Target.Name != "k8s-3" {
+		t.Fatalf("lifecycle admission = %#v", admission)
+	}
+	assertReadOnlyCommands(t, fixture.commands)
+	assertNoLifecycleMutationCommand(t, fixture.commands)
+}
+
+func TestVerifyLifecycleAdmissionRejectsAlreadyCordonedTarget(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	now := time.Date(2026, 7, 21, 1, 2, 3, 0, time.UTC)
+	cordonedNodes := strings.Replace(lifecycleNodeList(), `{"metadata":{"name":"k8s-3","uid":"node-uid-3"}`, `{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":true}`, 1)
+
+	plannerFixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	replaceLifecycleNodePayload(plannerFixture, cordonedNodes)
+	planner := New(plannerFixture)
+	planner.kubectlExecutable = kubectlExecutable
+	created, appErr := planner.PlanVMStop(context.Background(), workspace, workspace, "k8s-3", now)
+	if appErr != nil || created.Maintenance == nil || !created.Maintenance.Disruption.Snapshot.TargetNode.Unschedulable {
+		t.Fatalf("PlanVMStop() = %#v, %#v", created, appErr)
+	}
+
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	replaceLifecycleNodePayload(fixture, cordonedNodes)
+	service := New(fixture)
+	service.kubectlExecutable = kubectlExecutable
+	deployment, appErr := service.DiscoverContext(workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	observed, err := service.vm.List(context.Background(), deployment, validation.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, appErr := service.verifyLifecycleAdmission(context.Background(), deployment, validation.Config, created, observed); appErr == nil || appErr.Code != "UPMCTL_LIFECYCLE_SCHEDULING_STATE_UNSUPPORTED" {
+		t.Fatalf("verifyLifecycleAdmission() error = %#v", appErr)
+	}
+	assertReadOnlyCommands(t, fixture.commands)
+	assertNoLifecycleMutationCommand(t, fixture.commands)
+}
+
+func TestPreflightLifecycleRendersAdmissionFailureAsBlockedChecks(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	now := time.Date(2026, 7, 21, 1, 12, 3, 0, time.UTC)
+	cordonedNodes := strings.Replace(lifecycleNodeList(), `{"metadata":{"name":"k8s-3","uid":"node-uid-3"}`, `{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":true}`, 1)
+
+	plannerFixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	replaceLifecycleNodePayload(plannerFixture, cordonedNodes)
+	planner := New(plannerFixture)
+	planner.kubectlExecutable = kubectlExecutable
+	created, appErr := planner.PlanVMStop(context.Background(), workspace, workspace, "k8s-3", now)
+	if appErr != nil || created.Maintenance == nil {
+		t.Fatalf("PlanVMStop() = %#v, %#v", created, appErr)
+	}
+
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	replaceLifecycleNodePayload(fixture, cordonedNodes)
+	service := New(fixture)
+	service.kubectlExecutable = kubectlExecutable
+	preflight, appErr := service.PreflightPlan(context.Background(), workspace, workspace, created.PlanID, fixedClock(now.Add(time.Minute)))
+	if appErr != nil {
+		t.Fatalf("PreflightPlan() = %#v", appErr)
+	}
+	if preflight.PreflightStatus != readiness.PreflightBlocked || preflight.ApplyDecision != readiness.ApplyDecisionBlocked || preflight.Maintenance == nil || preflight.Maintenance.FailureCode != "UPMCTL_LIFECYCLE_SCHEDULING_STATE_UNSUPPORTED" || !containsString(preflight.Blockers, "UPMCTL_LIFECYCLE_SCHEDULING_STATE_UNSUPPORTED") {
+		t.Fatalf("structured lifecycle preflight = %#v", preflight)
+	}
+	found := false
+	for _, check := range preflight.Checks {
+		if check.ID == readiness.CheckLifecycleTarget {
+			found = check.Status == readiness.CheckFail && check.Code == readiness.CodeLifecycleScheduling
+		}
+	}
+	if !found {
+		t.Fatalf("lifecycle target check did not identify scheduling state: %#v", preflight.Checks)
+	}
+	assertReadOnlyCommands(t, fixture.commands)
+	assertNoLifecycleMutationCommand(t, fixture.commands)
+}
+
+func TestBuildLifecycleOperationIntentBindsClosedWorkerWorkflow(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	now := time.Date(2026, 7, 21, 2, 3, 4, 0, time.UTC)
+	plannerFixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	service := New(plannerFixture)
+	service.kubectlExecutable = kubectlExecutable
+	created, appErr := service.PlanVMRestart(context.Background(), workspace, workspace, "k8s-3", now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	deployment, appErr := service.DiscoverContext(workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	observed, err := service.vm.List(context.Background(), deployment, validation.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, appErr := service.verifyLifecycleAdmission(context.Background(), deployment, validation.Config, created, observed)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	approved, err := approval.New(created, approval.Actor{Subject: "uid:1000", UID: "1000", Username: "operator", Hostname: "test-host"}, approval.Presence{Terminal: "/dev/tty", ChallengeDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "restart approved for test", "req-lifecycle-approval", "test", now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimAt := now.Add(2 * time.Minute)
+	claim, err := admission.NewPlanClaim(created, approved, admission.ActorObservation{Subject: "uid:1000", UID: "1000", Username: "operator", Hostname: "test-host", Source: "application-service", AuthMethod: "internal-admission"}, admission.AdmissionBasis{PlanValidation: admission.AdmissionPlanValid, ApprovalValidation: admission.AdmissionApprovalApproved, EnvironmentValidation: admission.AdmissionEnvironmentMatch, DriftValidation: admission.AdmissionDriftMatch, CheckedAt: claimAt.Format(time.RFC3339Nano)}, &admission.LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, claimAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vagrant := lifecycleVagrantExecutable(t)
+	service.vagrantExecutable = vagrant
+	intent, err := service.buildLifecycleOperationIntent(deployment, created, approved, claim, observed, admitted.Target, admitted, ApplyRequest{RequestID: "req-lifecycle-apply", CLIVersion: "test"}, "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, claimAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := operation.ValidateIntegrity(intent); err != nil {
+		t.Fatalf("ValidateIntegrity() = %v", err)
+	}
+	if intent.Action != upmplan.ActionVMRestart || intent.Target.InitialBootID != "boot-k8s-3" || intent.Executor.Kind != operation.ExecutorWorkflow || len(intent.Workflow) != 5 {
+		t.Fatalf("lifecycle intent = %#v", intent)
+	}
+	wantCodes := []string{operation.StepCodeNodeCordon, operation.StepCodeNodeDrain, operation.StepCodeVMStopGraceful, operation.StepCodeVMStartNoProvision, operation.StepCodeNodeUncordon}
+	for index, want := range wantCodes {
+		if intent.Workflow[index].StepCode != want {
+			t.Fatalf("workflow[%d] = %#v, want %q", index, intent.Workflow[index], want)
+		}
+	}
+}
+
+func TestBuildClusterOperationIntentBindsWholeEnvironmentAndFixedWorkflow(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	now := time.Date(2026, 7, 22, 5, 6, 7, 0, time.UTC)
+	service := New(newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable))
+	created, appErr := service.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterRestart, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	deployment, appErr := service.DiscoverContext(workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	observed, err := service.vm.List(context.Background(), deployment, validation.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := approval.New(created, approval.Actor{Subject: "uid:1000", UID: "1000", Username: "operator", Hostname: "test-host"}, approval.Presence{Terminal: "/dev/tty", ChallengeDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "cluster restart approved for test", "req-cluster-approval", "test", now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimAt := now.Add(2 * time.Minute)
+	claim, err := admission.NewPlanClaim(created, approved, admission.ActorObservation{Subject: "uid:1000", UID: "1000", Username: "operator", Hostname: "test-host", Source: "application-service", AuthMethod: "internal-admission"}, admission.AdmissionBasis{PlanValidation: admission.AdmissionPlanValid, ApprovalValidation: admission.AdmissionApprovalApproved, EnvironmentValidation: admission.AdmissionEnvironmentMatch, DriftValidation: admission.AdmissionDriftMatch, CheckedAt: claimAt.Format(time.RFC3339Nano)}, &admission.LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, claimAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.vagrantExecutable = lifecycleVagrantExecutable(t)
+	intent, err := service.buildClusterOperationIntent(deployment, created, approved, claim, observed, ApplyRequest{RequestID: "req-cluster-apply", CLIVersion: "test"}, "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, claimAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := operation.ValidateIntegrity(intent); err != nil {
+		t.Fatalf("ValidateIntegrity(cluster) = %v", err)
+	}
+	if intent.Action != upmplan.ActionClusterRestart || intent.Target.Kind != "Cluster" || len(intent.Baseline.VMs) != 3 || len(intent.Workflow) != 6 || intent.Executor.ClusterBinding == nil {
+		t.Fatalf("cluster intent = %#v", intent)
+	}
+	if intent.Workflow[0].Resource != "k8s-3" || intent.Workflow[2].Resource != "k8s-1" || intent.Workflow[3].Resource != "k8s-1" || intent.Workflow[5].Resource != "k8s-3" {
+		t.Fatalf("cluster workflow order = %#v", intent.Workflow)
+	}
+}
+
+func TestCanonicalRegularFilePreservesIdentityAndRejectsFinalSymlink(t *testing.T) {
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	regular := filepath.Join(directory, "admin.conf")
+	if err := os.WriteFile(regular, []byte("apiVersion: v1\nkind: Config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := canonicalRegularFile(regular)
+	if err != nil {
+		t.Fatalf("canonicalRegularFile(regular) = %v", err)
+	}
+	info, err := os.Stat(regular)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalInfo, err := os.Stat(canonical)
+	if err != nil || !os.SameFile(info, canonicalInfo) || !filepath.IsAbs(canonical) || filepath.Clean(canonical) != canonical {
+		t.Fatalf("canonical regular file = %q, info=%v, err=%v", canonical, canonicalInfo, err)
+	}
+
+	link := filepath.Join(directory, "admin-link.conf")
+	if err := os.Symlink(regular, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canonicalRegularFile(link); err == nil {
+		t.Fatal("canonicalRegularFile accepted a final symlink")
+	}
+	if _, err := canonicalRegularFile(filepath.Join(directory, "missing.conf")); err == nil {
+		t.Fatal("canonicalRegularFile accepted a missing file")
+	}
 }
 
 func TestPhase2b1PlanAuditAndPreflightRemainReadOnly(t *testing.T) {
@@ -378,6 +842,36 @@ func managedPlanWorkspace(t *testing.T) (string, string) {
 	return workspace, kubeconfig
 }
 
+func managedLifecyclePlanWorkspace(t *testing.T) (string, string) {
+	t.Helper()
+	workspace, kubeconfig := managedPlanWorkspace(t)
+	inventoryPath := filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory")
+	if err := os.WriteFile(inventoryPath, []byte(validLifecycleInventory()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return workspace, kubeconfig
+}
+
+func validLifecycleInventory() string {
+	return `# Generated lifecycle fixture
+k8s-1 ansible_host=192.168.100.101 ansible_user=vagrant
+k8s-2 ansible_host=192.168.100.102 ansible_user=vagrant
+k8s-3 ansible_host=192.168.100.103 ansible_user=vagrant
+
+[etcd]
+k8s-1
+[kube_control_plane]
+k8s-1
+[kube_node]
+k8s-1
+k8s-2
+k8s-3
+[k8s_cluster:children]
+kube_control_plane
+kube_node
+`
+}
+
 func managedTestAdoption() map[string]any {
 	return map[string]any{
 		"adoptedAt":     "2026-07-17T12:00:00Z",
@@ -407,10 +901,100 @@ func newPlanFixtureRunner(kubeconfig string) *planFixtureRunner {
 		results["virsh [domblklist "+uuid+" --details]"] = runner.Result{Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/" + name + ".img\n"}
 		results["vagrant [ssh-config "+name+"]"] = runner.Result{Stdout: fmt.Sprintf("HostName 192.168.100.%d\nPort 22\n", 100+index)}
 		if index != 3 {
-			results["vagrant [ssh "+name+" -c true]"] = runner.Result{}
+			results["vagrant [ssh "+name+" -c true]"] = runner.Result{Started: true, ExitCode: 0}
+		} else {
+			results["vagrant [ssh "+name+" -c true]"] = runner.Result{Started: true, ExitCode: 255}
 		}
 	}
 	return &planFixtureRunner{results: results}
+}
+
+func newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable string) *planFixtureRunner {
+	fixture := newPlanFixtureRunner(kubeconfig)
+	canonicalKubeconfig, err := filepath.EvalSymlinks(kubeconfig)
+	if err != nil {
+		panic(err)
+	}
+	canonicalKubeconfig = filepath.Clean(canonicalKubeconfig)
+	fixture.results["vagrant [status --machine-readable]"] = runner.Result{Stdout: "1,k8s-1,state,running\n2,k8s-2,state,running\n3,k8s-3,state,running\n"}
+	fixture.results["kubectl [--kubeconfig "+kubeconfig+" get nodes -o json]"] = runner.Result{Stdout: lifecycleNodeList()}
+	fixture.results["virsh [domstate 33333333-3333-4333-8333-333333333333]"] = runner.Result{Stdout: "running\n"}
+	fixture.results["vagrant [ssh k8s-3 -c true]"] = runner.Result{Started: true, ExitCode: 0}
+
+	queries := []struct {
+		resource string
+		allNS    bool
+		payload  string
+	}{
+		{resource: "nodes", payload: lifecycleNodeList()},
+		{resource: "pods", allNS: true, payload: emptyKubernetesList("v1", "PodList")},
+		{resource: "poddisruptionbudgets.policy", allNS: true, payload: emptyKubernetesList("policy/v1", "PodDisruptionBudgetList")},
+		{resource: "persistentvolumes", payload: emptyKubernetesList("v1", "PersistentVolumeList")},
+		{resource: "persistentvolumeclaims", allNS: true, payload: emptyKubernetesList("v1", "PersistentVolumeClaimList")},
+		{resource: "storageclasses.storage.k8s.io", payload: emptyKubernetesList("storage.k8s.io/v1", "StorageClassList")},
+		{resource: "volumeattachments.storage.k8s.io", payload: emptyKubernetesList("storage.k8s.io/v1", "VolumeAttachmentList")},
+	}
+	for _, query := range queries {
+		args := []string{"--kubeconfig", canonicalKubeconfig, "get", query.resource}
+		if query.allNS {
+			args = append(args, "--all-namespaces")
+		}
+		args = append(args, "-o", "json")
+		fixture.results[kubectlExecutable+" "+fmt.Sprint(args)] = runner.Result{Started: true, ExitCode: 0, Stdout: query.payload}
+		// Read-only VM observation invokes the literal kubectl command while
+		// lifecycle admission binds a canonical executable. The environment
+		// lock also canonicalizes the workspace before Apply re-observes it, so
+		// the fixture models both command surfaces.
+		fixture.results["kubectl "+fmt.Sprint(args)] = runner.Result{Started: true, ExitCode: 0, Stdout: query.payload}
+	}
+	return fixture
+}
+
+func replaceLifecycleNodePayload(fixture *planFixtureRunner, payload string) {
+	for key, result := range fixture.results {
+		if strings.Contains(key, "get nodes -o json") {
+			result.Stdout = payload
+			fixture.results[key] = result
+		}
+	}
+}
+
+func lifecycleKubectlExecutable(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kubectl")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(canonical)
+}
+
+func lifecycleVagrantExecutable(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "vagrant")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(canonical)
+}
+
+func lifecycleNodeList() string {
+	return `{"apiVersion":"v1","kind":"NodeList","items":[
+{"metadata":{"name":"k8s-1","uid":"node-uid-1","labels":{"node-role.kubernetes.io/control-plane":""}},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.100.101"}],"nodeInfo":{"bootID":"boot-k8s-1"}}},
+{"metadata":{"name":"k8s-2","uid":"node-uid-2"},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.100.102"}],"nodeInfo":{"bootID":"boot-k8s-2"}}},
+{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.100.103"}],"nodeInfo":{"bootID":"boot-k8s-3"}}}
+]}`
+}
+
+func emptyKubernetesList(apiVersion, kind string) string {
+	return fmt.Sprintf(`{"apiVersion":%q,"kind":%q,"items":[]}`, apiVersion, kind)
 }
 
 func assertNoExecutionFields(t *testing.T, contents []byte) {
@@ -435,10 +1019,57 @@ func assertReadOnlyCommands(t *testing.T, commands []runner.Command) {
 		case "kubectl":
 			allowed = len(command.Args) >= 3 && command.Args[2] == "get"
 		}
+		if filepath.Base(command.Executable) == "kubectl" {
+			allowed = len(command.Args) >= 3 && command.Args[2] == "get"
+		}
 		if !allowed {
 			t.Fatalf("Plan generation executed a non-read-only command: %#v", command)
 		}
 	}
+}
+
+func lifecycleKubectlGetCount(commands []runner.Command, kubectlExecutable string) int {
+	count := 0
+	for _, command := range commands {
+		if command.Executable == kubectlExecutable && len(command.Args) >= 3 && command.Args[2] == "get" {
+			count++
+		}
+	}
+	return count
+}
+
+func assertNoLifecycleMutationCommand(t *testing.T, commands []runner.Command) {
+	t.Helper()
+	for _, command := range commands {
+		if len(command.Args) == 0 {
+			continue
+		}
+		if command.Executable == "vagrant" && (command.Args[0] == "halt" || command.Args[0] == "up") {
+			t.Fatalf("lifecycle planning invoked Vagrant mutation: %#v", command)
+		}
+		if filepath.Base(command.Executable) == "kubectl" && (command.Args[0] == "cordon" || command.Args[0] == "drain" || command.Args[0] == "uncordon") {
+			t.Fatalf("lifecycle planning invoked Kubernetes mutation: %#v", command)
+		}
+	}
+}
+
+func assertLifecycleControlStateAbsent(t *testing.T, workspace string) {
+	t.Helper()
+	for _, name := range []string{"approvals", "admissions", "operations", "locks"} {
+		path := filepath.Join(workspace, ".upmctl", name)
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("lifecycle planning unexpectedly created %s: %v", path, err)
+		}
+	}
+}
+
+func containsStepCode(steps []upmplan.Step, expected string) bool {
+	for _, step := range steps {
+		if step.Code == expected {
+			return true
+		}
+	}
+	return false
 }
 
 func reidentifyPlan(t *testing.T, candidate upmplan.Plan, mutate func(*upmplan.Plan)) upmplan.Plan {

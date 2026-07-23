@@ -2,7 +2,7 @@
 
 ## 1. 目标与判定原则
 
-本方案验证 `upmctl` 在不可信路径、控制状态篡改、人工在场缺失、依赖异常和未支持命令下能否安全失败。负向用例的通过标准不是“命令一定返回非零”：只读观察允许在依赖不可用时返回结构化的 `unavailable` 数据源和 finding，但后续 Plan/Preflight 必须因此阻断，且任何场景均不得回退执行 legacy Shell、Vagrant 变更、kubectl 变更或写入未授权控制状态。
+本方案验证 `upmctl` 在不可信路径、控制状态篡改、人工在场缺失、依赖异常、能力门禁和未支持命令下能否安全失败。负向用例的通过标准不是“命令一定返回非零”：只读观察允许在依赖不可用时返回结构化的 `unavailable` 数据源和 finding，但后续 Plan/Preflight 必须因此阻断，且任何场景均不得回退执行 legacy Shell、Vagrant 变更、kubectl 变更或写入未授权控制状态。
 
 测试分为两层：
 
@@ -50,7 +50,12 @@
 | SEC-PROC-001 | LOCAL-AUTO/HOST-SAFE | 外部只读命令超过 `--timeout` | `UPMCTL_INTERRUPTED`，exit 6；底层错误可被 `errors.Is(...DeadlineExceeded)` 识别 | Runner 与 CLI timeout tests |
 | SEC-PROC-002 | LOCAL-AUTO/HOST-SAFE | vagrant/virsh/kubectl 缺失或不可执行 | 观察结果明确标记 source=`unavailable` 并输出 finding；Plan/Preflight 不得放行 | `cli.TestMissingObservationDependenciesReturnExplicitUnavailableSources` |
 | SEC-PROC-003 | LOCAL-AUTO | 参数包含 `$()`、`;` 等 shell 字符 | 原样作为 argv，不做 shell 展开 | Runner argument-preservation tests |
-| SEC-CAP-001 | LOCAL-AUTO/HOST-SAFE | vm stop/restart、node add/remove、addon、operation、apply | `UPMCTL_NOT_IMPLEMENTED`，exit 3，runner 调用数为 0 | `cli.TestUnsupportedOperationsFailClosedWithoutRunnerCalls` |
+| SEC-CAP-001 | LOCAL-AUTO/HOST-SAFE | 直接 `vm start/stop/restart/ssh`、cluster、node、addon、verify、report | `UPMCTL_NOT_IMPLEMENTED`，exit 3，runner 调用数为 0 | CLI unsupported-command tests；`audit-cli-contract.sh` 与 `host-safe-cli-coverage.sh` |
+| SEC-CAP-002 | LOCAL-AUTO/HOST-SAFE | `plan vm stop/restart` 公开入口；主机安全用例固定 `k8s-1` | 返回 `kind=Plan`；`k8s-1` 必须 `BLOCKED`、无 Plan 文件、无目标变更；不得误报 `UPMCTL_NOT_IMPLEMENTED` | M1 lifecycle Plan tests；`host-safe-cli-coverage.sh` |
+| SEC-CAP-003 | LOCAL-AUTO | 对`k8s-1`、R3 `k8s-2`、非allowlist、漂移或不安全的ACTION_REQUIRED `vm.stop`/`vm.restart` Plan调用Approval Prepare/Grant或Apply | 相应lifecycle blocker（R3/范围外可为`UPMCTL_PLAN_ONLY_CAPABILITY`），exit 3；不创建越权Approval、Admission、Claim、Operation、lock或执行器副作用 | lifecycle admission/approval/readiness tests |
+| SEC-CAP-004 | LOCAL-AUTO/HOST-SAFE | 对不存在的 Plan 调用公开 `apply` | `UPMCTL_PLAN_NOT_FOUND`，exit 3；不进入 executor 或写 Operation/Claim | Apply tests；`host-safe-cli-coverage.sh` |
+| SEC-OP-001 | LOCAL-AUTO/HOST-SAFE | `operation get` 不存在的合法 ID；cancel/resume 畸形 ID | get=`UPMCTL_OPERATION_NOT_FOUND`/3；畸形 ID=`UPMCTL_USAGE`/2；无目标变更 | Operation CLI tests；`host-safe-cli-coverage.sh` |
+| SEC-OP-002 | LOCAL-AUTO | cancel在`STEP_RUNNING`后、lifecycle Operation resume、或不满足vm.start恢复边界的resume | 拒绝且不发信号、不rollback、不重放Vagrant或lifecycle命令 | Operation recovery/lifecycle tests |
 
 ## 4. 自动化执行
 
@@ -59,7 +64,9 @@ cd upmctl
 env GOCACHE=/private/tmp/upmctl-security-go-build \
   go test ./internal/runner ./internal/context ./internal/managedenv \
           ./internal/controlstate ./internal/plan ./internal/approval \
-          ./internal/admission ./internal/logging ./internal/cli -count=1
+          ./internal/admission ./internal/logging ./internal/operation \
+          ./internal/disruption ./internal/inventory ./internal/topology \
+          ./internal/executor/... ./internal/app ./internal/cli -count=1
 ```
 
 发布前仍需运行完整门禁：
@@ -74,17 +81,17 @@ env GOCACHE=/private/tmp/upmctl-go-build make check
 `HOST-SAFE` 应在清理并重新部署 RC 后执行，至少保存以下证据：
 
 1. 安装包、manifest、内外 SHA-256 和安装目标权限。
-2. `version`、`capabilities`、全部 help 和 unsupported 命令的 exit/error code。
+2. `version`、`capabilities`、全部 help、公开命令的安全缺失/畸形输入，以及 unsupported 命令的 exit/error code。
 3. 非 TTY adopt/grant/revoke 均被拒绝，且测试前后真实工作区控制状态快照一致。
 4. 安全日志文件为 0600，JSONL 合法，无 workspace、ID、reason、challenge 和参数值。
 5. 依赖存在时真实只读观察完整；人为隐藏单个依赖的隔离进程测试只能改变该进程 `PATH`，不能卸载主机软件。
 6. 极短 timeout 应稳定返回 interrupted 或结构化 unavailable，不得挂死、泄露输出或留下临时状态。
-7. 测试完成后证明 VM、libvirt domain、Kubernetes Node 及真实工作区内容未因负向测试发生变更。
+7. 测试完成后证明VM、libvirt domain、Kubernetes Node及真实工作区内容未因负向测试发生变更；范围外lifecycle用例还必须证明没有Approval、Claim、Operation、lock或Plan文件意外产生。eligible R2 lifecycle的正向执行不属于HOST-SAFE，必须在独立授权维护窗口另行取证。
 
-## 6. 当前本地执行记录
+## 6. 历史本地执行记录
 
 - 日期：2026-07-17
 - 平台：开发机本地 fixture
 - 结果：Runner、Context、CLI 定向安全测试通过。
 - 修复：Runner 在子进程被 context timeout 终止后显式传播 `context.DeadlineExceeded`，确保上层稳定映射 `UPMCTL_INTERRUPTED`。
-- 边界：该记录不是 `192.168.21.95` 的真实主机验收结果；真实环境证据必须由整体验收报告单独记录。
+- 边界：该记录早于vm.start Apply/Operation及Phase 3a lifecycle执行增量，不能作为它们的通过证据；也不是`192.168.21.95`的真实主机验收结果。真实环境证据必须由整体验收报告单独记录。

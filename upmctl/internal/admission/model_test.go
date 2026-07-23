@@ -8,6 +8,7 @@ import (
 
 	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	"github.com/upmio/kubespray-upm/upmctl/internal/plan"
+	"github.com/upmio/kubespray-upm/upmctl/internal/topology"
 	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
 )
 
@@ -63,11 +64,11 @@ func TestPlanClaimDeterministicOperationAndIntegrity(t *testing.T) {
 	claimedAt := approvedAt.Add(time.Minute)
 	basis := validAdmissionBasis(claimedAt.Add(-time.Second))
 	claimer := testClaimer()
-	first, err := NewPlanClaim(p, a, claimer, basis, &LockFencing{LockID: "environment-lock:env-test", Token: 7}, claimedAt)
+	first, err := NewPlanClaim(p, a, claimer, basis, &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 7}, claimedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := NewPlanClaim(p, a, claimer, basis, &LockFencing{LockID: "environment-lock:env-test", Token: 7}, claimedAt)
+	second, err := NewPlanClaim(p, a, claimer, basis, &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 7}, claimedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,34 +90,82 @@ func TestPlanClaimDeterministicOperationAndIntegrity(t *testing.T) {
 	if err := ValidatePlanClaimIntegrity(tampered); err == nil || !strings.Contains(err.Error(), "operationId") {
 		t.Fatalf("operation tampering error = %v", err)
 	}
-	tampered = first
-	tampered.Action = "cluster.stop"
-	tampered.Scope = "cluster.stop"
-	tampered.OperationID, _ = DeriveOperationID(tampered.PlanID, tampered.ApprovalID, tampered.EnvironmentID, tampered.Action, tampered.Scope)
-	tampered.ClaimDigest, _ = tampered.ExpectedDigest()
-	tampered.ClaimID, _ = tampered.ExpectedID()
-	if err := ValidatePlanClaimIntegrity(tampered); err == nil || !strings.Contains(err.Error(), "action or scope") {
-		t.Fatalf("unsupported action error = %v", err)
-	}
 }
 
-func TestPlanClaimOptionalLockFencingAndAdmissionChecks(t *testing.T) {
-	p, a, approvedAt := testPlanAndApproval(t)
-	claimedAt := approvedAt.Add(time.Minute)
-	claim, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(claimedAt), nil, claimedAt)
+func TestClusterPlanClaimBindsInventoryAndRejectsInvalidBasisOrScope(t *testing.T) {
+	createdAt := time.Date(2026, 7, 22, 2, 0, 0, 0, time.UTC)
+	p, err := plan.NewClusterLifecycle(plan.ClusterLifecycleInput{
+		EnvironmentID: "env-test", ConfigDigest: testDigest, ManagedStateDigest: testDigest, ObservedStateDigest: testDigest,
+		Action: plan.ActionClusterRestart, PowerState: "RUNNING", Now: createdAt,
+		Topology: topology.Binding{InventoryDigest: testDigest, Nodes: []topology.Node{
+			{Name: "k8s-1", Role: topology.RolePrimary}, {Name: "k8s-2", Role: topology.RoleService}, {Name: "k8s-3", Role: topology.RoleWorker},
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claim.LockFencing != nil {
-		t.Fatalf("LockFencing = %#v, want nil", claim.LockFencing)
+	approvedAt := createdAt.Add(time.Minute)
+	a, err := approval.New(p, testHumanActor(), approval.Presence{Terminal: "/dev/tty", ChallengeDigest: testDigest}, "cluster maintenance", "request-cluster", "upmctl-test", approvedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedAt := approvedAt.Add(time.Minute)
+	claim, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(claimedAt), &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 7}, claimedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.Action != plan.ActionClusterRestart || claim.Scope != "cluster.restart:cluster" || claim.Basis.InventoryDigest != testDigest || claim.Basis.DisruptionDigest != "" {
+		t.Fatalf("cluster claim = %#v", claim)
+	}
+	if err := ValidatePlanClaim(claim, a, p); err != nil {
+		t.Fatalf("ValidatePlanClaim(cluster) = %v", err)
+	}
+
+	for name, edit := range map[string]func(*PlanClaim){
+		"non-cluster scope":   func(value *PlanClaim) { value.Scope = "cluster.restart:k8s-3" },
+		"missing inventory":   func(value *PlanClaim) { value.Basis.InventoryDigest = "" },
+		"disruption evidence": func(value *PlanClaim) { value.Basis.DisruptionDigest = testDigest },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tampered := claim
+			edit(&tampered)
+			tampered.OperationID, _ = DeriveOperationID(tampered.PlanID, tampered.ApprovalID, tampered.EnvironmentID, tampered.Action, tampered.Scope)
+			tampered.ClaimDigest, _ = tampered.ExpectedDigest()
+			tampered.ClaimID, _ = tampered.ExpectedID()
+			if err := ValidatePlanClaimIntegrity(tampered); err == nil {
+				t.Fatalf("ValidatePlanClaimIntegrity() succeeded for %#v", tampered)
+			}
+		})
+	}
+}
+
+func TestVMStartPlanClaimRejectsMaintenanceEvidence(t *testing.T) {
+	p, a, approvedAt := testPlanAndApproval(t)
+	claim, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(approvedAt.Add(time.Minute)), &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, approvedAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim.Basis.InventoryDigest = testDigest
+	claim.ClaimDigest, _ = claim.ExpectedDigest()
+	claim.ClaimID, _ = claim.ExpectedID()
+	if err := ValidatePlanClaimIntegrity(claim); err == nil || !strings.Contains(err.Error(), "must not carry maintenance") {
+		t.Fatalf("VM start maintenance evidence error = %v", err)
+	}
+}
+
+func TestPlanClaimRequiresLockFencingAndAdmissionChecks(t *testing.T) {
+	p, a, approvedAt := testPlanAndApproval(t)
+	claimedAt := approvedAt.Add(time.Minute)
+	if _, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(claimedAt), nil, claimedAt); err == nil || !strings.Contains(err.Error(), "lock fencing is required") {
+		t.Fatalf("missing fencing error = %v", err)
 	}
 
 	invalidBasis := validAdmissionBasis(claimedAt)
 	invalidBasis.DriftValidation = "SKIPPED"
-	if _, err := NewPlanClaim(p, a, testClaimer(), invalidBasis, nil, claimedAt); err == nil || !strings.Contains(err.Error(), "admissionBasis") {
+	if _, err := NewPlanClaim(p, a, testClaimer(), invalidBasis, &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, claimedAt); err == nil || !strings.Contains(err.Error(), "admissionBasis") {
 		t.Fatalf("invalid admission basis error = %v", err)
 	}
-	if _, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(claimedAt), &LockFencing{LockID: "lock", Token: 0}, claimedAt); err == nil || !strings.Contains(err.Error(), "positive") {
+	if _, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(claimedAt), &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 0}, claimedAt); err == nil || !strings.Contains(err.Error(), "positive") {
 		t.Fatalf("invalid fencing error = %v", err)
 	}
 }
@@ -134,7 +183,7 @@ func TestPlanClaimRejectsReplayTupleChangesAndExpiry(t *testing.T) {
 	if first == changed {
 		t.Fatal("scope change did not change operation identity")
 	}
-	_, err = NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(approvedAt.Add(approval.DefaultTTL)), nil, approvedAt.Add(approval.DefaultTTL))
+	_, err = NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(approvedAt.Add(approval.DefaultTTL)), &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, approvedAt.Add(approval.DefaultTTL))
 	if err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("expired approval claim error = %v", err)
 	}
@@ -146,7 +195,7 @@ func TestArtifactUnionRoundTripsAllKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(approvedAt), nil, approvedAt.Add(time.Minute))
+	c, err := NewPlanClaim(p, a, testClaimer(), validAdmissionBasis(approvedAt), &LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, approvedAt.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -294,8 +294,8 @@ if [ "$include_plan" = true ]; then
 		if [ "$LAST_STATUS" = PASS ] && [ "$disposition" = ACTION_REQUIRED ] && [ -n "$plan_id" ]; then
 			run_cli plan-get 0 '3,4,6' PlanInspection plan get "$plan_id"
 			run_cli plan-validate 0 '3,4,6' PlanValidation plan validate "$plan_id"
-			# Phase 2b2a intentionally returns exit 3 even when all read-only
-			# checks pass because execution remains unavailable.
+			# This validation script intentionally exercises an unapproved vm.start
+			# Plan only, so its Preflight is expected to be BLOCKED with exit 3.
 			run_cli preflight 3 '4,6' PreflightResult --timeout "$timeout" preflight --plan-id "$plan_id"
 		else
 			: >"$report_dir/commands/plan-readiness.json"

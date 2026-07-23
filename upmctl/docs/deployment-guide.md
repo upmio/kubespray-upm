@@ -1,6 +1,6 @@
 # upmctl 部署手册
 
-本文面向负责安装、升级和交付 `upmctl` 的平台工程师。本文只覆盖当前 Phase 2b2a 已实现能力；命令真值以 `capabilities` 的运行结果为准，源码规范位于 `upmctl/specs/v1/cli-contract.md`。
+本文面向负责安装、升级和交付 `upmctl` 的平台工程师。本文覆盖当前 Phase 3a 已实现能力；命令真值以 `capabilities` 的运行结果为准，源码规范位于 `upmctl/specs/v1/cli-contract.md`。
 
 ## 1. 交付范围
 
@@ -8,15 +8,14 @@
 
 - 发现 Kubespray UPM 工作区并验证受支持的 `config.rb` 子集；
 - 在受管工作区中只读观察 Vagrant、libvirt 和 Kubernetes VM 状态；
-- 为 `vm start` 生成不可执行 Plan，读取和校验 Plan，并运行只读 Preflight；
-- 由本机控制 TTY 上的人类创建或撤销 Approval，及只读查询 Approval。
+- 为 `vm start/stop/restart` 生成不可变 Plan，读取和校验 Plan，并运行只读 Preflight；
+- 由本机控制 TTY 上的人类创建或撤销受支持普通Worker R1 `vm.start`及R2 `vm.stop`/`vm.restart`的Approval，及只读查询Approval；
+- 对受支持普通Worker `k8s-3..k8s-8`执行固定的R1 `vm.start`或R2 lifecycle Apply：stop为`cordon -> drain -> halt`，restart在此前三步后执行`start -> health/new boot ID verification -> uncordon`；
+- 读取Operation；cancel只阻止未开始步骤，观察式resume只适用于`vm.start`，lifecycle Operation不支持resume。
 
-当前版本**不能**执行 Plan，不能启动、停止或重启 VM，不能部署集群，不能增减 Kubernetes 节点，不能安装 Addon，也不提供 Operation、Executor、Plan Claim 或 MCP Server。即使 Preflight 通过且 Approval 为 `APPROVED`，结果仍固定为：
+当前版本不能部署集群、增减Kubernetes节点、安装Addon或提供MCP Server；直接 `vm start/stop/restart/ssh` 也不开放。可执行lifecycle范围严格限定为受管libvirt普通Worker `k8s-3..k8s-8`：`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`、范围外、漂移或不安全lifecycle Plan保持`BLOCKED` / `UPMCTL_PLAN_ONLY_CAPABILITY`，且不产生目标环境副作用。
 
-```text
-applyDecision=BLOCKED
-executionAvailable=false
-```
+只有已批准且fresh Preflight为`READY`的受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`才能执行。这是可失效的预检结论，Apply仍会在环境锁内重新校验。真实stop/restart E2E仍须在明确授权维护窗口的可恢复Worker上完成；本手册不将源码实现表述为已完成测试环境验证。
 
 不要使用 legacy Shell、直接调用 Vagrant/Kubespray，或手工修改 `.upmctl` 文件来补齐上述缺口。完整边界见源码中的 `upmctl/specs/v1/cli-contract.md` 和 `upmctl/specs/v1/state-and-safety.md`。
 
@@ -281,7 +280,7 @@ upmctl plan get "${PLAN_ID}" --workspace "${WORKSPACE}" --output json --request-
 upmctl plan validate "${PLAN_ID}" --workspace "${WORKSPACE}" --output json --request-id deploy-plan-validate-001
 ```
 
-Preflight 当前即使检查通过也按设计退出 3，因为 Apply 被阻断。测试脚本必须显式核对 JSON，而不能把退出码 3 误判为安装失败：
+本步骤尚未创建 Approval，因此预期 `approvalStatus=MISSING`、`applyDecision=BLOCKED` 且退出码为 3。测试脚本必须显式核对 JSON，而不能把退出码 3 误判为安装失败；获批的普通 Worker R1 `vm.start` 若 fresh Preflight 返回 `READY`，会以退出码 0 返回。本部署验收流程除非取得明确变更授权，否则不得继续 Apply：
 
 ```bash
 set +e
@@ -350,7 +349,7 @@ SKILL_TARGET="${CODEX_HOME}/skills/upmctl-environment"
 install -d -m 0755 "${CODEX_HOME}/skills"
 cp -R skills/upmctl-environment "${SKILL_STAGE}"
 test -f "${SKILL_STAGE}/SKILL.md"
-test -f "${SKILL_STAGE}/references/phase-2b2a-contract.md"
+test -f "${SKILL_STAGE}/references/phase-2b2b2-contract.md"
 ```
 
 首次安装时将暂存目录改名为目标目录：
@@ -381,7 +380,7 @@ Skill 必须与 CLI Phase 一致。当前 Skill 不得代替人类调用 `enviro
 
 显式请求日志但无法安全打开时，命令返回 `UPMCTL_LOG_OPEN_FAILED` 和退出码 70，不会静默降级成无日志运行。已经打开但写入失败时返回 `UPMCTL_LOG_WRITE_FAILED`。应检查目录身份、属主、权限、磁盘空间、配额和只读文件系统，不要通过放宽到 `0644/0666` 或替换成 symlink 规避。
 
-日志只记录 `logVersion/timestamp/requestId/command/event/exitCode/errorCode`。它不记录参数值、workspace、Plan/Approval ID、TTY 输入、审批 reason、challenge、完整控制工件或外部命令输出，因此只能用于用 `requestId` 关联故障，不能替代未来的 Operation journal 或安全审计系统。
+日志只记录 `logVersion/timestamp/requestId/command/event/exitCode/errorCode`。它不记录参数值、workspace、Plan/Approval ID、TTY 输入、审批 reason、challenge、完整控制工件或外部命令输出，因此只能用于用 `requestId` 关联故障，不能替代 Operation journal 或安全审计系统。
 
 ### 7.2 工作区控制状态
 
@@ -390,14 +389,18 @@ Skill 必须与 CLI Phase 一致。当前 Skill 不得代替人类调用 `enviro
 ├── state.json
 ├── plans/<plan-id>.json
 ├── approvals/by-plan/<plan-id>.json
-└── admissions/<plan-id>.json
+├── admissions/<plan-id>.json
+├── operations/by-id/<operation-id>/
+│   ├── operation.json
+│   └── journal/<sequence>.json
+└── locks/<environment-id>/fencing/<token>.token
 ```
 
 - `.upmctl` 及新增控制目录由实现按 `0700` 创建；新增工件按 `0600` 写入。
 - `state.json` 是受信任环境身份，不是普通用户配置。
-- Plan、Approval 和 Revocation 是不可变、原子、禁止覆盖的审计工件。
+- Plan、Approval、Revocation、Plan Claim 和 Operation journal 是不可变、原子、禁止覆盖的审计工件。
 - symlink、路径逃逸、非普通文件、不安全权限/身份、重复 JSON key、未知字段和摘要不匹配会被拒绝。
-- `operations/`、lock、reports 和 Plan Claim 当前不会被创建。
+- `operations/`、lock 和 Plan Claim 只由受支持普通 Worker `vm.start` 的 Apply/Operation recovery 创建；`reports/` 当前仍未实现。
 
 不要更改这些权限，不要把 `.upmctl` 放到共享写目录，不要通过 NFS/同步盘复制活动控制状态，不要手工删除或修复工件。备份时应保持目录权限并把内容视为敏感审计数据。
 
@@ -462,7 +465,7 @@ sudo rm /usr/local/bin/upmctl
 - 二进制由预期非 root 运行用户调用，外部依赖与 libvirt/Vagrant 上下文正确；
 - 显式工作区为 `MANAGED_VALID`，文件摘要和 VM 身份绑定有效；
 - 当前开放的发现、配置、真实只读观察、Plan 读取/校验、Preflight 和人工 Approval 流程已按本手册验证；
-- `capabilities` 明确显示执行、VM 变更、集群部署、节点伸缩、Addon 和 MCP 不可用；
-- 验收证据可按 `requestId` 追踪，且明确证明测试未修改目标 VM/Kubernetes 状态。
+- `capabilities` 明确显示受限的普通Worker VM执行可用，而集群部署、节点伸缩、Addon和MCP仍不可用；
+- 验收证据可按 `requestId` 追踪；host-safe验收必须证明未修改目标VM/Kubernetes，任何授权lifecycle E2E则必须另存Plan、Approval、Operation及前后身份/健康证据。
 
 如果测试环境只有 legacy 工作区、Release 构建信息仍为 `unknown`、真实依赖未连接、控制 TTY 未由人类验证，或只运行了 fixture/单元测试，则只能标记为“开发验证通过”，不能标记为“测试环境交付验收通过”。

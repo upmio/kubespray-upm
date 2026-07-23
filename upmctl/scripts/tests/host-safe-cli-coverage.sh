@@ -6,8 +6,11 @@ usage() {
 Usage: host-safe-cli-coverage.sh --workspace ABSOLUTE_PATH --report-dir ABSOLUTE_PATH [--node k8s-N]
 
 Runs host-safe, non-TTY CLI coverage. It never calls adopt, approval grant/revoke,
-plan generation, apply, or a target mutation command. UPMCTL_BIN selects the
-tested executable (default: upmctl from PATH).
+an approved Apply, or a target mutation command. It exercises the public Phase 3a
+stop/restart planners only against k8s-1, where a BLOCKED Plan is required and
+no Plan file may be written; it does not validate eligible R2 lifecycle Apply.
+UPMCTL_BIN selects the tested executable (default:
+upmctl from PATH).
 EOF
 }
 
@@ -161,7 +164,7 @@ fi
 
 snapshot_all before
 
-for topic in root environment vm plan approval; do
+for topic in root environment config vm plan approval apply operation; do
 	case "$topic" in root) run_cli help-root 0 'upmctl - Kubespray UPM' help ;; *) run_cli "help-$topic" 0 'Usage:' help "$topic" ;; esac
 done
 run_cli help-long 0 'upmctl - Kubespray UPM' --help
@@ -186,14 +189,24 @@ else
 	record plan-vm-start-noop 0 - BLOCKED - commands/vm-status-all.stdout
 fi
 
+# k8s-1 is the fixed single control-plane target, so its lifecycle planning
+# must return a BLOCKED Plan and must not persist an ACTION_REQUIRED artifact
+# or affect the target. This host-safe refusal case does not describe the
+# eligible Phase 3a R2 ordinary-Worker execution boundary.
+run_cli plan-vm-stop-primary-blocked 0 '"disposition": "BLOCKED"' plan vm stop --node k8s-1 --workspace "$workspace" --timeout 2m --output json
+run_cli plan-vm-restart-primary-blocked 0 '"disposition": "BLOCKED"' plan vm restart --node k8s-1 --workspace "$workspace" --timeout 2m --output json
+
 run_cli approval-list 0 '"kind": "ApprovalInspectionList"' approval list --workspace "$workspace" --output json
 
 missing_plan=plan-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 missing_approval=approval-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+missing_operation=operation-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 run_cli plan-get-missing 3 UPMCTL_PLAN_NOT_FOUND plan get "$missing_plan" --workspace "$workspace" --output json
 run_cli plan-validate-missing 3 UPMCTL_PLAN_NOT_FOUND plan validate "$missing_plan" --workspace "$workspace" --output json
 run_cli preflight-missing 3 UPMCTL_PLAN_NOT_FOUND preflight --plan-id "$missing_plan" --workspace "$workspace" --output json
+run_cli apply-missing-plan 3 UPMCTL_PLAN_NOT_FOUND apply --plan-id "$missing_plan" --workspace "$workspace" --output json
 run_cli approval-get-missing 3 UPMCTL_APPROVAL_NOT_FOUND approval get "$missing_approval" --workspace "$workspace" --output json
+run_cli operation-get-missing 3 UPMCTL_OPERATION_NOT_FOUND operation get "$missing_operation" --workspace "$workspace" --output json
 run_cli adopt-nontty 3 UPMCTL_HUMAN_TTY_REQUIRED environment adopt --environment-id env-host-safe-reject --workspace "$workspace" --output json
 run_cli approval-grant-nontty 3 UPMCTL_HUMAN_TTY_REQUIRED approval grant --plan-id "$missing_plan" --workspace "$workspace" --output json
 run_cli approval-revoke-nontty 3 UPMCTL_HUMAN_TTY_REQUIRED approval revoke "$missing_approval" --workspace "$workspace" --output json
@@ -203,25 +216,24 @@ run_cli capabilities-option 2 UPMCTL_USAGE capabilities --typo --output json
 run_cli status-option 2 UPMCTL_USAGE status --typo --workspace "$workspace" --output json
 run_cli invalid-timeout 2 UPMCTL_USAGE status --timeout 0s --workspace "$workspace" --output json
 run_cli invalid-output 2 UPMCTL_USAGE version --output yaml
+run_cli operation-cancel-malformed 2 UPMCTL_USAGE operation cancel not-an-operation --workspace "$workspace" --output json
+run_cli operation-resume-malformed 2 UPMCTL_USAGE operation resume not-an-operation --workspace "$workspace" --output json
 
-plan_id=plan-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-run_cli apply-closed 3 UPMCTL_NOT_IMPLEMENTED apply --plan-id "$plan_id" --output json
+run_cli vm-start-closed 3 UPMCTL_NOT_IMPLEMENTED vm start k8s-3 --output json
 run_cli vm-stop-closed 3 UPMCTL_NOT_IMPLEMENTED vm stop k8s-3 --output json
 run_cli vm-restart-closed 3 UPMCTL_NOT_IMPLEMENTED vm restart k8s-3 --output json
 run_cli vm-ssh-closed 3 UPMCTL_NOT_IMPLEMENTED vm ssh k8s-3 --output json
-run_cli plan-vm-stop-closed 3 UPMCTL_NOT_IMPLEMENTED plan vm stop --node k8s-3 --output json
-run_cli plan-vm-restart-closed 3 UPMCTL_NOT_IMPLEMENTED plan vm restart --node k8s-3 --output json
-for action in deploy start stop restart destroy; do
+for action in deploy destroy; do
 	run_cli "plan-cluster-$action-closed" 3 UPMCTL_NOT_IMPLEMENTED plan cluster "$action" --output json
+done
+for action in start stop restart; do
+	run_cli "plan-cluster-$action-argument" 2 UPMCTL_USAGE plan cluster "$action" --force --output json
 done
 run_cli plan-node-add-closed 3 UPMCTL_NOT_IMPLEMENTED plan node add --output json
 run_cli plan-node-remove-closed 3 UPMCTL_NOT_IMPLEMENTED plan node remove --node k8s-5 --output json
 run_cli node-list-closed 3 UPMCTL_NOT_IMPLEMENTED node list --output json
 run_cli node-status-closed 3 UPMCTL_NOT_IMPLEMENTED node status k8s-5 --output json
 run_cli plan-addon-install-closed 3 UPMCTL_NOT_IMPLEMENTED plan addon install --name prometheus --output json
-run_cli operation-closed 3 UPMCTL_NOT_IMPLEMENTED operation get operation-audit --output json
-run_cli operation-cancel-closed 3 UPMCTL_NOT_IMPLEMENTED operation cancel operation-audit --output json
-run_cli operation-resume-closed 3 UPMCTL_NOT_IMPLEMENTED operation resume operation-audit --output json
 run_cli verify-closed 3 UPMCTL_NOT_IMPLEMENTED verify --output json
 run_cli report-closed 3 UPMCTL_NOT_IMPLEMENTED report generate --output json
 
@@ -239,9 +251,10 @@ cat >"$report_dir/checkpoints.md" <<'EOF'
 
 - [ ] A human TTY adopted a disposable clean legacy workspace and verified the only write was `.upmctl/state.json`.
 - [ ] An authorized isolated ordinary Worker was stopped outside this script, or a fixture began with one stopped Worker.
-- [ ] `plan vm start` produced ACTION_REQUIRED without changing the Worker.
-- [ ] `plan get`, `plan validate`, and `preflight` completed; Preflight returned a business result with exit 3 and Apply BLOCKED.
-- [ ] A human TTY completed approval grant, get/list, revoke, and post-revocation get/list.
+- [ ] `plan vm start` produced ACTION_REQUIRED without changing the Worker; a human TTY then completed approval grant and a fresh Preflight reported READY before any authorized Apply.
+- [ ] The authorized vm.start Apply, Operation inspection, and any recovery/cancel story were executed in a disposable fixture and independently verified. This script never invokes a valid Apply, cancel, or resume.
+- [ ] An explicitly authorized disposable fixture exercised eligible ordinary-Worker `k8s-3..k8s-8` R2 lifecycle separately: human Approval, fresh `READY` Preflight, fixed Apply workflow, Operation evidence, and before/after identity/health checks. If this has not happened, record lifecycle E2E as pending; this host-safe script cannot prove it.
+- [ ] `k8s-1`, R3 `k8s-2`, and out-of-scope lifecycle cases remained blocked with no target mutation; they were never used to infer that eligible R2 lifecycle is unavailable.
 - [ ] The fixture Worker was restored and Kubernetes Ready was independently verified.
 
 This script intentionally does not perform any of these stateful or human-only steps.

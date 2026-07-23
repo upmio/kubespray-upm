@@ -1,8 +1,8 @@
 # upmctl 日志与故障排除手册
 
-本手册面向运行和支持 `upmctl` Phase 2b2a 的工程师。当前版本提供环境发现、配置校验、VM 只读观察、`vm.start` Plan、Preflight 以及本地人工 Approval 控制面；不提供 Apply、Executor、Operation journal、环境锁或实际 VM/Kubernetes 变更。
+本手册面向运行和支持 `upmctl` Phase 3a/3b 的工程师。当前版本提供环境发现、legacy配置校验、新环境声明式配置的安全非交互初始化/显式静态校验、VM只读观察、Plan、Preflight、本地人工Approval，以及受限普通Worker `vm.start` / `vm.stop` / `vm.restart`的Apply/Operation闭环。R2 lifecycle执行仅面向受管libvirt普通Worker `k8s-3..k8s-8`；`k8s-1`始终拒绝，R3 `k8s-2`、范围外、漂移或不安全目标不执行。
 
-> 重要：`preflightStatus=PASSED` 或 `approvalStatus=APPROVED` 都不表示可以执行变更。当前版本始终返回 `applyDecision=BLOCKED` 和 `executionAvailable=false`。
+> 重要：`preflightStatus=PASSED` 或 `approvalStatus=APPROVED` 本身都不表示可以执行变更。只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`同时满足fresh Preflight `applyDecision=READY` / `executionAvailable=true`、有效人类Approval和明确用户请求时才可Apply。lifecycle的固定工作流不得被参数、底层命令或重试替代；`UPMCTL_PLAN_ONLY_CAPABILITY`只适用于R3 `k8s-2`等范围外lifecycle Plan。
 
 ## 1. 运行时记录模型
 
@@ -115,7 +115,7 @@ errorCode
 - TTY 输入、reason 或 typed challenge。
 - 环境快照、VM/Kubernetes 状态或外部命令输出。
 
-因此，该文件只是隐私最小化的故障关联和本机运行审计线索，不是 Operation journal、安全审计日志、强身份认证证据或执行记录。当前 Phase 2b2a 仍未实现 Operation journal。
+因此，该文件只是隐私最小化的故障关联和本机运行审计线索，不是 Operation journal、安全审计日志、强身份认证证据或完整执行记录。已创建的 Operation journal 位于受管工作区 `.upmctl/operations/`，必须通过 `upmctl operation get` 读取，不能手工编辑或用 runtime JSONL 替代。
 
 日志安全检查：
 
@@ -292,7 +292,7 @@ upmctl --workspace "$WORKSPACE" --timeout 5m --output json preflight --plan-id "
 
 ### 6.2 Preflight 的退出码
 
-当前版本即使 `preflightStatus=PASSED`，`preflight` 命令也会以 exit 3 结束，因为 Apply 必然被阻止。这不是 CLI 崩溃；应同时检查：
+对未批准、drift、或范围外lifecycle Plan，Preflight会以exit 3返回结构化阻断结果；符合全部R1 `vm.start`或R2 `vm.stop`/`vm.restart`条件时才会以exit 0返回READY。这不是CLI崩溃；应同时检查：
 
 ```text
 preflightStatus
@@ -312,7 +312,8 @@ blockers
 | 状态 | 含义 | 运维处理 |
 | --- | --- | --- |
 | `MISSING` | 该 Plan 没有 Approval 证据 | 先确认只读 Preflight 基线可接受，再由人类在控制 TTY 直接运行 `approval grant` |
-| `APPROVED` | 存在当前有效、与 Plan 完整绑定的 Approval | 仅表示人工意图证据；当前仍不能 Apply |
+| `APPROVED` | 存在当前有效、与 Plan 完整绑定的 Approval | 重新运行 Preflight；仅 `READY` 的受支持 vm.start 可 Apply |
+| `CLAIMED` | Approval 已被唯一 Operation 消费 | 使用 `operation get` 查看，不要重复 grant 或 Apply |
 | `REVOKED` | Admission 槽中存在有效 Revocation | 不能重新批准同一 Plan；重新生成 Plan |
 | `EXPIRED` | Approval TTL 已到期 | 不能续期或覆盖；重新生成 Plan 并重新批准 |
 | `INVALID` | Approval/Admission/Plan 绑定、摘要、Schema 或存储安全无法被证明 | 停止变更流程，收集元数据和脱敏证据；不编辑原工件，在确认原因后生成新 Plan |
@@ -348,7 +349,7 @@ ls -l /dev/tty
 
 ## 8. 常见错误码
 
-CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED，`2` 表示用法错误，`3` 表示环境/前置条件/安全策略 BLOCKED，`4` 表示外部依赖失败，`5` 保留给 PARTIAL，`6` 表示 INTERRUPTED/CANCELLED，`70` 表示内部错误。
+CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED 或可信的 Operation 查询，`2` 表示用法错误，`3` 表示环境/前置条件/安全策略 BLOCKED，`4` 表示外部依赖失败，`5` 表示 PARTIAL，`6` 表示 INTERRUPTED 或仍在进行，`70` 表示内部错误。
 
 ### 8.1 CLI 错误 envelope
 
@@ -357,7 +358,12 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED，`2` 表示�
 | `UPMCTL_USAGE` | 2 | 命令树、ID、`--node`、输出格式或 timeout 不合法 | 检查 `capabilities`和 CLI 契约；Plan ID 必须是 `plan-` + 64 位小写 hex，Approval ID 类似 |
 | `UPMCTL_LOG_OPEN_FAILED` | 70 | `--log-file` 父目录不存在/是 symlink，目标是 symlink、非普通文件、已有非 `0600` 文件，或打开权限不足 | 核对父目录和文件身份；新文件由 CLI 以 `0600` 创建，已有文件必须预先是安全 `0600` 普通文件 |
 | `UPMCTL_LOG_WRITE_FAILED` | 70 | JSONL 事件追加、短写或同步到文件失败 | 检查可写性、磁盘空间、inode/配额、只读文件系统和 I/O 错误；不要将显式日志请求静默降级为无日志运行 |
-| `UPMCTL_NOT_IMPLEMENTED` | 3 | 调用 Apply、Operation、VM stop/restart、Node/Addon 等当前未开放能力 | 运行 `capabilities`；不要回退到 legacy 脚本由 agent 自动执行 |
+| `UPMCTL_NOT_IMPLEMENTED` | 3 | 调用直接 VM 生命周期、cluster/node/addon/verify/report 等当前未开放能力 | 运行 `capabilities`；不要回退到 legacy 脚本由 agent 自动执行 |
+| `UPMCTL_PLAN_ONLY_CAPABILITY` | 3 | 尝试Approval或Apply一个不在Phase 3a精确执行范围内的 `vm.stop` / `vm.restart` Plan（例如R3 `k8s-2`） | 保存安全Plan、Approval和Preflight；不得以底层命令绕过范围边界 |
+| `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` | 3 | 已获批且 fresh admission 通过的 R3 cluster Apply 已持久化 Operation/Claim，但集群步骤 executor/full verify 尚未释放 | 读取 ApplyResult、`operation get` 和 Claim；确认 `sideEffectState=NOT_STARTED`，不要重复调用底层 Vagrant/Kubernetes 命令 |
+| `UPMCTL_LIFECYCLE_RESUME_UNAVAILABLE` | 3 | 对已开始或终态的lifecycle Operation请求resume | 读取immutable Operation journal；不得重放或补偿cordon、drain、halt、start或uncordon |
+| `UPMCTL_LIFECYCLE_SCHEDULING_STATE_UNSUPPORTED` / `UPMCTL_LIFECYCLE_BOOT_ID_UNAVAILABLE` | 3 | 节点已cordoned，或fresh Node boot ID不足以安全执行 | 保留现场并修复观察/选择新的维护窗口；不要自动uncordon或重复Apply |
+| `UPMCTL_KUBECONFIG_INVALID` | 3 | 绑定 kubeconfig 缺失、不是安全普通文件，或在 canonicalization 中身份变化 | 恢复 digest-bound kubeconfig；不要手工改写 Plan 或绕过到裸 kubectl |
 | `UPMCTL_CONTEXT_NOT_FOUND` | 3 | 当前目录无法发现仓库/工作区 | 传递工作区绝对路径，运行 `context discover` |
 | `UPMCTL_WORKSPACE_NOT_FOUND` | 3 | 没有找到部署工作区或 `config.rb` | 检查 `Vagrantfile` 和 `vagrant/config.rb` |
 | `UPMCTL_HUMAN_TTY_REQUIRED` | 3 | adopt/grant/revoke不在本地控制TTY运行 | 由人类在本机交互终端直接运行；禁止pipe、CI、Skill、MCP和伪造TTY |
@@ -365,6 +371,9 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED，`2` 表示�
 | `UPMCTL_PROVIDER_UNSUPPORTED` / `UPMCTL_VAGRANT_METADATA_INVALID` | 3 | provider不是纯libvirt，或节点/UUID metadata不闭合 | 修复legacy Vagrant metadata，确保仅有config声明节点、每节点单一libvirt provider和唯一合法UUID |
 | `UPMCTL_WORKSPACE_UNTRUSTED` | 3 | 工作区是 legacy read-only 或 Managed State 无效 | 检查 `context.data.trust/findings`；按受控流程迁移/修复 Managed Environment |
 | `UPMCTL_CONFIG_INVALID` | 3 | `config.rb` 不安全、不完整、不合法或 digest 漂移 | 运行 `config validate --output json`，处理 findings；不执行未支持 Ruby |
+| `UPMCTL_CONFIG_SOURCE_UNSAFE` | 3 | 声明式source/target含symlink、非普通文件、路径身份变化、超限或不存在的父目录 | 使用现有真实目录中的明确普通文件；不要使用`/var`等逻辑路径或`-`/FIFO/设备 |
+| `UPMCTL_CONFIG_EXISTS` | 3 | `config init`目标已存在，或并发调用已先成功发布 | 不覆盖或手工替换；先运行`config validate --file FILE`审阅已有文件，需新配置时选择新路径 |
+| `UPMCTL_SECRET_REFERENCE_INVALID` | 3 | 声明式配置中的secret reference形状不受支持 | 仅使用支持的`localFile`引用形状；不要在配置中放入秘密值 |
 | `UPMCTL_MANAGED_STATE_INVALID` | 3 | `.upmctl/state.json` 不是安全普通文件、身份/摘要无效或读取期间变化 | 停止规划，核对 Managed State 和受管文件；不手工伪造 digest |
 | `UPMCTL_VM_NOT_FOUND` | 3 | NODE 不在联合观察结果中 | 先运行 `vm list`，使用列出的精确名称 |
 | `UPMCTL_STATUS_FAILED` / `UPMCTL_VM_OBSERVE_FAILED` | 4 | 外部只读观察返回未被容错的失败 | 分别直接复现 Vagrant、virsh、kubectl 命令，检查用户和环境 |
@@ -386,7 +395,7 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED，`2` 表示�
 | `UPMCTL_APPROVAL_STORE_FAILED` / `UPMCTL_ADMISSION_STORE_FAILED` | 4 | 控制状态 I/O 或原子发布失败 | 检查磁盘空间、文件系统和工作区可写性，保留完整错误 |
 | `UPMCTL_ADMISSION_INVALID` | 3 | Admission 存储 key、kind、Plan 绑定或工件内容无效 | 停止使用该工件，保留证据并升级支持 |
 | `UPMCTL_ADMISSION_CONFLICT` | 3 | 同一 Plan 的唯一 Admission 槽已有不可变工件 | 查看现有 Revocation/Claim，不覆盖 |
-| `UPMCTL_PLAN_ALREADY_CLAIMED` | 3 | Admission 中存在有效 Plan Claim | 查看关联 operation；当前 Phase 2b2a 不会创建 Claim |
+| `UPMCTL_PLAN_ALREADY_CLAIMED` | 3 | Admission 中存在有效 Plan Claim | 查看关联 Operation；Claim 已单次消费 Approval，不能撤销或重新批准 |
 
 ### 8.2 Preflight blocker 代码
 
@@ -397,10 +406,10 @@ Preflight 的 `data.blockers` 不是顶层错误 envelope，但同样是稳定�
 - Config：`UPMCTL_CONFIG_DRIFT`、`UPMCTL_CONFIG_INVALID`、`UPMCTL_CONFIG_UNAVAILABLE`。
 - Managed State：`UPMCTL_MANAGED_STATE_DRIFT`、`UPMCTL_MANAGED_STATE_INVALID`、`UPMCTL_MANAGED_STATE_UNAVAILABLE`。
 - Observed State：`UPMCTL_OBSERVED_STATE_UNSAFE`、`UPMCTL_OBSERVED_STATE_DRIFT`、`UPMCTL_OBSERVED_STATE_INVALID`、`UPMCTL_OBSERVED_STATE_UNAVAILABLE`。
-- 当前阶段固定未开放：`UPMCTL_CAPABILITY_UNAVAILABLE`、`UPMCTL_CONCURRENCY_CHECK_NOT_IMPLEMENTED`。
+- 生命周期范围：R3 `k8s-2`、`k8s-1`、非allowlist或其他不满足Phase 3a门槛的目标返回相应lifecycle blocker或`UPMCTL_PLAN_ONLY_CAPABILITY`；普通Worker `k8s-3..k8s-8`的R2 Plan可在Approval和fresh READY后执行。
 - Approval：`UPMCTL_APPROVAL_MISSING`、`UPMCTL_APPROVAL_REVOKED`、`UPMCTL_APPROVAL_EXPIRED`、`UPMCTL_APPROVAL_INVALID`。
 
-`UPMCTL_CAPABILITY_UNAVAILABLE` 和 `UPMCTL_CONCURRENCY_CHECK_NOT_IMPLEMENTED` 在 Phase 2b2a 不能通过修改环境消除，它们明确表示 Executor 和并发控制尚未实现。
+`UPMCTL_PLAN_ONLY_CAPABILITY`不能通过修改环境消除：它明确表示目标不在当前Phase 3a lifecycle执行范围内，而不是普通Worker stop/restart能力整体未发布。对所有受支持Apply，环境锁和并发控制都是协议的一部分；若返回相关错误，应检查当前Operation和lock，而不是绕过CLI。`PARTIAL`/`INTERRUPTED` lifecycle Operation必须保留cordon和现场，且不支持resume。
 
 ## 9. 支持包收集
 

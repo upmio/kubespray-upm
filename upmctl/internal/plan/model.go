@@ -13,7 +13,12 @@ const (
 	APIVersion = "upmctl.upm.io/v1alpha1"
 	Kind       = "Plan"
 
-	ActionVMStart = "vm.start"
+	ActionVMStart        = "vm.start"
+	ActionVMStop         = "vm.stop"
+	ActionVMRestart      = "vm.restart"
+	ActionClusterStart   = "cluster.start"
+	ActionClusterStop    = "cluster.stop"
+	ActionClusterRestart = "cluster.restart"
 
 	DispositionActionRequired = "ACTION_REQUIRED"
 	DispositionNoop           = "NOOP"
@@ -29,34 +34,37 @@ var (
 )
 
 type Plan struct {
-	APIVersion          string   `json:"apiVersion"`
-	Kind                string   `json:"kind"`
-	PlanID              string   `json:"planId"`
-	PlanDigest          string   `json:"planDigest"`
-	EnvironmentID       string   `json:"environmentId"`
-	Action              string   `json:"action"`
-	Disposition         string   `json:"disposition"`
-	CreatedAt           string   `json:"createdAt"`
-	ExpiresAt           string   `json:"expiresAt"`
-	RiskLevel           string   `json:"riskLevel"`
-	Basis               Basis    `json:"basis"`
-	Target              Target   `json:"target"`
-	AffectedResources   []string `json:"affectedResources"`
-	Preconditions       []string `json:"preconditions"`
-	Blockers            []string `json:"blockers"`
-	RejectionConditions []string `json:"rejectionConditions"`
-	IrreversibleActions []string `json:"irreversibleActions"`
-	DataImpact          []string `json:"dataImpact"`
-	ExpectedDisruption  []string `json:"expectedDisruption"`
-	ApprovalScope       string   `json:"approvalScope"`
-	AcceptanceRefs      []string `json:"acceptanceRefs"`
-	Steps               []Step   `json:"steps"`
+	APIVersion          string               `json:"apiVersion"`
+	Kind                string               `json:"kind"`
+	PlanID              string               `json:"planId"`
+	PlanDigest          string               `json:"planDigest"`
+	EnvironmentID       string               `json:"environmentId"`
+	Action              string               `json:"action"`
+	Disposition         string               `json:"disposition"`
+	CreatedAt           string               `json:"createdAt"`
+	ExpiresAt           string               `json:"expiresAt"`
+	RiskLevel           string               `json:"riskLevel"`
+	Basis               Basis                `json:"basis"`
+	Target              Target               `json:"target"`
+	AffectedResources   []string             `json:"affectedResources"`
+	Preconditions       []string             `json:"preconditions"`
+	Blockers            []string             `json:"blockers"`
+	RejectionConditions []string             `json:"rejectionConditions"`
+	IrreversibleActions []string             `json:"irreversibleActions"`
+	DataImpact          []string             `json:"dataImpact"`
+	ExpectedDisruption  []string             `json:"expectedDisruption"`
+	ApprovalScope       string               `json:"approvalScope"`
+	AcceptanceRefs      []string             `json:"acceptanceRefs"`
+	Steps               []Step               `json:"steps"`
+	Maintenance         *MaintenanceEvidence `json:"maintenance,omitempty"`
 }
 
 type Basis struct {
 	ConfigDigest        string `json:"configDigest"`
 	ManagedStateDigest  string `json:"managedStateDigest"`
 	ObservedStateDigest string `json:"observedStateDigest"`
+	InventoryDigest     string `json:"inventoryDigest,omitempty"`
+	DisruptionDigest    string `json:"disruptionDigest,omitempty"`
 }
 
 type Target struct {
@@ -73,24 +81,25 @@ type Step struct {
 }
 
 type semanticPlan struct {
-	APIVersion          string   `json:"apiVersion"`
-	Kind                string   `json:"kind"`
-	EnvironmentID       string   `json:"environmentId"`
-	Action              string   `json:"action"`
-	Disposition         string   `json:"disposition"`
-	RiskLevel           string   `json:"riskLevel"`
-	Basis               Basis    `json:"basis"`
-	Target              Target   `json:"target"`
-	AffectedResources   []string `json:"affectedResources"`
-	Preconditions       []string `json:"preconditions"`
-	Blockers            []string `json:"blockers"`
-	RejectionConditions []string `json:"rejectionConditions"`
-	IrreversibleActions []string `json:"irreversibleActions"`
-	DataImpact          []string `json:"dataImpact"`
-	ExpectedDisruption  []string `json:"expectedDisruption"`
-	ApprovalScope       string   `json:"approvalScope"`
-	AcceptanceRefs      []string `json:"acceptanceRefs"`
-	Steps               []Step   `json:"steps"`
+	APIVersion          string               `json:"apiVersion"`
+	Kind                string               `json:"kind"`
+	EnvironmentID       string               `json:"environmentId"`
+	Action              string               `json:"action"`
+	Disposition         string               `json:"disposition"`
+	RiskLevel           string               `json:"riskLevel"`
+	Basis               Basis                `json:"basis"`
+	Target              Target               `json:"target"`
+	AffectedResources   []string             `json:"affectedResources"`
+	Preconditions       []string             `json:"preconditions"`
+	Blockers            []string             `json:"blockers"`
+	RejectionConditions []string             `json:"rejectionConditions"`
+	IrreversibleActions []string             `json:"irreversibleActions"`
+	DataImpact          []string             `json:"dataImpact"`
+	ExpectedDisruption  []string             `json:"expectedDisruption"`
+	ApprovalScope       string               `json:"approvalScope"`
+	AcceptanceRefs      []string             `json:"acceptanceRefs"`
+	Steps               []Step               `json:"steps"`
+	Maintenance         *MaintenanceEvidence `json:"maintenance,omitempty"`
 }
 
 func (p Plan) semantic() semanticPlan {
@@ -102,6 +111,7 @@ func (p Plan) semantic() semanticPlan {
 		RejectionConditions: nonNil(p.RejectionConditions), IrreversibleActions: nonNil(p.IrreversibleActions),
 		DataImpact: nonNil(p.DataImpact), ExpectedDisruption: nonNil(p.ExpectedDisruption),
 		ApprovalScope: p.ApprovalScope, AcceptanceRefs: nonNil(p.AcceptanceRefs), Steps: nonNilSteps(p.Steps),
+		Maintenance: p.Maintenance,
 	}
 }
 
@@ -142,10 +152,10 @@ func Validate(p Plan) error {
 	if strings.TrimSpace(p.EnvironmentID) == "" || len(p.EnvironmentID) > 128 {
 		return fmt.Errorf("environmentId is required")
 	}
-	if p.Action != ActionVMStart {
+	if !supportedAction(p.Action) {
 		return fmt.Errorf("unsupported plan action %q", p.Action)
 	}
-	if p.Target.Kind != "VirtualMachine" || !nodePattern.MatchString(p.Target.Name) {
+	if !validTarget(p.Action, p.Target) {
 		return fmt.Errorf("plan target is invalid")
 	}
 	if p.RiskLevel != "R0" && p.RiskLevel != "R1" && p.RiskLevel != "R2" && p.RiskLevel != "R3" {
@@ -160,6 +170,9 @@ func Validate(p Plan) error {
 		if !digestPattern.MatchString(value) {
 			return fmt.Errorf("%s is invalid", name)
 		}
+	}
+	if err := validateMaintenance(p); err != nil {
+		return err
 	}
 	createdAt, err := time.Parse(time.RFC3339Nano, p.CreatedAt)
 	if err != nil {
@@ -204,6 +217,86 @@ func Validate(p Plan) error {
 	}
 	return nil
 }
+
+func supportedAction(action string) bool {
+	switch action {
+	case ActionVMStart, ActionVMStop, ActionVMRestart, ActionClusterStart, ActionClusterStop, ActionClusterRestart:
+		return true
+	default:
+		return false
+	}
+}
+
+func validTarget(action string, target Target) bool {
+	if action == ActionClusterStart || action == ActionClusterStop || action == ActionClusterRestart {
+		return target.Kind == "Cluster" && target.Name == "cluster"
+	}
+	return target.Kind == "VirtualMachine" && nodePattern.MatchString(target.Name)
+}
+
+func validateMaintenance(p Plan) error {
+	switch p.Action {
+	case ActionVMStart:
+		if p.Maintenance != nil || p.Basis.InventoryDigest != "" || p.Basis.DisruptionDigest != "" {
+			return fmt.Errorf("vm.start Plan must not carry maintenance evidence")
+		}
+	case ActionVMStop, ActionVMRestart:
+		if p.Disposition != DispositionActionRequired {
+			if p.Maintenance != nil || p.Basis.InventoryDigest != "" || p.Basis.DisruptionDigest != "" {
+				return fmt.Errorf("non-actionable maintenance Plan must not carry stale safety evidence")
+			}
+			return nil
+		}
+		if p.Maintenance == nil || !digestPattern.MatchString(p.Basis.InventoryDigest) || !digestPattern.MatchString(p.Basis.DisruptionDigest) {
+			return fmt.Errorf("actionable maintenance Plan requires safety evidence")
+		}
+		if err := p.Maintenance.Validate(p.Action); err != nil {
+			return fmt.Errorf("maintenance evidence is invalid: %w", err)
+		}
+		if p.Basis.InventoryDigest != p.Maintenance.Topology.InventoryDigest || p.Basis.DisruptionDigest != p.Maintenance.Disruption.Digest {
+			return fmt.Errorf("maintenance basis digests do not match embedded evidence")
+		}
+		role, found := p.Maintenance.Role(p.Target.Name)
+		if !found {
+			return fmt.Errorf("maintenance evidence does not contain Plan target")
+		}
+		if p.Target.Name == "k8s-1" || role == topologyRolePrimary {
+			return fmt.Errorf("single-node lifecycle does not support the primary control-plane/etcd node")
+		}
+		wantRisk := "R2"
+		if role == topologyRoleService {
+			wantRisk = "R3"
+		}
+		if role != topologyRoleWorker && role != topologyRoleService {
+			return fmt.Errorf("maintenance target role is unsupported")
+		}
+		if p.RiskLevel != wantRisk || p.ApprovalScope != p.Action+":"+p.Target.Name {
+			return fmt.Errorf("maintenance riskLevel or approvalScope is invalid")
+		}
+	case ActionClusterStart, ActionClusterStop, ActionClusterRestart:
+		if p.Disposition != DispositionActionRequired {
+			if p.Maintenance != nil || p.Basis.InventoryDigest != "" {
+				return fmt.Errorf("non-actionable cluster lifecycle Plan must not carry stale inventory evidence")
+			}
+			return nil
+		}
+		if p.Disposition != DispositionActionRequired || p.Maintenance != nil || !digestPattern.MatchString(p.Basis.InventoryDigest) {
+			return fmt.Errorf("cluster lifecycle Plan requires immutable inventory evidence")
+		}
+		if p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster" {
+			return fmt.Errorf("cluster lifecycle riskLevel or approvalScope is invalid")
+		}
+	default:
+		return fmt.Errorf("unsupported Plan action")
+	}
+	return nil
+}
+
+const (
+	topologyRolePrimary = "control-plane-etcd-worker"
+	topologyRoleService = "upm-service-worker"
+	topologyRoleWorker  = "worker"
+)
 
 // ValidateTiming applies checks relative to a caller-supplied clock. Store
 // reads intentionally use Validate only, so an immutable historical plan

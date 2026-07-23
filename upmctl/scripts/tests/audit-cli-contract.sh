@@ -35,6 +35,7 @@ case "$binary" in
 esac
 
 temp=$(mktemp -d "${TMPDIR:-/tmp}/upmctl-cli-audit.XXXXXX")
+temp=$(cd -P "$temp" && pwd)
 trap 'rm -rf "$temp"' EXIT HUP INT TERM
 results=$temp/results.tsv
 printf 'case\texpectedExit\tactualExit\tstatus\tdetail\n' >"$results"
@@ -100,12 +101,29 @@ expect_help() {
 	fi
 }
 
+# A public Plan-only action must remain discoverable without requiring a
+# workspace or touching a target environment.  This catches regressions where
+# the parser would silently put the command back behind NOT_IMPLEMENTED.
+expect_help_contains() {
+	label=$1
+	token=$2
+	shift 2
+	capture "$label" "$@"
+	if [ "$rc" -eq 0 ] && [ -s "$stdout" ] && [ ! -s "$stderr" ] && grep -F "$token" "$stdout" >/dev/null; then
+		record "$label" 0 PASS "help contains $token"
+	else
+		record "$label" 0 FAIL "expected help token=$token"
+	fi
+}
+
 expect_help help-root help
 expect_help help-long --help
 expect_help help-short -h
-for topic in environment vm plan approval; do
+for topic in environment config vm plan approval apply operation; do
 	expect_help "help-$topic" help "$topic"
 done
+expect_help_contains help-plan-stop 'plan vm stop' help plan
+expect_help_contains help-plan-restart 'plan vm restart' help plan
 
 expect_kind version-json Version version --output json --request-id audit-version
 expect_kind version-jsonl Version version --output jsonl --request-id audit-version-jsonl
@@ -125,12 +143,45 @@ expect_error duplicate-timeout 2 UPMCTL_USAGE version --timeout 1s --timeout=2s 
 expect_error empty-workspace 2 UPMCTL_USAGE context discover --workspace= --output json
 expect_error empty-request-id 2 UPMCTL_USAGE version --request-id= --output json
 
-plan_id=plan-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-expect_error apply-closed 3 UPMCTL_NOT_IMPLEMENTED apply --plan-id "$plan_id" --output json
+# These are supported command paths.  Exercise their strict parsers only: no
+# workspace is supplied, so no control-state or target mutation is reachable.
+expect_error apply-malformed-plan 2 UPMCTL_USAGE apply --plan-id not-a-plan --output json
+expect_error operation-get-malformed 2 UPMCTL_USAGE operation get not-an-operation --output json
+expect_error operation-cancel-malformed 2 UPMCTL_USAGE operation cancel not-an-operation --output json
+expect_error operation-resume-malformed 2 UPMCTL_USAGE operation resume not-an-operation --output json
+expect_error plan-vm-stop-missing-node 2 UPMCTL_USAGE plan vm stop --output json
+expect_error plan-vm-restart-missing-node 2 UPMCTL_USAGE plan vm restart --output json
+expect_error plan-cluster-stop-unmanaged 3 UPMCTL_WORKSPACE_UNTRUSTED plan cluster stop --output json
+expect_error plan-cluster-stop-arguments 2 UPMCTL_USAGE plan cluster stop --force --output json
+expect_error config-init-missing-source 2 UPMCTL_USAGE config init --file "$temp/missing.json" --non-interactive --output json
+expect_error config-init-source-requires-mode 2 UPMCTL_USAGE config init --file "$temp/missing.json" --from "$temp/no-source.json" --output json
+
+config_source=$temp/environment-source.json
+config_target=$temp/environment.json
+printf '%s\n' \
+	'{' \
+	'  "apiVersion": "upmctl.upm.io/v1alpha1",' \
+	'  "kind": "EnvironmentConfig",' \
+	'  "metadata": {"environmentId": "env-audit-config"},' \
+	'  "spec": {' \
+	'    "provider": "libvirt",' \
+	'    "topology": {"prefix": "k8s", "controlPlaneCount": 1, "etcdCount": 1, "upmServiceWorkerCount": 1},' \
+	'    "virtualization": {"guestOS": "rockylinux9", "timeZone": "Asia/Shanghai", "resources": {"controlPlane": {"cpu": 4, "memoryMiB": 4096}, "upmServiceWorker": {"cpu": 4, "memoryMiB": 4096}, "worker": {"cpu": 6, "memoryMiB": 8192}}, "dataDisks": {"enabled": false, "countPerWorker": 0}},' \
+	'    "network": {"mode": "nat", "dnsServers": ["8.8.8.8"]},' \
+	'    "kubernetes": {"version": "1.36.1", "cni": {"name": "calico"}}' \
+	'  }' \
+	'}' >"$config_source"
+expect_kind config-init-json ConfigInitResult config init --file "$config_target" --from "$config_source" --non-interactive --output json
+expect_kind config-validate-file-json EnvironmentConfigValidation config validate --file "$config_target" --output json
+
+# Direct lifecycle commands remain closed.  Start is intentionally not a
+# direct VM command either; the only executable path is an approved vm.start
+# Plan followed by Apply.
+expect_error vm-start-closed 3 UPMCTL_NOT_IMPLEMENTED vm start k8s-3 --output json
 expect_error vm-stop-closed 3 UPMCTL_NOT_IMPLEMENTED vm stop k8s-3 --output json
-expect_error plan-vm-stop-closed 3 UPMCTL_NOT_IMPLEMENTED plan vm stop --node k8s-3 --output json
+expect_error vm-restart-closed 3 UPMCTL_NOT_IMPLEMENTED vm restart k8s-3 --output json
+expect_error vm-ssh-closed 3 UPMCTL_NOT_IMPLEMENTED vm ssh k8s-3 --output json
 expect_error node-add-closed 3 UPMCTL_NOT_IMPLEMENTED node add --output json
-expect_error operation-closed 3 UPMCTL_NOT_IMPLEMENTED operation get operation-audit --output json
 expect_error verify-closed 3 UPMCTL_NOT_IMPLEMENTED verify --output json
 expect_error report-closed 3 UPMCTL_NOT_IMPLEMENTED report generate --output json
 

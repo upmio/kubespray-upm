@@ -1,0 +1,131 @@
+# Project-specific CI for upmctl.
+#
+# GitLab is configured to load this file instead of the Kubespray upstream
+# pipeline.  Jobs use a dedicated shell runner tagged `upmctl-test`; no Docker
+# socket or privileged executor is required.
+
+stages:
+  - verify
+  - package
+  - environment-readonly
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+
+default:
+  tags:
+    - upmctl-test
+  interruptible: true
+  before_script:
+    - cd "$CI_PROJECT_DIR/upmctl"
+    - go version
+
+variables:
+  GOTOOLCHAIN: local
+  GOPROXY: "https://proxy.golang.org,direct"
+  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+  GOPATH: "$CI_PROJECT_DIR/.cache/go"
+
+cache:
+  key:
+    files:
+      - upmctl/go.sum
+  paths:
+    - .cache/go-build/
+    - .cache/go/pkg/mod/
+
+go-test:
+  stage: verify
+  script:
+    - go test -count=1 ./...
+
+go-race:
+  stage: verify
+  script:
+    - go test -race ./...
+
+go-vet:
+  stage: verify
+  script:
+    - go vet ./...
+
+cli-contract:
+  stage: verify
+  script:
+    - make build
+    - UPMCTL_BIN="$CI_PROJECT_DIR/upmctl/bin/upmctl" ./scripts/tests/audit-cli-contract.sh
+
+delivery-fixtures:
+  stage: verify
+  script:
+    - make test-delivery-validation
+
+skill-static-contract:
+  stage: verify
+  script:
+    - test -f skills/upmctl-environment/SKILL.md
+    - test -f skills/upmctl-environment/agents/openai.yaml
+    - test -d skills/upmctl-environment/references
+    - grep -F 'name: upmctl-environment' skills/upmctl-environment/SKILL.md
+    - grep -F 'interface:' skills/upmctl-environment/agents/openai.yaml
+
+build-linux-amd64:
+  stage: package
+  script:
+    - make build-linux-amd64
+    - ./bin/upmctl-linux-amd64 version --output json
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - upmctl/bin/upmctl-linux-amd64
+
+release-candidate:
+  stage: package
+  needs: []
+  script:
+    - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")"
+    - |
+      case "$CI_COMMIT_TAG" in
+        upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
+        upmctl-*) version="${CI_COMMIT_TAG#upmctl-}" ;;
+        *) version="0.1.0-ci.${CI_PIPELINE_IID}" ;;
+      esac
+      test -n "$version"
+    - make release VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - upmctl/dist/
+  rules:
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH'
+
+# This job is intentionally opt-in.  Set the protected project/group variable
+# UPMCTL_TEST_WORKSPACE to an existing, read-only managed workspace on the
+# test host.  The runner account must have read access to that workspace and
+# membership in the libvirt group.  The job never grants/revokes Approval and
+# never invokes Apply or a mutating Vagrant/Kubernetes command.
+environment-readonly:
+  stage: environment-readonly
+  needs:
+    - build-linux-amd64
+  resource_group: upmctl-test-environment-readonly
+  script:
+    - test -n "${UPMCTL_TEST_WORKSPACE:-}"
+    - report_dir="$CI_PROJECT_DIR/upmctl-validation-${CI_PIPELINE_ID}"
+    - UPMCTL_BIN="$CI_PROJECT_DIR/upmctl/bin/upmctl-linux-amd64" ./scripts/validate-test-environment.sh --workspace "$UPMCTL_TEST_WORKSPACE" --report-dir "$report_dir" --node "${UPMCTL_TEST_NODE:-k8s-3}"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - upmctl/upmctl-validation-*/
+  rules:
+    - if: '$UPMCTL_TEST_WORKSPACE && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG)'
+      when: manual
+      allow_failure: false

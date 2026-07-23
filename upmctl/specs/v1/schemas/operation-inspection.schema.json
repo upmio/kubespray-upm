@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upm.io/schemas/upmctl/v1alpha1/operation-inspection.schema.json",
+  "title": "upmctl operation inspection projection",
+  "description": "A verified projection rebuilt from one immutable Operation and its contiguous immutable journal entries.",
+  "type": "object",
+  "required": [
+    "apiVersion",
+    "kind",
+    "checkedAt",
+    "operation",
+    "status",
+    "phase",
+    "updatedAt",
+    "sideEffectState",
+    "journal",
+    "recovery"
+  ],
+  "properties": {
+    "apiVersion": { "const": "upmctl.upm.io/v1alpha1" },
+    "kind": { "const": "OperationInspection" },
+    "checkedAt": { "type": "string", "format": "date-time" },
+    "operation": { "$ref": "operation.schema.json" },
+    "claim": { "$ref": "plan-claim.schema.json" },
+    "status": { "enum": ["CREATED", "RUNNING", "SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED", "CANCELLED"] },
+    "phase": { "enum": ["INTENT_RECORDED", "CLAIM_RECORDED", "EXECUTING", "VERIFYING", "TERMINAL"] },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "sideEffectState": { "enum": ["NOT_STARTED", "STARTED", "MAY_HAVE_STARTED"] },
+    "currentStep": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,127}$" },
+    "lastCompletedStep": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,127}$" },
+    "journal": {
+      "type": "object",
+      "required": ["integrity", "entryCount", "lastSequence", "headDigest", "entries"],
+      "properties": {
+        "integrity": { "const": "VALID" },
+        "entryCount": { "type": "integer", "minimum": 0, "maximum": 4096 },
+        "lastSequence": { "type": "integer", "minimum": 0, "maximum": 4096 },
+        "headDigest": {
+          "oneOf": [
+            { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            { "type": "null" }
+          ]
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": { "$ref": "operation-journal-entry.schema.json" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "terminal": {
+      "type": "object",
+      "required": ["reasonCode", "message", "completedAt", "evidence"],
+      "properties": {
+        "reasonCode": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "evidence": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+        }
+      },
+      "additionalProperties": false
+    },
+    "recovery": {
+      "type": "object",
+      "required": ["ordinaryApplyAllowed", "resumeRequired", "resumeAvailable", "cancelAvailable", "automaticReplay"],
+      "properties": {
+        "ordinaryApplyAllowed": { "type": "boolean" },
+        "resumeRequired": { "type": "boolean" },
+        "resumeAvailable": { "type": "boolean" },
+        "cancelAvailable": { "type": "boolean" },
+        "automaticReplay": { "const": false }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "enum": ["SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED", "CANCELLED"] } }
+      },
+      "then": {
+        "required": ["terminal"],
+        "properties": {
+          "phase": { "const": "TERMINAL" },
+          "recovery": {
+            "properties": {
+              "ordinaryApplyAllowed": { "const": false },
+              "cancelAvailable": { "const": false }
+            }
+          },
+          "journal": {
+            "properties": {
+              "entryCount": { "type": "integer", "minimum": 1, "maximum": 4096 },
+              "lastSequence": { "type": "integer", "minimum": 1, "maximum": 4096 },
+              "headDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+              "entries": { "type": "array", "minItems": 1, "maxItems": 4096 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "enum": ["CREATED", "RUNNING"] } }
+      },
+      "then": { "properties": { "terminal": false } }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "enum": ["PARTIAL", "INTERRUPTED"] } }
+      },
+      "then": {
+        "properties": {
+          "recovery": {
+            "properties": {
+              "ordinaryApplyAllowed": { "const": false },
+              "cancelAvailable": { "const": false }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["status", "operation"],
+        "properties": {
+          "status": { "enum": ["PARTIAL", "INTERRUPTED"] },
+          "operation": {
+            "required": ["action"],
+            "properties": { "action": { "const": "vm.start" } }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "recovery": {
+            "properties": {
+              "resumeRequired": { "const": true },
+              "resumeAvailable": { "const": true }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "CREATED" } }
+      },
+      "then": {
+        "properties": {
+          "phase": { "const": "INTENT_RECORDED" },
+          "sideEffectState": { "const": "NOT_STARTED" },
+          "claim": false,
+          "currentStep": false,
+          "lastCompletedStep": false,
+          "journal": {
+            "properties": {
+              "entryCount": { "const": 0 },
+              "lastSequence": { "const": 0 },
+              "headDigest": { "type": "null" },
+              "entries": { "type": "array", "maxItems": 0 }
+            }
+          },
+          "recovery": {
+            "properties": {
+              "ordinaryApplyAllowed": { "const": false },
+              "resumeRequired": { "const": false },
+              "resumeAvailable": { "const": false },
+              "cancelAvailable": { "const": true }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "RUNNING" } }
+      },
+      "then": {
+        "properties": {
+          "phase": { "enum": ["CLAIM_RECORDED", "EXECUTING", "VERIFYING"] },
+          "journal": {
+            "properties": {
+              "entryCount": { "type": "integer", "minimum": 1, "maximum": 4096 },
+              "lastSequence": { "type": "integer", "minimum": 1, "maximum": 4096 },
+              "headDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+              "entries": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4096,
+                "prefixItems": [
+                  {
+                    "allOf": [
+                      { "$ref": "operation-journal-entry.schema.json" },
+                      { "properties": { "payload": { "properties": { "type": { "const": "CLAIM_RECORDED" } } } } }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "recovery": {
+            "properties": {
+              "ordinaryApplyAllowed": { "const": false },
+              "resumeRequired": { "const": false }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["phase"],
+        "properties": { "phase": { "const": "CLAIM_RECORDED" } }
+      },
+      "then": {
+        "properties": {
+          "status": { "const": "RUNNING" },
+          "sideEffectState": { "const": "NOT_STARTED" },
+          "currentStep": false,
+          "lastCompletedStep": false,
+          "recovery": { "properties": { "resumeAvailable": { "const": false }, "cancelAvailable": { "const": true } } }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["phase"],
+        "properties": { "phase": { "const": "EXECUTING" } }
+      },
+      "then": {
+        "required": ["currentStep"],
+        "properties": {
+          "status": { "const": "RUNNING" },
+          "sideEffectState": { "const": "MAY_HAVE_STARTED" },
+          "lastCompletedStep": false,
+          "recovery": { "properties": { "cancelAvailable": { "const": false } } },
+          "journal": {
+            "properties": {
+              "entryCount": { "type": "integer", "minimum": 2, "maximum": 4096 },
+              "lastSequence": { "type": "integer", "minimum": 2, "maximum": 4096 },
+              "entries": { "type": "array", "minItems": 2, "maxItems": 4096 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["phase"],
+        "properties": { "phase": { "const": "VERIFYING" } }
+      },
+      "then": {
+        "properties": {
+          "recovery": { "properties": { "cancelAvailable": { "const": false } } }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "SUCCEEDED" } }
+      },
+      "then": { "properties": { "sideEffectState": { "const": "STARTED" }, "recovery": { "properties": { "resumeRequired": { "const": false }, "resumeAvailable": { "const": false } } } } }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "BLOCKED" } }
+      },
+      "then": { "properties": { "sideEffectState": { "const": "NOT_STARTED" }, "recovery": { "properties": { "resumeRequired": { "const": false }, "resumeAvailable": { "const": false } } } } }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "INTERRUPTED" } }
+      },
+      "then": { "properties": { "sideEffectState": { "const": "MAY_HAVE_STARTED" } } }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "FAILED" } }
+      },
+      "then": { "properties": { "recovery": { "properties": { "resumeRequired": { "const": false }, "resumeAvailable": { "const": false } } } } }
+    },
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "CANCELLED" } }
+      },
+      "then": { "properties": { "sideEffectState": { "const": "NOT_STARTED" }, "recovery": { "properties": { "resumeRequired": { "const": false }, "resumeAvailable": { "const": false } } } } }
+    },
+    {
+      "if": {
+        "required": ["operation"],
+        "properties": {
+          "operation": {
+            "required": ["action"],
+            "properties": { "action": { "enum": ["vm.stop", "vm.restart"] } }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "recovery": {
+            "properties": {
+              "resumeRequired": { "const": false },
+              "resumeAvailable": { "const": false }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

@@ -212,7 +212,7 @@ func admissionStoreClaim(t *testing.T, p plan.Plan, a approval.Approval) PlanCla
 	value, err := NewPlanClaim(p, a,
 		ActorObservation{Subject: "upmctl", UID: "501", Username: "operator", Hostname: "host.example.test", Source: "internal", AuthMethod: "local-process"},
 		AdmissionBasis{PlanValidation: AdmissionPlanValid, ApprovalValidation: AdmissionApprovalApproved, EnvironmentValidation: AdmissionEnvironmentMatch, DriftValidation: AdmissionDriftMatch, CheckedAt: claimedAt.Add(-time.Second).Format(time.RFC3339Nano)},
-		nil, claimedAt,
+		&LockFencing{LockID: "lock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Token: 1}, claimedAt,
 	)
 	if err != nil {
 		t.Fatal(err)

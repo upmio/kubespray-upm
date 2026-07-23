@@ -13,8 +13,10 @@
       "enum": [
         "unknown",
         "help",
-        "help approval",
-        "help plan",
+      "help approval",
+      "help apply",
+      "help operation",
+      "help plan",
         "help vm",
         "help environment",
         "version",

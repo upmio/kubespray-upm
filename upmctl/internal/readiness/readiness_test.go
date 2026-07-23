@@ -3,11 +3,15 @@ package readiness
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/upmio/kubespray-upm/upmctl/internal/disruption"
+	"github.com/upmio/kubespray-upm/upmctl/internal/inventory"
 	"github.com/upmio/kubespray-upm/upmctl/internal/plan"
+	"github.com/upmio/kubespray-upm/upmctl/internal/topology"
 	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
 )
 
@@ -109,7 +113,7 @@ func TestBuildValidationTreatsFuturePlanAndUnknownEnvironmentAsInvalid(t *testin
 	}
 }
 
-func TestBuildPreflightPassesReadOnlyChecksButAlwaysBlocksApply(t *testing.T) {
+func TestBuildPreflightPassesReadOnlyChecksButBlocksWithoutExecutionCapabilities(t *testing.T) {
 	candidate := validPlan(t)
 	got := BuildPreflight(PreflightInput{
 		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
@@ -196,9 +200,9 @@ func TestBuildPreflightInvalidArtifactSkipsDependentChecks(t *testing.T) {
 	}
 }
 
-func TestBuildPreflightReportsApprovalStatesWithoutEnablingApply(t *testing.T) {
+func TestBuildPreflightReportsApprovalStatesWithoutCapabilities(t *testing.T) {
 	candidate := validPlan(t)
-	for _, status := range []string{ApprovalMissing, ApprovalApproved, ApprovalRevoked, ApprovalExpired, ApprovalInvalid} {
+	for _, status := range []string{ApprovalMissing, ApprovalApproved, ApprovalClaimed, ApprovalRevoked, ApprovalExpired, ApprovalInvalid} {
 		t.Run(status, func(t *testing.T) {
 			got := BuildPreflight(PreflightInput{
 				Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"),
@@ -216,6 +220,161 @@ func TestBuildPreflightReportsApprovalStatesWithoutEnablingApply(t *testing.T) {
 				t.Fatalf("%s check = %#v", status, approvalCheck)
 			}
 		})
+	}
+}
+
+func TestBuildPreflightReturnsReadyOnlyForApprovedExecutablePlan(t *testing.T) {
+	candidate := validPlan(t)
+	got := BuildPreflight(PreflightInput{
+		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
+		ApprovalStatus: ApprovalApproved, ExecutorAvailable: true, ConcurrencyAvailable: true,
+	})
+	if got.PreflightStatus != PreflightPassed || got.ApplyDecision != ApplyDecisionReady || !got.ExecutionAvailable || got.AdmissionStatus != "OPEN" {
+		t.Fatalf("BuildPreflight() = %#v, want executable READY result", got)
+	}
+	if len(got.Blockers) != 0 {
+		t.Fatalf("blockers = %#v, want none", got.Blockers)
+	}
+}
+
+func TestBuildPreflightReturnsReadyForApprovedExecutableLifecyclePlans(t *testing.T) {
+	for _, action := range []string{plan.ActionVMStop, plan.ActionVMRestart} {
+		t.Run(action, func(t *testing.T) {
+			candidate := validLifecyclePlan(t, action)
+			got := BuildPreflight(PreflightInput{
+				Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
+				ApprovalStatus: ApprovalApproved, ExecutorAvailable: true, ConcurrencyAvailable: true, AdmissionStatus: "OPEN",
+				Maintenance: matchingLifecycleMaintenance(candidate),
+			})
+
+			if got.PreflightStatus != PreflightPassed || got.ApplyDecision != ApplyDecisionReady || !got.ExecutionAvailable {
+				t.Fatalf("executable lifecycle preflight = %#v", got)
+			}
+			if got.ApprovalStatus != ApprovalApproved || got.AdmissionStatus != "OPEN" || got.OperationStatus != nil {
+				t.Fatalf("lifecycle approval/admission projection = %#v", got)
+			}
+			var executorCheck PreflightCheck
+			for _, check := range got.Checks {
+				if check.ID == CheckExecutorCapability {
+					executorCheck = check
+					break
+				}
+			}
+			if executorCheck.ID != CheckExecutorCapability || executorCheck.Status != CheckPass || executorCheck.Code != CodeCheckPassed {
+				t.Fatalf("executor capability check = %#v", executorCheck)
+			}
+			if slices.Contains(got.Blockers, CodePlanOnlyCapability) || len(got.Blockers) != 0 {
+				t.Fatalf("executable lifecycle blockers = %#v", got.Blockers)
+			}
+		})
+	}
+}
+
+func TestBuildPreflightBlocksPlanningOnlyLifecyclePlanAndClaimProjection(t *testing.T) {
+	candidate := validLifecyclePlan(t, plan.ActionVMStop)
+	got := BuildPreflight(PreflightInput{
+		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
+		ApprovalStatus: ApprovalClaimed, ExecutorAvailable: false, ConcurrencyAvailable: true,
+		AdmissionStatus: "CLAIMED", OperationStatus: "RUNNING",
+		Maintenance: matchingLifecycleMaintenance(candidate),
+	})
+	if got.PreflightStatus != PreflightBlocked || got.ApplyDecision != ApplyDecisionBlocked || got.ExecutionAvailable || got.OperationStatus != nil {
+		t.Fatalf("planning-only lifecycle Plan was treated as resumable: %#v", got)
+	}
+	if got.ApprovalStatus != ApprovalInvalid || got.AdmissionStatus != "INVALID" || !slices.Contains(got.Blockers, CodePlanOnlyCapability) {
+		t.Fatalf("planning-only lifecycle Plan did not fail closed: %#v", got)
+	}
+}
+
+func TestBuildPreflightRendersFreshLifecycleEvidenceSeparately(t *testing.T) {
+	candidate := validLifecyclePlan(t, plan.ActionVMRestart)
+	got := BuildPreflight(PreflightInput{
+		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
+		ExecutorAvailable: true, ConcurrencyAvailable: true,
+		Maintenance: &MaintenanceCurrentState{
+			InventoryDigest: candidate.Basis.InventoryDigest, InventoryStatus: StateValid,
+			DisruptionDigest: candidate.Basis.DisruptionDigest, DisruptionStatus: StateValid,
+			DisruptionSafe: true, TargetIdentitySafe: true, TargetInitiallySchedulable: true,
+		},
+	})
+	if got.Maintenance == nil || got.Maintenance.Inventory.Status != BasisMatch || got.Maintenance.Disruption.Status != BasisMatch || !got.Maintenance.DisruptionSafe || !got.Maintenance.TargetIdentitySafe || !got.Maintenance.TargetInitiallySchedulable {
+		t.Fatalf("maintenance = %#v", got.Maintenance)
+	}
+	for _, id := range []string{CheckInventoryMatch, CheckDisruptionMatch, CheckLifecycleTarget} {
+		found := false
+		for _, check := range got.Checks {
+			if check.ID == id {
+				found = true
+				if check.Status != CheckPass {
+					t.Fatalf("%s = %#v", id, check)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing lifecycle preflight check %q: %#v", id, got.Checks)
+		}
+	}
+	if got.PreflightStatus != PreflightPassed || got.ApplyDecision != ApplyDecisionBlocked || got.ExecutionAvailable {
+		t.Fatalf("lifecycle evidence preflight = %#v", got)
+	}
+	if slices.Contains(got.Blockers, CodePlanOnlyCapability) || !slices.Contains(got.Blockers, CodeApprovalMissing) {
+		t.Fatalf("lifecycle evidence blockers = %#v", got.Blockers)
+	}
+}
+
+func TestBuildPreflightAllowsApprovedClusterIntentButKeepsApplyBlocked(t *testing.T) {
+	candidate := validClusterLifecyclePlan(t, plan.ActionClusterStop)
+	got := BuildPreflight(PreflightInput{
+		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
+		ApprovalStatus: ApprovalApproved, ConcurrencyAvailable: true,
+		Cluster: &ClusterCurrentState{InventoryDigest: candidate.Basis.InventoryDigest, InventoryStatus: StateValid, TopologySafe: true, PowerState: "RUNNING", PowerStateSafe: true},
+	})
+	if got.PreflightStatus != PreflightPassed || got.ApplyDecision != ApplyDecisionBlocked || got.ExecutionAvailable || got.Cluster == nil || got.Cluster.Inventory.Status != BasisMatch {
+		t.Fatalf("cluster approval-only preflight = %#v", got)
+	}
+	if !slices.Contains(got.Blockers, CodePlanOnlyCapability) {
+		t.Fatalf("cluster executor boundary missing from blockers: %#v", got.Blockers)
+	}
+	for _, id := range []string{CheckClusterTopology, CheckClusterPowerState} {
+		found := false
+		for _, check := range got.Checks {
+			if check.ID == id {
+				found = true
+				if check.Status != CheckPass {
+					t.Fatalf("%s = %#v", id, check)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing cluster preflight check %q: %#v", id, got.Checks)
+		}
+	}
+}
+
+func TestBuildPreflightReturnsExistingClaimedOperation(t *testing.T) {
+	candidate := validPlan(t)
+	got := BuildPreflight(PreflightInput{
+		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
+		ApprovalStatus: ApprovalClaimed, ExecutorAvailable: true, ConcurrencyAvailable: true,
+		AdmissionStatus: "CLAIMED", OperationStatus: "RUNNING",
+	})
+	if got.ApplyDecision != ApplyDecisionReturnExisting || got.ExecutionAvailable || got.OperationStatus == nil || *got.OperationStatus != "RUNNING" {
+		t.Fatalf("BuildPreflight() = %#v, want RETURN_EXISTING", got)
+	}
+}
+
+func TestBuildPreflightBlocksOrphanCreatedOperationWithoutCallingItClaimed(t *testing.T) {
+	candidate := validPlan(t)
+	got := BuildPreflight(PreflightInput{
+		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
+		ApprovalStatus: ApprovalApproved, ExecutorAvailable: true, ConcurrencyAvailable: true,
+		AdmissionStatus: "OPEN", OperationStatus: "CREATED",
+	})
+	if got.PreflightStatus != PreflightBlocked || got.ApplyDecision != ApplyDecisionBlocked || got.ExecutionAvailable || got.ApprovalStatus != ApprovalApproved || got.AdmissionStatus != "OPEN" || got.OperationStatus == nil || *got.OperationStatus != "CREATED" {
+		t.Fatalf("orphan-intent preflight = %#v", got)
+	}
+	if !slices.Contains(got.Blockers, CodeOperationRecoveryBlocked) {
+		t.Fatalf("orphan-intent blockers = %#v", got.Blockers)
 	}
 }
 
@@ -248,6 +407,73 @@ func validPlan(t *testing.T) plan.Plan {
 	return candidate
 }
 
+func validLifecyclePlan(t *testing.T, action string) plan.Plan {
+	t.Helper()
+	createdAt := mustTime(t, "2026-07-17T00:00:00Z")
+	observed := vm.List{
+		Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "observed", KubernetesAPI: "reachable"},
+		Machines: []vm.Machine{
+			{Name: "k8s-1", Index: 1, Expected: true, Managed: true, Role: topology.RolePrimary, Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", Kubernetes: vm.Kubernetes{Present: true, Ready: true}, Sources: map[string]string{"vagrant": "observed", "libvirt": "observed"}},
+			{Name: "k8s-2", Index: 2, Expected: true, Managed: true, Role: topology.RoleService, Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", Kubernetes: vm.Kubernetes{Present: true, Ready: true}, Sources: map[string]string{"vagrant": "observed", "libvirt": "observed"}},
+			{Name: "k8s-3", Index: 3, Expected: true, Managed: true, Role: topology.RoleWorker, Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtID: "33333333-3333-4333-8333-333333333333", LibvirtState: "running", Identity: vm.Identity{VagrantMachine: "k8s-3", DomainName: "fixture_k8s-3", KubernetesNode: "k8s-3", KubernetesNodeUID: "node-3"}, Kubernetes: vm.Kubernetes{Present: true, Ready: true, UID: "node-3", BootID: "boot-before-3"}, Sources: map[string]string{"vagrant": "observed", "libvirt": "observed"}},
+		},
+	}
+	disruptionEvidence := disruption.Result{
+		Snapshot: disruption.Snapshot{
+			Complete: true, TargetNode: disruption.NodeSnapshot{Name: "k8s-3", UID: "node-3", BootID: "boot-before-3", Ready: true},
+			TargetPods: []disruption.PodSnapshot{}, PersistentVolumes: []disruption.PersistentVolumeSnapshot{}, PDBs: []disruption.PDBSnapshot{},
+		},
+		Findings: []disruption.Finding{}, Safe: true,
+	}
+	var err error
+	disruptionEvidence.Digest, err = disruption.ResultDigest(disruptionEvidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := plan.VMLifecycleInput{
+		EnvironmentID: "env-1", ConfigDigest: testConfigDigest, ManagedStateDigest: testManagedDigest, ObservedStateDigest: testObservedDigest,
+		Observed: observed,
+		Inventory: inventory.Result{SemanticDigest: testConfigDigest, Nodes: []inventory.Node{
+			{Name: "k8s-1", KubeControlPlane: true, Etcd: true, KubeNode: true},
+			{Name: "k8s-2", KubeNode: true},
+			{Name: "k8s-3", KubeNode: true},
+		}},
+		Disruption: disruptionEvidence, Node: "k8s-3", Now: createdAt,
+	}
+	switch action {
+	case plan.ActionVMStop:
+		candidate, err := plan.NewVMStop(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return candidate
+	case plan.ActionVMRestart:
+		candidate, err := plan.NewVMRestart(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return candidate
+	default:
+		t.Fatalf("unsupported lifecycle action %q", action)
+		return plan.Plan{}
+	}
+}
+
+func validClusterLifecyclePlan(t *testing.T, action string) plan.Plan {
+	t.Helper()
+	candidate, err := plan.NewClusterLifecycle(plan.ClusterLifecycleInput{
+		EnvironmentID: "env-1", ConfigDigest: testConfigDigest, ManagedStateDigest: testManagedDigest, ObservedStateDigest: testObservedDigest,
+		Action: action, PowerState: "RUNNING", Now: mustTime(t, "2026-07-17T00:00:00Z"),
+		Topology: topology.Binding{InventoryDigest: testConfigDigest, Nodes: []topology.Node{
+			{Name: "k8s-1", Role: topology.RolePrimary}, {Name: "k8s-2", Role: topology.RoleService}, {Name: "k8s-3", Role: topology.RoleWorker},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return candidate
+}
+
 func matchingCurrent(candidate plan.Plan) CurrentState {
 	return CurrentState{
 		EnvironmentID: candidate.EnvironmentID,
@@ -255,6 +481,18 @@ func matchingCurrent(candidate plan.Plan) CurrentState {
 		ManagedStateDigest: candidate.Basis.ManagedStateDigest, ManagedStateStatus: StateValid,
 		ObservedStateDigest: candidate.Basis.ObservedStateDigest, ObservedStateStatus: StateValid,
 		ObservedStateSafe: true,
+	}
+}
+
+func matchingLifecycleMaintenance(candidate plan.Plan) *MaintenanceCurrentState {
+	return &MaintenanceCurrentState{
+		InventoryDigest:            candidate.Basis.InventoryDigest,
+		InventoryStatus:            StateValid,
+		DisruptionDigest:           candidate.Basis.DisruptionDigest,
+		DisruptionStatus:           StateValid,
+		DisruptionSafe:             true,
+		TargetIdentitySafe:         true,
+		TargetInitiallySchedulable: true,
 	}
 }
 

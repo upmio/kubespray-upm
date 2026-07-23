@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upm.io/schemas/upmctl/v1alpha1/maintenance-evidence.schema.json",
+  "title": "upmctl M1 VM maintenance evidence",
+  "type": "object",
+  "required": ["topology", "disruption"],
+  "properties": {
+    "topology": {
+      "type": "object",
+      "required": ["inventoryDigest", "nodes"],
+      "properties": {
+        "inventoryDigest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "nodes": {
+          "type": "array", "minItems": 3, "maxItems": 8,
+          "items": {
+            "type": "object", "required": ["name", "role"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^k8s-[1-8]$"},
+              "role": {"enum": ["control-plane-etcd-worker", "upm-service-worker", "worker"]}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "disruption": {
+      "type": "object",
+      "required": ["snapshot", "findings", "safe", "digest"],
+      "properties": {
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "safe": {"type": "boolean"},
+        "findings": {
+          "type": "array", "maxItems": 512,
+          "items": {
+            "type": "object", "required": ["code", "severity", "message"],
+            "properties": {
+              "code": {"type": "string", "minLength": 1, "maxLength": 128},
+              "severity": {"enum": ["BLOCKER", "WARNING"]},
+              "resource": {"type": "string", "maxLength": 4096},
+              "message": {"type": "string", "minLength": 1, "maxLength": 512}
+            },
+            "additionalProperties": false
+          }
+        },
+        "snapshot": {
+          "type": "object",
+          "required": ["complete", "targetNode", "targetPods", "persistentVolumes", "pdbs", "counts"],
+          "properties": {
+            "complete": {"type": "boolean"},
+            "targetNode": {
+              "type": "object", "required": ["name", "uid", "ready", "unschedulable", "controlPlane"],
+              "properties": {
+                "name": {"type": "string", "pattern": "^k8s-[1-8]$"},
+                "uid": {"type": "string", "minLength": 1, "maxLength": 256},
+                "bootId": {"type": "string", "maxLength": 256},
+                "ready": {"type": "boolean"},
+                "unschedulable": {"type": "boolean"},
+                "controlPlane": {"type": "boolean"}
+              },
+              "additionalProperties": false
+            },
+            "targetPods": {
+              "type": "array", "maxItems": 512,
+              "items": {
+                "type": "object", "required": ["namespace", "name", "uid", "phase", "daemonSet", "static", "bare", "usesHostPath", "usesEmptyDir", "persistentVolumeClaims"],
+                "properties": {
+                  "namespace": {"type": "string", "minLength": 1, "maxLength": 4096},
+                  "name": {"type": "string", "minLength": 1, "maxLength": 4096},
+                  "uid": {"type": "string", "minLength": 1, "maxLength": 4096},
+                  "phase": {"type": "string", "maxLength": 128},
+                  "ownerKind": {"type": "string", "maxLength": 256},
+                  "ownerName": {"type": "string", "maxLength": 4096},
+                  "daemonSet": {"type": "boolean"}, "static": {"type": "boolean"}, "bare": {"type": "boolean"},
+                  "usesHostPath": {"type": "boolean"}, "usesEmptyDir": {"type": "boolean"},
+                  "persistentVolumeClaims": {"type": "array", "maxItems": 128, "items": {"type": "string", "minLength": 1, "maxLength": 4096}}
+                },
+                "additionalProperties": false
+              }
+            },
+            "persistentVolumes": {
+              "type": "array", "maxItems": 1024,
+              "items": {
+                "type": "object", "required": ["name", "claim", "local", "nodeAffinity", "attachedToTarget"],
+                "properties": {
+                  "name": {"type": "string", "minLength": 1, "maxLength": 4096},
+                  "claim": {"type": "string", "minLength": 1, "maxLength": 8192},
+                  "storageClass": {"type": "string", "maxLength": 4096},
+                  "local": {"type": "boolean"}, "nodeAffinity": {"type": "boolean"}, "attachedToTarget": {"type": "boolean"}
+                },
+                "additionalProperties": false
+              }
+            },
+            "pdbs": {
+              "type": "array", "maxItems": 512,
+              "items": {
+                "type": "object", "required": ["namespace", "name", "disruptionsAllowed", "statusCurrent", "matchedPods"],
+                "properties": {
+                  "namespace": {"type": "string", "minLength": 1, "maxLength": 4096},
+                  "name": {"type": "string", "minLength": 1, "maxLength": 4096},
+                  "disruptionsAllowed": {"type": "integer", "minimum": -1},
+                  "statusCurrent": {"type": "boolean"},
+                  "matchedPods": {"type": "array", "maxItems": 512, "items": {"type": "string", "minLength": 1, "maxLength": 8192}}
+                },
+                "additionalProperties": false
+              }
+            },
+            "counts": {
+              "type": "object", "required": ["nodes", "pods", "pdbs", "persistentVolumes", "persistentVolumeClaims", "storageClasses", "volumeAttachments"],
+              "properties": {
+                "nodes": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "pods": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "pdbs": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "persistentVolumes": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "persistentVolumeClaims": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "storageClasses": {"type": "integer", "minimum": 0, "maximum": 10000},
+                "volumeAttachments": {"type": "integer", "minimum": 0, "maximum": 10000}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "targetBootId": {"type": "string", "maxLength": 256}
+  },
+  "additionalProperties": false
+}

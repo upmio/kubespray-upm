@@ -3,6 +3,8 @@ package plan
 import (
 	"fmt"
 	"reflect"
+	"strconv"
+	"strings"
 
 	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
 )
@@ -11,9 +13,97 @@ import (
 // semantic template implemented by this binary. A caller must never interpret
 // an arbitrary schema-valid step code as an executable capability.
 func ValidateActionContract(p Plan) error {
-	if p.Action != ActionVMStart || p.Disposition != DispositionActionRequired {
+	if p.Disposition != DispositionActionRequired {
 		return fmt.Errorf("action %q with disposition %q is not supported by the current action contract", p.Action, p.Disposition)
 	}
+	switch p.Action {
+	case ActionVMStart:
+		return validateVMStartContract(p)
+	case ActionVMStop, ActionVMRestart:
+		return validateVMLifecycleContract(p)
+	case ActionClusterStart, ActionClusterStop, ActionClusterRestart:
+		return validateClusterLifecycleContract(p)
+	default:
+		return fmt.Errorf("action %q with disposition %q is not supported by the current action contract", p.Action, p.Disposition)
+	}
+}
+
+func validateClusterLifecycleContract(p Plan) error {
+	if p.Target.Kind != "Cluster" || p.Target.Name != "cluster" || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster" || !digestPattern.MatchString(p.Basis.InventoryDigest) || p.Basis.DisruptionDigest != "" || p.Maintenance != nil || len(p.Steps) < 4 {
+		return fmt.Errorf("cluster lifecycle Plan has no closed target or evidence contract")
+	}
+	if p.Steps[0].Code != "REVALIDATE_CLUSTER_BASIS" || p.Steps[0].Resource != "cluster" {
+		return fmt.Errorf("cluster lifecycle Plan does not begin with basis revalidation")
+	}
+	resources := make([]string, 0, len(p.Steps)-1)
+	for index, step := range p.Steps[1:] {
+		if step.Resource == "cluster" || !isCanonicalClusterNode(step.Resource) || step.ID != fmt.Sprintf("cluster-%02d-%s", index+2, step.Code) {
+			return fmt.Errorf("cluster lifecycle Plan has an invalid fixed step identity")
+		}
+		resources = append(resources, step.Resource)
+	}
+	if !reflect.DeepEqual(p.AffectedResources, resources) {
+		return fmt.Errorf("cluster lifecycle Plan affected resources do not match steps")
+	}
+	if err := validateClusterStepSequence(p.Action, p.Steps[1:]); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateClusterStepSequence(action string, steps []Step) error {
+	if len(steps) < 3 || len(steps) > 16 {
+		return fmt.Errorf("cluster lifecycle Plan has an invalid node count")
+	}
+	nodes := make([]int, len(steps))
+	for index, step := range steps {
+		value, _ := strconv.Atoi(strings.TrimPrefix(step.Resource, "k8s-"))
+		nodes[index] = value
+	}
+	validatePhase := func(offset int, values []int, code string, descending bool) error {
+		for index, node := range values {
+			step := steps[offset+index]
+			if step.Code != code || node != expectedClusterNode(index, len(values), descending) {
+				return fmt.Errorf("cluster lifecycle Plan does not match the fixed %s sequence", action)
+			}
+		}
+		return nil
+	}
+	switch action {
+	case ActionClusterStart:
+		return validatePhase(0, nodes, "VAGRANT_UP_NO_PROVISION", false)
+	case ActionClusterStop:
+		return validatePhase(0, nodes, "VAGRANT_HALT", true)
+	case ActionClusterRestart:
+		if len(nodes)%2 != 0 {
+			return fmt.Errorf("cluster restart Plan has an invalid phase boundary")
+		}
+		half := len(nodes) / 2
+		if err := validatePhase(0, nodes[:half], "VAGRANT_HALT", true); err != nil {
+			return err
+		}
+		return validatePhase(half, nodes[half:], "VAGRANT_UP_NO_PROVISION", false)
+	default:
+		return fmt.Errorf("cluster lifecycle Plan action is invalid")
+	}
+}
+
+func isCanonicalClusterNode(name string) bool {
+	if !strings.HasPrefix(name, "k8s-") {
+		return false
+	}
+	value, err := strconv.Atoi(strings.TrimPrefix(name, "k8s-"))
+	return err == nil && value >= 1 && value <= 8 && name == fmt.Sprintf("k8s-%d", value)
+}
+
+func expectedClusterNode(index, count int, descending bool) int {
+	if descending {
+		return count - index
+	}
+	return index + 1
+}
+
+func validateVMStartContract(p Plan) error {
 	index := 0
 	for _, candidate := range []struct {
 		name  string
@@ -54,6 +144,54 @@ func ValidateActionContract(p Plan) error {
 		!reflect.DeepEqual(p.Blockers, []string{}) ||
 		!reflect.DeepEqual(p.Steps, wantSteps) {
 		return fmt.Errorf("Plan does not match the current closed vm.start action template")
+	}
+	return nil
+}
+
+func validateVMLifecycleContract(p Plan) error {
+	if p.Target.Kind != "VirtualMachine" || p.Maintenance == nil {
+		return fmt.Errorf("M1 VM lifecycle Plan has no closed target or evidence contract")
+	}
+	if err := p.Maintenance.Validate(p.Action); err != nil {
+		return fmt.Errorf("M1 VM lifecycle maintenance evidence is invalid: %w", err)
+	}
+	role, found := p.Maintenance.Role(p.Target.Name)
+	if !found || p.Target.Name == "k8s-1" || role == topologyRolePrimary {
+		return fmt.Errorf("M1 VM lifecycle target is not supported")
+	}
+	wantRisk := "R2"
+	if role == topologyRoleService {
+		wantRisk = "R3"
+	}
+	if role != topologyRoleWorker && role != topologyRoleService {
+		return fmt.Errorf("M1 VM lifecycle target role is not supported")
+	}
+	wantPreconditions := []string{
+		"MANAGED_ENVIRONMENT_VALID", "CONFIG_SAFE_COMPLETE", "VAGRANTFILE_DIGEST_MATCHED", "EXPECTED_MACHINE_IDENTITIES_BOUND",
+		"INVENTORY_ROLE_EVIDENCE_BOUND", "DISRUPTION_EVIDENCE_SAFE", "PLAN_DIGESTS_UNCHANGED_AT_APPLY",
+	}
+	wantRejections := []string{
+		"PRIMARY_NODE_SINGLE_LIFECYCLE_UNSUPPORTED", "TARGET_NOT_MANAGED", "TARGET_IDENTITY_INCOMPLETE", "TARGET_STATE_NOT_RUNNING_HEALTHY",
+		"INVENTORY_ROLE_EVIDENCE_UNAVAILABLE", "INVENTORY_TOPOLOGY_UNSUPPORTED", "DISRUPTION_PREFLIGHT_BLOCKED", "CONCURRENT_OPERATION",
+	}
+	wantAcceptance := []string{"AC-M1-VM-STOP-001", "AC-M1-VM-STOP-002"}
+	wantSteps := stopSteps(vm.Machine{Name: p.Target.Name, Kubernetes: vm.Kubernetes{Unschedulable: p.Maintenance.Disruption.Snapshot.TargetNode.Unschedulable}})
+	if p.Action == ActionVMRestart {
+		wantAcceptance = []string{"AC-M1-VM-STOP-001", "AC-M1-VM-STOP-002", "AC-M1-VM-RESTART-001", "AC-M1-VM-RESTART-002"}
+		wantSteps = restartSteps(vm.Machine{Name: p.Target.Name, Kubernetes: vm.Kubernetes{Unschedulable: p.Maintenance.Disruption.Snapshot.TargetNode.Unschedulable}})
+	}
+	if p.RiskLevel != wantRisk || p.ApprovalScope != p.Action+":"+p.Target.Name ||
+		p.Basis.InventoryDigest != p.Maintenance.Topology.InventoryDigest || p.Basis.DisruptionDigest != p.Maintenance.Disruption.Digest ||
+		!reflect.DeepEqual(p.AffectedResources, []string{p.Target.Name}) ||
+		!reflect.DeepEqual(p.Preconditions, wantPreconditions) ||
+		!reflect.DeepEqual(p.RejectionConditions, wantRejections) ||
+		!reflect.DeepEqual(p.IrreversibleActions, []string{}) ||
+		!reflect.DeepEqual(p.DataImpact, lifecycleImpact(p.Maintenance.Disruption)) ||
+		!reflect.DeepEqual(p.ExpectedDisruption, lifecycleDisruption(p.Action, vm.Machine{Kubernetes: vm.Kubernetes{Unschedulable: p.Maintenance.Disruption.Snapshot.TargetNode.Unschedulable}})) ||
+		!reflect.DeepEqual(p.AcceptanceRefs, wantAcceptance) ||
+		!reflect.DeepEqual(p.Blockers, []string{}) ||
+		!reflect.DeepEqual(p.Steps, wantSteps) {
+		return fmt.Errorf("Plan does not match the current closed %s action template", p.Action)
 	}
 	return nil
 }

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upm.io/schemas/upmctl/v1alpha1/apply-result.schema.json",
+  "title": "upmctl apply result",
+  "description": "Result of one apply request. Existing operations are returned without replaying the mutation.",
+  "type": "object",
+  "required": [
+    "apiVersion",
+    "kind",
+    "requestId",
+    "requestedAt",
+    "disposition",
+    "replayed",
+    "operation"
+  ],
+  "properties": {
+    "apiVersion": { "const": "upmctl.upm.io/v1alpha1" },
+    "kind": { "const": "ApplyResult" },
+    "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "requestedAt": { "type": "string", "format": "date-time" },
+    "disposition": { "enum": ["CREATED", "IN_PROGRESS", "REUSED_TERMINAL"] },
+    "replayed": { "const": false },
+    "operation": { "$ref": "operation-inspection.schema.json" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["disposition"],
+        "properties": { "disposition": { "const": "IN_PROGRESS" } }
+      },
+      "then": {
+        "properties": {
+          "operation": {
+            "properties": { "status": { "enum": ["CREATED", "RUNNING"] } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["disposition"],
+        "properties": { "disposition": { "const": "REUSED_TERMINAL" } }
+      },
+      "then": {
+        "properties": {
+          "operation": {
+            "properties": { "status": { "enum": ["SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED", "CANCELLED"] } }
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}
