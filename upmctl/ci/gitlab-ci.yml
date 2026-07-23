@@ -70,8 +70,8 @@ skill-static-contract:
     - test -f skills/upmctl-environment/SKILL.md
     - test -f skills/upmctl-environment/agents/openai.yaml
     - test -d skills/upmctl-environment/references
-    - grep -F 'name: upmctl-environment' skills/upmctl-environment/SKILL.md
-    - grep -F 'interface:' skills/upmctl-environment/agents/openai.yaml
+    - "grep -F 'name: upmctl-environment' skills/upmctl-environment/SKILL.md"
+    - "grep -F 'interface:' skills/upmctl-environment/agents/openai.yaml"
 
 build-linux-amd64:
   stage: package
