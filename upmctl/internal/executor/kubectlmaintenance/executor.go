@@ -155,6 +155,21 @@ type DrainRequest struct {
 	DisruptionDigest string
 }
 
+// NodeRemovalDrainRequest is the closed precondition set for node.remove.
+// Unlike a VM stop/restart, node.remove has no preceding standalone cordon
+// step: the fixed kubectl drain command itself marks the initially schedulable
+// Node unschedulable before evicting workloads. The caller must therefore
+// prove the Node is currently schedulable, healthy, and disruption-safe, while
+// the postcondition layer proves the resulting cordon and Node removal.
+type NodeRemovalDrainRequest struct {
+	Request
+	VMHealth         string
+	NodeReady        bool
+	NodeSchedulable  bool
+	DisruptionSafe   bool
+	DisruptionDigest string
+}
+
 // UncordonRequest is only for the restart workflow's final step. It forbids
 // automatic cleanup for a Node that was already cordoned, or whose restart
 // health and boot transition have not been freshly proven.
@@ -270,6 +285,40 @@ func (e *Executor) Drain(ctx context.Context, request DrainRequest) (Result, err
 			}
 			if !request.CordonReceipt {
 				return ErrCordonReceiptRequired
+			}
+			if !request.DisruptionSafe {
+				return ErrDrainNotSafe
+			}
+			if !digestPattern.MatchString(request.DisruptionDigest) {
+				return fmt.Errorf("%w: %q", ErrInvalidDisruptionDigest, request.DisruptionDigest)
+			}
+			return nil
+		},
+	)
+}
+
+// DrainForRemoval invokes the same fixed kubectl drain argv as Drain, but with
+// the node.remove boundary's initial-schedulable precondition. kubectl drain
+// performs the cordon as part of that single command; this method is not a
+// general-purpose bypass for the lifecycle Drain API.
+func (e *Executor) DrainForRemoval(ctx context.Context, request NodeRemovalDrainRequest) (Result, error) {
+	return e.run(ctx, ActionDrain, request.Request, DrainExecutionTimeout,
+		[]string{
+			"--kubeconfig", request.Kubeconfig,
+			"drain", request.Target,
+			"--ignore-daemonsets",
+			"--delete-emptydir-data",
+			"--timeout=" + DrainArgumentTimeout,
+		},
+		func() error {
+			if err := requireRunningHealthy(request.VMHealth); err != nil {
+				return err
+			}
+			if !request.NodeReady {
+				return ErrNodeNotReady
+			}
+			if !request.NodeSchedulable {
+				return ErrNodeNotSchedulable
 			}
 			if !request.DisruptionSafe {
 				return ErrDrainNotSafe

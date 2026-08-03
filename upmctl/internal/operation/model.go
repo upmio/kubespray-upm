@@ -18,20 +18,26 @@ import (
 const (
 	APIVersion = "upmctl.upm.io/v1alpha1"
 
-	KindOperation        = "Operation"
-	KindJournalEntry     = "OperationJournalEntry"
-	KindInspection       = "OperationInspection"
-	ActionVMStart        = "vm.start"
-	ActionVMStop         = "vm.stop"
-	ActionVMRestart      = "vm.restart"
-	ActionClusterStart   = "cluster.start"
-	ActionClusterStop    = "cluster.stop"
-	ActionClusterRestart = "cluster.restart"
-	RiskR1               = "R1"
-	RiskR2               = "R2"
-	RiskR3               = "R3"
-	ExecutorVagrantStart = "VAGRANT_LIBVIRT_VM_START"
-	ExecutorWorkflow     = "VAGRANT_LIBVIRT_VM_WORKFLOW"
+	KindOperation            = "Operation"
+	KindJournalEntry         = "OperationJournalEntry"
+	KindInspection           = "OperationInspection"
+	ActionVMStart            = "vm.start"
+	ActionVMStop             = "vm.stop"
+	ActionVMRestart          = "vm.restart"
+	ActionClusterDeploy      = "cluster.deploy"
+	ActionClusterStart       = "cluster.start"
+	ActionClusterStop        = "cluster.stop"
+	ActionClusterRestart     = "cluster.restart"
+	ActionClusterDestroy     = "cluster.destroy"
+	ActionNodeAdd            = "node.add"
+	ActionNodeRemove         = "node.remove"
+	ActionNodeAddRecovery    = "node.add.recover"
+	ActionNodeRemoveRecovery = "node.remove.recover"
+	RiskR1                   = "R1"
+	RiskR2                   = "R2"
+	RiskR3                   = "R3"
+	ExecutorVagrantStart     = "VAGRANT_LIBVIRT_VM_START"
+	ExecutorWorkflow         = "VAGRANT_LIBVIRT_VM_WORKFLOW"
 	// EnvironmentPolicyCleanAllowlist is the legacy vm.start policy. Lifecycle
 	// workflows persist their Vagrant and kubectl policies independently below.
 	EnvironmentPolicyCleanAllowlist = "CLEAN_ALLOWLIST"
@@ -56,9 +62,40 @@ const (
 	CommandKubectlCordon                     = "KUBERNETES_NODE_CORDON"
 	CommandKubectlDrain                      = "KUBERNETES_NODE_DRAIN"
 	CommandKubectlUncordon                   = "KUBERNETES_NODE_UNCORDON"
-	StepCodeClusterHalt                      = "CLUSTER_VM_HALT"
-	StepCodeClusterUp                        = "CLUSTER_VM_UP_NO_PROVISION"
-	ReceiptCommand                           = "COMMAND_COMPLETED"
+	CommandVagrantProvision                  = "VAGRANT_LIBVIRT_CLUSTER_PROVISION"
+	CommandVagrantDestroy                    = "VAGRANT_LIBVIRT_CLUSTER_DESTROY"
+	CommandKubesprayFacts                    = "KUBESPRAY_FACTS"
+	CommandKubesprayScale                    = "KUBESPRAY_SCALE"
+	CommandKubesprayRemoveNode               = "KUBESPRAY_REMOVE_NODE"
+	CommandStateTopologyReconcile            = "UPMCTL_STATE_TOPOLOGY_RECONCILE"
+	// CommandEnvironmentVerify is a durable, observation-only workflow
+	// boundary.  It intentionally has no external argv: the Application
+	// Service records a synthetic successful receipt only after the fresh
+	// Vagrant/libvirt/Kubernetes observation satisfies the immutable verify
+	// contract for the action.
+	CommandEnvironmentVerify           = "UPMCTL_ENVIRONMENT_VERIFY"
+	StepCodeClusterHalt                = "CLUSTER_VM_HALT"
+	StepCodeClusterUp                  = "CLUSTER_VM_UP_NO_PROVISION"
+	StepCodeClusterProvision           = "CLUSTER_PROVISION"
+	StepCodeClusterDestroy             = "CLUSTER_DESTROY"
+	StepCodeNodeAddVM                  = "NODE_ADD_VM"
+	StepCodeNodeAddFacts               = "NODE_ADD_FACTS"
+	StepCodeNodeAddScale               = "NODE_ADD_SCALE"
+	StepCodeNodeRemoveKubespray        = "NODE_REMOVE_KUBESPRAY"
+	StepCodeNodeRemoveVM               = "NODE_REMOVE_VM"
+	StepCodeNodeAddRecoveryVM          = "NODE_ADD_RECOVERY_VM"
+	StepCodeNodeRemoveRecoveryTopology = "NODE_REMOVE_RECOVERY_TOPOLOGY"
+	StepCodeEnvironmentVerify          = "ENVIRONMENT_VERIFY"
+	// The following names document the Plan-level verification intent. The
+	// durable Operation uses the single closed StepCodeEnvironmentVerify value
+	// so its journal contract does not grow a command vocabulary per action.
+	StepCodeVerifyCluster            = "VERIFY_CLUSTER"
+	StepCodeVerifyClusterAbsent      = "VERIFY_CLUSTER_ABSENT"
+	StepCodeVerifyNodeAdd            = "VERIFY_NODE_ADD"
+	StepCodeVerifyNodeRemove         = "VERIFY_NODE_REMOVE"
+	StepCodeVerifyNodeAddRecovery    = "VERIFY_NODE_ADD_RECOVERY"
+	StepCodeVerifyNodeRemoveRecovery = "VERIFY_NODE_REMOVE_RECOVERY"
+	ReceiptCommand                   = "COMMAND_COMPLETED"
 
 	PayloadClaimRecorded       = "CLAIM_RECORDED"
 	PayloadStepRunning         = "STEP_RUNNING"
@@ -71,6 +108,12 @@ const (
 	StepCodeNodeCordon         = "NODE_CORDON"
 	StepCodeNodeDrain          = "NODE_DRAIN"
 	StepCodeNodeUncordon       = "NODE_UNCORDON"
+
+	FailureSummaryCodeCommandExitNonzero = "COMMAND_EXIT_NONZERO"
+	FailureSummaryCodeCommandStartError  = "COMMAND_START_ERROR"
+	FailureSummaryCodeCommandTimedOut    = "COMMAND_TIMED_OUT"
+	FailureSummaryCodeCommandSignaled    = "COMMAND_SIGNALED"
+	FailureSummaryCodeCommandUnknown     = "COMMAND_OUTCOME_UNKNOWN"
 )
 
 var (
@@ -82,13 +125,17 @@ var (
 	claimIDPattern     = regexp.MustCompile(`^claim-[0-9a-f]{64}$`)
 	environmentPattern = regexp.MustCompile(`^env-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	workerPattern      = regexp.MustCompile(`^k8s-[3-8]$`)
-	lifecyclePattern   = regexp.MustCompile(`^k8s-[2-8]$`)
-	managedVMPattern   = regexp.MustCompile(`^k8s-[1-8]$`)
-	scopePattern       = regexp.MustCompile(`^vm\.(?:start|stop|restart):k8s-[3-8]$`)
-	uuidPattern        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	lockIDPattern      = regexp.MustCompile(`^lock-[0-9a-f]{64}$`)
-	stepIDPattern      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
-	reasonPattern      = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
+	// Journal observations are also used by the fixed cluster workflow, whose
+	// first/last step may be the control-plane node k8s-1.  VM lifecycle
+	// admission still rejects k8s-1 before an Operation is created; this wider
+	// journal pattern only permits recording an already-admitted cluster step.
+	lifecyclePattern = regexp.MustCompile(`^k8s-[1-8]$`)
+	managedVMPattern = regexp.MustCompile(`^k8s-[1-8]$`)
+	scopePattern     = regexp.MustCompile(`^vm\.(?:start|stop|restart):k8s-[3-8]$`)
+	uuidPattern      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	lockIDPattern    = regexp.MustCompile(`^lock-[0-9a-f]{64}$`)
+	stepIDPattern    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
+	reasonPattern    = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
 )
 
 type PlanBinding struct {
@@ -146,15 +193,23 @@ type BaselineSnapshot struct {
 }
 
 type BaselineVM struct {
-	Name                    string  `json:"name"`
-	LibvirtUUID             string  `json:"libvirtUUID"`
-	Health                  string  `json:"health"`
-	VagrantState            string  `json:"vagrantState"`
-	LibvirtState            string  `json:"libvirtState"`
+	Name         string `json:"name"`
+	LibvirtUUID  string `json:"libvirtUUID"`
+	Health       string `json:"health"`
+	VagrantState string `json:"vagrantState"`
+	LibvirtState string `json:"libvirtState"`
+	// SSHHost and SSHPort are the endpoint observed at the immutable
+	// lifecycle baseline. A stopped VM may not expose an endpoint during a
+	// later read-only observation, so ValidateLifecycleBaseline can restore
+	// this baseline projection before comparing the static digest. A newly
+	// observed, non-empty endpoint must still match these values exactly.
+	SSHHost                 string  `json:"sshHost,omitempty"`
+	SSHPort                 int     `json:"sshPort,omitempty"`
 	KubernetesNodeName      *string `json:"kubernetesNodeName"`
 	KubernetesNodeUID       *string `json:"kubernetesNodeUID"`
 	InternalIP              *string `json:"internalIP"`
 	Cordoned                *bool   `json:"cordoned"`
+	BootID                  string  `json:"bootId,omitempty"`
 	DisksDigest             string  `json:"disksDigest"`
 	MachineDigest           string  `json:"machineDigest"`
 	VMStartStaticDigest     string  `json:"vmStartStaticDigest"`
@@ -212,6 +267,7 @@ func NewBaselineSnapshot(observed vm.List, target string) (BaselineSnapshot, err
 		}
 		baseline := BaselineVM{Name: machine.Name, LibvirtUUID: machine.Identity.LibvirtUUID,
 			Health: machine.Health, VagrantState: machine.VagrantState, LibvirtState: machine.LibvirtState,
+			SSHHost: machine.Network.SSHHost, SSHPort: machine.Network.SSHPort,
 			DisksDigest: disksDigest, MachineDigest: machineDigest, VMStartStaticDigest: staticDigest, VMLifecycleStaticDigest: lifecycleStaticDigest}
 		if machine.Identity.KubernetesNode != "" {
 			baseline.KubernetesNodeName = stringPointer(machine.Identity.KubernetesNode)
@@ -270,7 +326,11 @@ func NewClusterBaselineSnapshot(observed vm.List) (BaselineSnapshot, error) {
 		VMs:                       make([]BaselineVM, 0, len(machines)),
 	}
 	for _, machine := range machines {
-		if !machine.Managed {
+		// A fresh cluster.deploy Plan is allowed to start from a workspace whose
+		// Vagrant definitions exist but whose machines are not created yet. Such
+		// expected placeholders have no durable identity and therefore do not
+		// belong in the immutable identity baseline.
+		if !machine.Managed || machine.Identity.LibvirtUUID == "" {
 			continue
 		}
 		machineDigest, err := plan.MachineDigest(machine)
@@ -289,7 +349,8 @@ func NewClusterBaselineSnapshot(observed vm.List) (BaselineSnapshot, error) {
 		if err != nil {
 			return BaselineSnapshot{}, fmt.Errorf("digest cluster baseline disks %q: %w", machine.Name, err)
 		}
-		item := BaselineVM{Name: machine.Name, LibvirtUUID: machine.Identity.LibvirtUUID, Health: machine.Health, VagrantState: machine.VagrantState, LibvirtState: machine.LibvirtState, DisksDigest: disksDigest, MachineDigest: machineDigest, VMStartStaticDigest: startDigest, VMLifecycleStaticDigest: lifecycleDigest}
+		item := BaselineVM{Name: machine.Name, LibvirtUUID: machine.Identity.LibvirtUUID, Health: machine.Health, VagrantState: machine.VagrantState, LibvirtState: machine.LibvirtState, SSHHost: machine.Network.SSHHost, SSHPort: machine.Network.SSHPort, DisksDigest: disksDigest, MachineDigest: machineDigest, VMStartStaticDigest: startDigest, VMLifecycleStaticDigest: lifecycleDigest}
+		item.BootID = machine.Kubernetes.BootID
 		if machine.Identity.KubernetesNode != "" {
 			nodeName, nodeUID, internalIP := machine.Identity.KubernetesNode, machine.Identity.KubernetesNodeUID, machine.Network.InternalIP
 			cordoned := machine.Kubernetes.Unschedulable
@@ -298,6 +359,107 @@ func NewClusterBaselineSnapshot(observed vm.List) (BaselineSnapshot, error) {
 		result.VMs = append(result.VMs, item)
 	}
 	return result, nil
+}
+
+// NewEnvironmentBaselineSnapshot is the broader baseline used by declarative
+// environment mutations. Unlike cluster lifecycle, cluster.deploy may start
+// from an empty Vagrant/libvirt workspace, so an unavailable Kubernetes API is
+// acceptable only when no managed VM is present. Existing identities and
+// static VM evidence remain fully bound.
+func NewEnvironmentBaselineSnapshot(observed vm.List) (BaselineSnapshot, error) {
+	sourcesDigest, err := plan.SourcesDigest(observed.Sources)
+	if err != nil {
+		return BaselineSnapshot{}, fmt.Errorf("digest environment baseline sources: %w", err)
+	}
+	findingsDigest, err := plan.EnvironmentFindingsDigest(observed.Findings)
+	if err != nil {
+		return BaselineSnapshot{}, fmt.Errorf("digest environment baseline findings: %w", err)
+	}
+	managedCount := 0
+	for _, machine := range observed.Machines {
+		// The observer retains config-declared not_created placeholders after
+		// cluster.destroy. They are not live managed VMs and must not make an
+		// empty deploy baseline invalid.
+		if machine.Managed && machine.Identity.LibvirtUUID != "" {
+			managedCount++
+		}
+	}
+	complete := observed.Sources.Vagrant == "observed" && observed.Sources.Libvirt == "observed" &&
+		(observed.Sources.KubernetesAPI == "reachable" || managedCount == 0)
+	result := BaselineSnapshot{SourcesComplete: complete, SourcesDigest: sourcesDigest, EnvironmentFindingsDigest: findingsDigest, VMs: make([]BaselineVM, 0, managedCount)}
+	machines := append([]vm.Machine(nil), observed.Machines...)
+	sort.Slice(machines, func(i, j int) bool { return machines[i].Name < machines[j].Name })
+	for _, machine := range machines {
+		if !machine.Managed {
+			continue
+		}
+		if machine.Identity.LibvirtUUID == "" {
+			if machine.VagrantState == "not_created" {
+				continue
+			}
+			return BaselineSnapshot{}, fmt.Errorf("environment baseline machine %q has no libvirt identity", machine.Name)
+		}
+		machineDigest, err := plan.MachineDigest(machine)
+		if err != nil {
+			return BaselineSnapshot{}, fmt.Errorf("digest environment baseline machine %q: %w", machine.Name, err)
+		}
+		startDigest, err := plan.VMStartStaticDigest(machine)
+		if err != nil {
+			return BaselineSnapshot{}, fmt.Errorf("digest environment baseline start identity %q: %w", machine.Name, err)
+		}
+		lifecycleDigest, err := plan.VMLifecycleStaticDigest(machine)
+		if err != nil {
+			return BaselineSnapshot{}, fmt.Errorf("digest environment baseline lifecycle identity %q: %w", machine.Name, err)
+		}
+		disksDigest, err := plan.DisksDigest(machine.Resources.ObservedDisks)
+		if err != nil {
+			return BaselineSnapshot{}, fmt.Errorf("digest environment baseline disks %q: %w", machine.Name, err)
+		}
+		item := BaselineVM{Name: machine.Name, LibvirtUUID: machine.Identity.LibvirtUUID, Health: machine.Health, VagrantState: machine.VagrantState, LibvirtState: machine.LibvirtState, SSHHost: machine.Network.SSHHost, SSHPort: machine.Network.SSHPort, DisksDigest: disksDigest, MachineDigest: machineDigest, VMStartStaticDigest: startDigest, VMLifecycleStaticDigest: lifecycleDigest}
+		if machine.Identity.KubernetesNode != "" {
+			name, uid, ip := machine.Identity.KubernetesNode, machine.Identity.KubernetesNodeUID, machine.Network.InternalIP
+			cordoned := machine.Kubernetes.Unschedulable
+			item.KubernetesNodeName, item.KubernetesNodeUID, item.InternalIP, item.Cordoned = &name, &uid, &ip, &cordoned
+		}
+		result.VMs = append(result.VMs, item)
+	}
+	return result, nil
+}
+
+// ValidateClusterIdentityBaseline compares the immutable identity portion of
+// a cluster observation while allowing the power/readiness/source fields to
+// evolve as each fixed Vagrant step completes.  A fully stopped cluster may
+// legitimately lose the Kubernetes API, so Kubernetes-only projections are
+// compared when present but are not treated as an identity replacement.
+func ValidateClusterIdentityBaseline(intent Operation, observed vm.List) error {
+	if !isClusterAction(intent.Action) {
+		return fmt.Errorf("operation is not a cluster workflow")
+	}
+	fresh, err := NewClusterBaselineSnapshot(observed)
+	if err != nil {
+		return fmt.Errorf("build fresh cluster baseline: %w", err)
+	}
+	if len(fresh.VMs) != len(intent.Baseline.VMs) {
+		return fmt.Errorf("managed VM membership changed from the cluster baseline")
+	}
+	for index := range intent.Baseline.VMs {
+		before, after := intent.Baseline.VMs[index], fresh.VMs[index]
+		if before.Name != after.Name || !strings.EqualFold(before.LibvirtUUID, after.LibvirtUUID) {
+			return fmt.Errorf("cluster VM identity changed for %q", before.Name)
+		}
+		if before.DisksDigest != after.DisksDigest {
+			return fmt.Errorf("cluster VM static identity changed for %q", before.Name)
+		}
+		if observed.Sources.KubernetesAPI == "reachable" {
+			if before.KubernetesNodeUID != nil && after.KubernetesNodeUID != nil && *before.KubernetesNodeUID != *after.KubernetesNodeUID {
+				return fmt.Errorf("cluster Kubernetes Node identity changed for %q", before.Name)
+			}
+			if before.InternalIP != nil && after.InternalIP != nil && *before.InternalIP != *after.InternalIP {
+				return fmt.Errorf("cluster InternalIP identity changed for %q", before.Name)
+			}
+		}
+	}
+	return nil
 }
 
 func stringPointer(value string) *string { return &value }
@@ -322,6 +484,11 @@ type Executor struct {
 	// kubeconfig or kubectl digest: cluster stop/start mutations are Vagrant
 	// transitions and their Kubernetes checks are read-only postconditions.
 	ClusterBinding *ClusterExecutionBinding `json:"clusterBinding,omitempty"`
+	// EnvironmentBinding is the closed multi-tool boundary for declarative
+	// cluster provisioning/destruction and one-worker scaling.  Each digest is
+	// optional only when the corresponding fixed workflow does not consume that
+	// executable; the Application Service still selects the exact argv.
+	EnvironmentBinding *EnvironmentExecutionBinding `json:"environmentBinding,omitempty"`
 }
 
 type ClusterExecutionBinding struct {
@@ -331,6 +498,20 @@ type ClusterExecutionBinding struct {
 	HaltExecutionTimeoutSeconds  int    `json:"haltExecutionTimeoutSeconds"`
 	StartExecutionTimeoutSeconds int    `json:"startExecutionTimeoutSeconds"`
 	PostconditionTimeoutSeconds  int    `json:"postconditionTimeoutSeconds"`
+}
+
+type EnvironmentExecutionBinding struct {
+	VagrantExecutablePathDigest  string `json:"vagrantExecutablePathDigest"`
+	AnsibleExecutablePathDigest  string `json:"ansibleExecutablePathDigest,omitempty"`
+	KubectlExecutablePathDigest  string `json:"kubectlExecutablePathDigest,omitempty"`
+	WorkspaceDigest              string `json:"workspaceDigest"`
+	RepositoryDigest             string `json:"repositoryDigest"`
+	InventoryPathDigest          string `json:"inventoryPathDigest,omitempty"`
+	KubeconfigPathDigest         string `json:"kubeconfigPathDigest,omitempty"`
+	EnvironmentPolicy            string `json:"environmentPolicy"`
+	ProvisionExecutionTimeoutSec int    `json:"provisionExecutionTimeoutSeconds"`
+	CommandExecutionTimeoutSec   int    `json:"commandExecutionTimeoutSeconds"`
+	PostconditionTimeoutSec      int    `json:"postconditionTimeoutSeconds"`
 }
 
 // LifecycleExecutionBinding is the independently auditable execution
@@ -460,7 +641,21 @@ func NewIntent(value Operation) (Operation, error) {
 	if value.Action == "" {
 		value.Action = ActionVMStart
 	}
-	if isClusterAction(value.Action) {
+	if isEnvironmentAction(value.Action) {
+		if value.Action == ActionNodeAdd || value.Action == ActionNodeRemove || value.Action == ActionNodeAddRecovery || value.Action == ActionNodeRemoveRecovery {
+			value.Target.Kind = "Node"
+			value.Target.Role = "worker"
+			value.RiskLevel = RiskR2
+		} else {
+			value.Target.Kind = "Cluster"
+			value.Target.Name = "cluster"
+			value.Target.Role = "cluster"
+			value.RiskLevel = RiskR3
+		}
+		value.Executor.Kind = ExecutorWorkflow
+		value.Executor.Arguments = nil
+		value.RecoveryPolicy = RecoveryPolicy{ResumeRequiredStatuses: []string{}}
+	} else if isClusterAction(value.Action) {
 		value.Target.Kind = "Cluster"
 		value.Target.Name = "cluster"
 		value.Target.Role = "cluster"
@@ -479,14 +674,14 @@ func NewIntent(value Operation) (Operation, error) {
 			value.Target.Role = "worker"
 		}
 	}
-	if !isClusterAction(value.Action) && value.Target.InitialHealth == "" {
+	if !isClusterAction(value.Action) && !isEnvironmentAction(value.Action) && value.Target.InitialHealth == "" {
 		if value.Action == ActionVMStart {
 			value.Target.InitialHealth = "STOPPED"
 		} else {
 			value.Target.InitialHealth = "RUNNING_HEALTHY"
 		}
 	}
-	if !isClusterAction(value.Action) && len(value.Workflow) == 0 {
+	if !isClusterAction(value.Action) && !isEnvironmentAction(value.Action) && len(value.Workflow) == 0 {
 		value.Executor.Kind = ExecutorVagrantStart
 		value.Executor.EnvironmentPolicy = EnvironmentPolicyCleanAllowlist
 	} else {
@@ -495,7 +690,7 @@ func NewIntent(value Operation) (Operation, error) {
 		// contract omits the vm.start-only argv binding entirely.
 		value.Executor.Arguments = nil
 	}
-	if lifecycleWorkflow(value) || isClusterAction(value.Action) {
+	if lifecycleWorkflow(value) || isClusterAction(value.Action) || isEnvironmentAction(value.Action) {
 		// Phase 3a deliberately leaves an in-doubt lifecycle boundary in place.
 		// A later action-specific recovery protocol may extend this immutable
 		// contract, but ordinary resume must never infer or replay a step.
@@ -520,6 +715,10 @@ func NewIntent(value Operation) (Operation, error) {
 
 func isClusterAction(action string) bool {
 	return action == ActionClusterStart || action == ActionClusterStop || action == ActionClusterRestart
+}
+
+func isEnvironmentAction(action string) bool {
+	return action == ActionClusterDeploy || action == ActionClusterDestroy || action == ActionNodeAdd || action == ActionNodeRemove || action == ActionNodeAddRecovery || action == ActionNodeRemoveRecovery
 }
 
 // JournalPayload is the closed union accepted by JournalEntry.
@@ -555,9 +754,21 @@ type CommandCompleted struct {
 	StdoutTruncated bool   `json:"stdoutTruncated"`
 	StderrTruncated bool   `json:"stderrTruncated"`
 	FinishedAt      string `json:"finishedAt"`
+	// FailureSummary is a bounded, redacted diagnostic derived from a failed
+	// command result. It is never raw stdout, stderr, an argv, or an
+	// environment value, so the immutable journal remains safe to inspect.
+	FailureSummary *FailureSummary `json:"failureSummary,omitempty"`
 }
 
 func (CommandCompleted) operationJournalPayload() {}
+
+// FailureSummary is the safe diagnostic surface for a failed external command.
+// Code is a stable classifier; Message is a deliberately small canonical
+// explanation rather than a copy of process output.
+type FailureSummary struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
 
 // StepCompleted is a durable, integrity-bound workflow receipt. ReceiptDigest
 // binds the required receipt entry and ObservationDigest binds the fresh
@@ -753,6 +964,10 @@ func cloneExecutor(value Executor) Executor {
 	if value.ClusterBinding != nil {
 		binding := *value.ClusterBinding
 		value.ClusterBinding = &binding
+	}
+	if value.EnvironmentBinding != nil {
+		binding := *value.EnvironmentBinding
+		value.EnvironmentBinding = &binding
 	}
 	return value
 }

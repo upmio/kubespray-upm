@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	service := app.New(runner.NewExecRunner())
+	service := app.NewProduction(runner.NewExecRunner())
 	command := cli.New(service, os.Stdout, os.Stderr)
 	os.Exit(command.Run(os.Args[1:]))
 }

@@ -12,6 +12,8 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/admission"
 	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	"github.com/upmio/kubespray-upm/upmctl/internal/controlstate"
+	upmdigest "github.com/upmio/kubespray-upm/upmctl/internal/digest"
+	"github.com/upmio/kubespray-upm/upmctl/internal/managedenv"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
 )
@@ -85,10 +87,67 @@ func (s *Service) PrepareApproval(ctx context.Context, cwd, workspace, planID st
 	}, nil
 }
 
+type approvalFactory func(upmplan.Plan, approval.Actor, approval.Presence, string, string, string, time.Time) (approval.Approval, error)
+
 // GrantApproval performs its own fresh preflight; callers cannot turn a stale
 // PrepareApproval result into an Approval. Only a PASSED baseline with MISSING
-// approval state may be published.
+// approval state may be published. This is the normal human-TTY path.
 func (s *Service) GrantApproval(ctx context.Context, cwd, workspace, planID string, evidence ApprovalEvidence, clock func() time.Time) (approval.Approval, *Error) {
+	return s.grantApproval(ctx, cwd, workspace, planID, evidence, clock, approval.New)
+}
+
+// GrantTestApproval is an explicitly isolated non-interactive approval path
+// for disposable/CI test environments. It requires the test-tagged binary,
+// UPMCTL_TEST_AUTO_APPROVAL=1, and an exact UPMCTL_TEST_ENVIRONMENT_ID match;
+// all checks occur before the common fresh-preflight and immutable publication
+// path. The resulting artifact is labelled test-auto-approval-v1 and carries a
+// deterministic audit challenge digest rather than human-presence labels.
+func (s *Service) GrantTestApproval(ctx context.Context, cwd, workspace, planID, requestID, cliVersion string, clock func() time.Time) (approval.Approval, *Error) {
+	if !approval.TestAutoApprovalBuildEnabled {
+		return approval.Approval{}, &Error{Code: "UPMCTL_TEST_AUTO_APPROVAL_DISABLED", Message: "automatic approval is unavailable in a normal release build", Remediation: "build the explicit upmctl_test candidate and use the dedicated test environment gate", ExitCode: 3}
+	}
+	if os.Getenv("UPMCTL_TEST_AUTO_APPROVAL") != "1" {
+		return approval.Approval{}, &Error{Code: "UPMCTL_TEST_AUTO_APPROVAL_NOT_AUTHORIZED", Message: "automatic approval requires UPMCTL_TEST_AUTO_APPROVAL=1", Remediation: "set the test-only authorization in the disposable test job; do not enable it for production", ExitCode: 3}
+	}
+	deployment, appErr := s.DiscoverContext(cwd, workspace)
+	if appErr != nil {
+		return approval.Approval{}, appErr
+	}
+	candidate, appErr := readStoredPlan(deployment.Workspace, planID)
+	if appErr != nil {
+		return approval.Approval{}, appErr
+	}
+	// The recovery Plan is allowed to use the still-valid snapshot identity
+	// even while context discovery reports INVALID_MANAGED because the source
+	// config digest is the exact stale witness that its admitted reconcile step
+	// repairs.  This exception is limited to the explicit recovery action and
+	// does not weaken test-auto authorization for any ordinary Plan.
+	environmentID := deployment.EnvironmentID
+	if candidate.Action == upmplan.ActionNodeRemoveRecovery && environmentID == "" {
+		state, stateErr := managedenv.NewStore(deployment.Workspace).Read()
+		if stateErr != nil {
+			return approval.Approval{}, &Error{Code: "UPMCTL_MANAGED_STATE_INVALID", Message: stateErr.Error(), Remediation: "restore a structurally valid Managed State snapshot before recovery approval", ExitCode: 3}
+		}
+		environmentID = state.EnvironmentID
+	}
+	allowedEnvironment := os.Getenv("UPMCTL_TEST_ENVIRONMENT_ID")
+	if allowedEnvironment == "" || environmentID == "" || environmentID != allowedEnvironment {
+		return approval.Approval{}, &Error{Code: "UPMCTL_TEST_AUTO_APPROVAL_ENVIRONMENT_MISMATCH", Message: "automatic approval is not authorized for this managed environment", Details: map[string]any{"environmentId": environmentID}, Remediation: "set UPMCTL_TEST_ENVIRONMENT_ID to the exact disposable test environment ID", ExitCode: 3}
+	}
+	challengeDigest, err := upmdigest.Sum("upmctl-test-auto:" + planID + ":" + requestID)
+	if err != nil {
+		return approval.Approval{}, &Error{Code: "UPMCTL_APPROVAL_EVIDENCE_FAILED", Message: err.Error(), ExitCode: 70}
+	}
+	return s.grantApproval(ctx, cwd, workspace, planID, ApprovalEvidence{
+		Reason:          "authorized automated test approval",
+		Terminal:        "test-automation",
+		ChallengeDigest: challengeDigest,
+		RequestID:       requestID,
+		CLIVersion:      cliVersion,
+	}, clock, approval.NewTestAuto)
+}
+
+func (s *Service) grantApproval(ctx context.Context, cwd, workspace, planID string, evidence ApprovalEvidence, clock func() time.Time, factory approvalFactory) (approval.Approval, *Error) {
 	if clock == nil {
 		clock = time.Now
 	}
@@ -149,7 +208,7 @@ func (s *Service) GrantApproval(ctx context.Context, cwd, workspace, planID stri
 	if status != readiness.ApprovalMissing {
 		return approval.Approval{}, approvalStateError(planID, status)
 	}
-	created, err := approval.New(finalPlan, actor, approval.Presence{
+	created, err := factory(finalPlan, actor, approval.Presence{
 		Terminal: evidence.Terminal, ChallengeDigest: evidence.ChallengeDigest,
 	}, evidence.Reason, evidence.RequestID, evidence.CLIVersion, grantAt)
 	if err != nil {
@@ -329,7 +388,7 @@ func (s *Service) rejectPlanOnlyApproval(cwd, workspace, planID string) *Error {
 	if (candidate.Action == upmplan.ActionVMStop || candidate.Action == upmplan.ActionVMRestart) && lifecycleExecutionCandidate(candidate) {
 		return nil
 	}
-	if clusterApprovalCandidate(candidate) {
+	if environmentApprovalCandidate(candidate) {
 		return nil
 	}
 	return planOnlyCapabilityError(candidate)
@@ -343,6 +402,34 @@ func clusterApprovalCandidate(candidate upmplan.Plan) bool {
 		return false
 	}
 	return upmplan.ValidateActionContract(candidate) == nil
+}
+
+func environmentApprovalCandidate(candidate upmplan.Plan) bool {
+	if candidate.Disposition != upmplan.DispositionActionRequired {
+		return false
+	}
+	switch candidate.Action {
+	case upmplan.ActionClusterStart, upmplan.ActionClusterStop, upmplan.ActionClusterRestart, upmplan.ActionClusterDeploy, upmplan.ActionClusterDestroy, upmplan.ActionNodeAdd, upmplan.ActionNodeRemove, upmplan.ActionNodeAddRecovery, upmplan.ActionNodeRemoveRecovery:
+		return upmplan.ValidateActionContract(candidate) == nil
+	default:
+		return false
+	}
+}
+
+// environmentExecutionCandidate is the application-level release gate for
+// cluster deploy/destroy and one-worker scaling. The Plan contract is the
+// source of truth for fixed steps; this helper only decides whether the
+// current binary owns an executor for that contract.
+func environmentExecutionCandidate(candidate upmplan.Plan) bool {
+	if candidate.Disposition != upmplan.DispositionActionRequired {
+		return false
+	}
+	switch candidate.Action {
+	case upmplan.ActionClusterDeploy, upmplan.ActionClusterDestroy, upmplan.ActionNodeAdd, upmplan.ActionNodeRemove, upmplan.ActionNodeAddRecovery, upmplan.ActionNodeRemoveRecovery:
+		return upmplan.ValidateActionContract(candidate) == nil
+	default:
+		return false
+	}
 }
 
 func inspectStoredApproval(workspace string, value approval.Approval, now time.Time) (ApprovalInspection, *Error) {

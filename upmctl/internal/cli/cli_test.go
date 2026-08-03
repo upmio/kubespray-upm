@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/upmio/kubespray-upm/upmctl/internal/app"
+	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	upmdisruption "github.com/upmio/kubespray-upm/upmctl/internal/disruption"
 	upminventory "github.com/upmio/kubespray-upm/upmctl/internal/inventory"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
@@ -56,6 +57,9 @@ func (r *cliPlanRunner) Run(_ context.Context, command runner.Command) (runner.R
 	if !ok {
 		r.unexpected = append(r.unexpected, command)
 		return runner.Result{}, fmt.Errorf("unexpected or non-read-only command: %s", key)
+	}
+	if result.ExitCode == 0 && !result.Started {
+		result.Started = true
 	}
 	return result, nil
 }
@@ -186,6 +190,8 @@ func TestCanonicalCommandNeverCopiesUnknownAction(t *testing.T) {
 	}{
 		{args: []string{"plan", "vm", "stop", "--node", "customer-secret"}, want: "plan vm stop"},
 		{args: []string{"plan", "vm", "restart", "--node", "customer-secret"}, want: "plan vm restart"},
+		{args: []string{"plan", "node", "recover-add", "--operation-id", "operation-secret"}, want: "plan node recover-add"},
+		{args: []string{"plan", "node", "recover-remove", "--operation-id", "operation-secret"}, want: "plan node recover-remove"},
 	} {
 		if got := canonicalCommand(test.args); got != test.want {
 			t.Fatalf("canonicalCommand(%q) = %q, want %q", test.args, got, test.want)
@@ -467,7 +473,7 @@ func TestApprovalGrantDoesNotActionGateExecutableLifecyclePlanBeforeTTY(t *testi
 	}
 }
 
-func TestClusterApprovalThroughTTYRemainsApplyBlocked(t *testing.T) {
+func TestClusterApprovalThroughTTYFailsClosedWithoutMutationEnvironment(t *testing.T) {
 	workspace, kubeconfig := makeManagedPlanWorkspace(t)
 	if err := os.WriteFile(filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory"), []byte(cliClusterInventory()), 0o600); err != nil {
 		t.Fatal(err)
@@ -509,7 +515,7 @@ func TestClusterApprovalThroughTTYRemainsApplyBlocked(t *testing.T) {
 	applyRunner := newCLIClusterRunner(kubeconfig)
 	command = New(app.New(applyRunner), &stdout, &stderr)
 	command.now = func() time.Time { return base.Add(2 * time.Minute) }
-	if code := command.Run([]string{"apply", "--plan-id", planEnvelope.Data.PlanID, "--workspace", workspace, "--output", "json", "--request-id", "req-cluster-apply"}); code != 3 || !bytes.Contains(stdout.Bytes(), []byte("UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED")) {
+	if code := command.Run([]string{"apply", "--plan-id", planEnvelope.Data.PlanID, "--workspace", workspace, "--output", "json", "--request-id", "req-cluster-apply"}); code != 4 || !bytes.Contains(stdout.Bytes(), []byte("MUTATION_ENVIRONMENT_INVALID")) {
 		t.Fatalf("cluster apply exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 	assertCLIReadOnlyCommands(t, applyRunner.commands)
@@ -718,6 +724,27 @@ func TestOperationInspectionTextShowsRecoveryAvailabilityAndNextAction(t *testin
 				t.Fatalf("text output = %q, want %q and not %q", output.String(), test.want, test.notWant)
 			}
 		})
+	}
+}
+
+func TestOperationInspectionTextShowsLatestSafeCommandFailureSummary(t *testing.T) {
+	inspection := operation.Inspection{
+		Operation: operation.Operation{
+			OperationID: "operation-" + strings.Repeat("a", 64),
+			PlanBinding: operation.PlanBinding{PlanID: "plan-" + strings.Repeat("b", 64)},
+			Action:      "cluster.deploy", Target: operation.Target{Name: "cluster"},
+		},
+		Status: "FAILED",
+		Journal: operation.JournalProjection{Integrity: "VALID", Entries: []operation.JournalEntry{
+			{Payload: operation.CommandCompleted{Type: operation.PayloadCommandCompleted, StepID: "environment-01", Outcome: "EXITED", FailureSummary: &operation.FailureSummary{Code: operation.FailureSummaryCodeCommandExitNonzero, Message: "unable to connect to libvirt daemon"}}},
+		}},
+	}
+	var output bytes.Buffer
+	if err := textOperationInspection(&output, inspection); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Command error: COMMAND_EXIT_NONZERO\nDiagnostic:    unable to connect to libvirt daemon") {
+		t.Fatalf("text output did not include safe command summary: %q", output.String())
 	}
 }
 
@@ -1216,6 +1243,65 @@ func TestPhase2b2aApprovalGrantInspectRevokeAndPreflightStates(t *testing.T) {
 	}
 	if !bytes.Contains(stdout.Bytes(), []byte(`"approvalStatus": "REVOKED"`)) || !bytes.Contains(stdout.Bytes(), []byte(`"executionAvailable": false`)) {
 		t.Fatalf("revoked preflight = %s", stdout.String())
+	}
+}
+
+func TestTestAutoApprovalRequiresTaggedBuildEnvironmentAndAuditLog(t *testing.T) {
+	workspace, kubeconfig := makeManagedPlanWorkspace(t)
+	base := time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)
+	var stdout, stderr bytes.Buffer
+	planner := New(app.New(newCLIPlanRunner(kubeconfig)), &stdout, &stderr)
+	planner.now = func() time.Time { return base }
+	if code := planner.Run([]string{"plan", "vm", "start", "--node", "k8s-3", "--workspace", workspace, "--output", "json", "--request-id", "req-auto-plan"}); code != 0 {
+		t.Fatalf("plan exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	var planEnvelope struct {
+		Data struct {
+			PlanID        string `json:"planId"`
+			EnvironmentID string `json:"environmentId"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &planEnvelope); err != nil {
+		t.Fatalf("plan output is not JSON: %v", err)
+	}
+	if planEnvelope.Data.PlanID == "" || planEnvelope.Data.EnvironmentID == "" {
+		t.Fatalf("plan identity = %#v", planEnvelope.Data)
+	}
+	t.Setenv("UPMCTL_TEST_AUTO_APPROVAL", "1")
+	t.Setenv("UPMCTL_TEST_ENVIRONMENT_ID", planEnvelope.Data.EnvironmentID)
+
+	stdout.Reset()
+	stderr.Reset()
+	withoutLog := New(app.New(newCLIPlanRunner(kubeconfig)), &stdout, &stderr)
+	withoutLog.now = func() time.Time { return base.Add(time.Minute) }
+	if code := withoutLog.Run([]string{"approval", "grant", "--test-auto", "--plan-id", planEnvelope.Data.PlanID, "--workspace", workspace, "--output", "json", "--request-id", "req-auto-no-log"}); code != 2 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_TEST_AUTO_APPROVAL_LOG_REQUIRED")) {
+		t.Fatalf("without-log auto approval exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	withLog := New(app.New(newCLIPlanRunner(kubeconfig)), &stdout, &stderr)
+	withLog.now = func() time.Time { return base.Add(2 * time.Minute) }
+	code := withLog.Run([]string{"approval", "grant", "--test-auto", "--plan-id", planEnvelope.Data.PlanID, "--workspace", workspace, "--output", "json", "--request-id", "req-auto-grant", "--log-file", logPath})
+	if !approval.TestAutoApprovalBuildEnabled {
+		if code != 3 || !bytes.Contains(stderr.Bytes(), []byte("UPMCTL_TEST_AUTO_APPROVAL_DISABLED")) {
+			t.Fatalf("normal-build auto approval exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		}
+		return
+	}
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("tagged-build auto approval exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	if !bytes.Contains(stdout.Bytes(), []byte(`"policyVersion": "test-auto-approval-v1"`)) || !bytes.Contains(stdout.Bytes(), []byte(`"method": "automated-audit"`)) {
+		t.Fatalf("auto Approval output missing audit labels: %s", stdout.String())
+	}
+	logContents, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(logContents, []byte(`"command":"approval grant test-auto"`)) || !bytes.Contains(logContents, []byte(`"requestId":"req-auto-grant"`)) {
+		t.Fatalf("auto Approval runtime log = %s", logContents)
 	}
 }
 

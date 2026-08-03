@@ -112,6 +112,7 @@ func New(commandRunner runner.Runner) (*Executor, error) {
 		"LC_ALL",
 		"LIBVIRT_DEFAULT_URI",
 		"LOGNAME",
+		"PATH",
 		"TMPDIR",
 		"USER",
 		"VAGRANT_HOME",

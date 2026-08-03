@@ -523,7 +523,12 @@ func lifecycleWorkloadsDrained(result upmdisruption.Result) bool {
 		return false
 	}
 	for _, pod := range result.Snapshot.TargetPods {
-		if !pod.DaemonSet {
+		// The disruption observer has already failed closed for arbitrary
+		// static Pods. A remaining static Pod here is therefore an explicitly
+		// recognised node-local infrastructure Pod (for example Kubespray's
+		// nginx-proxy mirror), which kubectl drain intentionally leaves in
+		// place and kubelet recreates when the node returns.
+		if !pod.DaemonSet && !pod.Static {
 			return false
 		}
 	}
@@ -613,8 +618,44 @@ func appendLifecycleCommandReceipt(store *operation.Store, operationID, stepID s
 	if err != nil {
 		return operation.JournalEntry{}, err
 	}
-	entry, _, err := store.Append(operationID, 1, clock(), operation.CommandCompleted{Type: operation.PayloadCommandCompleted, StepID: stepID, Outcome: command.Outcome, ExitCode: command.ExitCode, StdoutDigest: stdoutDigest, StderrDigest: stderrDigest, StdoutBytes: len(command.Stdout), StderrBytes: len(command.Stderr), StdoutTruncated: command.StdoutTruncated, StderrTruncated: command.StderrTruncated, FinishedAt: clock().UTC().Format(time.RFC3339Nano)})
+	entry, _, err := store.Append(operationID, 1, clock(), operation.CommandCompleted{Type: operation.PayloadCommandCompleted, StepID: stepID, Outcome: command.Outcome, ExitCode: command.ExitCode, StdoutDigest: stdoutDigest, StderrDigest: stderrDigest, StdoutBytes: len(command.Stdout), StderrBytes: len(command.Stderr), StdoutTruncated: command.StdoutTruncated, StderrTruncated: command.StderrTruncated, FinishedAt: clock().UTC().Format(time.RFC3339Nano), FailureSummary: commandFailureSummary(command)})
 	return entry, err
+}
+
+// commandFailureSummary deliberately does not serialize process output or the
+// Go error returned by a runner. Those values can contain credentials,
+// kubeconfig paths, inventory details, or user supplied text. It only emits a
+// fixed outcome classifier plus a small known-safe infrastructure diagnosis.
+func commandFailureSummary(command lifecycleCommandEvidence) *operation.FailureSummary {
+	if command.successfulExit() {
+		return nil
+	}
+	code, message := operation.FailureSummaryCodeCommandUnknown, "the fixed command outcome could not be determined"
+	switch command.Outcome {
+	case "EXITED":
+		code, message = operation.FailureSummaryCodeCommandExitNonzero, "the fixed command exited with a non-zero status"
+		if containsLibvirtConnectionFailure(command.Stderr, command.Stdout) {
+			message = "unable to connect to libvirt daemon"
+		}
+	case "START_ERROR":
+		code, message = operation.FailureSummaryCodeCommandStartError, "the fixed command could not start"
+	case "TIMED_OUT":
+		code, message = operation.FailureSummaryCodeCommandTimedOut, "the fixed command timed out; its final effect may be unknown"
+	case "SIGNALED":
+		code, message = operation.FailureSummaryCodeCommandSignaled, "the fixed command was interrupted; its final effect may be unknown"
+	}
+	return &operation.FailureSummary{Code: code, Message: message}
+}
+
+func containsLibvirtConnectionFailure(values ...string) bool {
+	for _, value := range values {
+		lower := strings.ToLower(value)
+		if strings.Contains(lower, "libvirt") &&
+			(strings.Contains(lower, "unable to connect") || strings.Contains(lower, "failed to connect")) {
+			return true
+		}
+	}
+	return false
 }
 
 func lifecycleObservationComplete(step operation.WorkflowStep, target vm.Machine, health postconditionEvidence) bool {

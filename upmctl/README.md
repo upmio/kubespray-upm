@@ -1,8 +1,12 @@
 # upmctl
 
-`upmctl` 是 Kubespray UPM 的 Go 管理 CLI。当前交付包含 Phase 3a 的受管普通Worker生命周期闭环、Phase 3b 的新环境声明式配置非交互初始化/显式静态校验，以及 Phase 3c 的固定拓扑R3集群生命周期 Plan、人工TTY Approval、只读Preflight和 admission-only Apply。集群 Apply 在锁内持久化 Operation、Claim 和 journal 后，以 `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` 返回 BLOCKED；cluster step executor/full verify尚未释放，不会改变目标环境。生命周期执行只能面向受管libvirt普通Worker `k8s-3..k8s-8`，并且必须由人类在本机控制TTY完成Approval。`vm.start`的resume只重新观察并写入带fencing的恢复journal，绝不重放Vagrant；lifecycle Operation不支持resume。声明式配置命令不创建workspace、VM或集群，也不调用Vagrant/Kubespray；交互向导仍未实现。cancel只阻止尚无`STEP_RUNNING`的Operation，不发送信号或回滚目标环境。
+`upmctl` 是 Kubespray UPM 的 Go 管理 CLI。当前 M1 交付包含受管 libvirt 环境接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期、验证与报告，以及基于 Plan/Approval/Preflight/Operation 的受控执行闭环。所有变更仍只通过固定的 Vagrant、Kubespray 和 kubectl 执行器，不能透传任意参数；`vm.stop`/`vm.restart` 仅允许普通 Worker `k8s-3..k8s-8`，lifecycle Operation 不支持 resume。声明式配置命令不创建 workspace、VM 或集群，也不调用外部工具；Addon 和 MCP 仍是明确预留能力。cancel 只阻止尚无 `STEP_RUNNING` 的 Operation，不发送信号或回滚目标环境。
 
 规范入口：[specs/v1/README.md](specs/v1/README.md)。
+
+发布前功能分组、完整测试案例和真实环境判定基准统一维护在
+[doc/README.md](doc/README.md)。`docs/` 中的手册和历史报告是辅助阅读材料，
+发布评审以 `doc/release-test-catalog.yaml` 及对应 `test-run-*.md` 为准。
 
 ## 当前可用命令
 
@@ -27,13 +31,29 @@ go run ./cmd/upmctl status --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl vm list --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl vm status k8s-1 --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl vm inspect k8s-1 --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl vm ssh k8s-1 --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl node list --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl node status k8s-1 --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan vm start --node k8s-3 --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan vm stop --node k8s-3 --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan vm restart --node k8s-3 --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan cluster deploy --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan cluster destroy --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan cluster start --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan cluster stop --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan cluster restart --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan node add --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan node remove --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan get plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan validate plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl preflight --plan-id plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl approval grant --plan-id plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --workspace /path/to/deployment/workspace
+# 仅测试候选制品：必须同时满足测试构建、环境授权和私有审计日志要求
+UPMCTL_TEST_AUTO_APPROVAL=1 UPMCTL_TEST_ENVIRONMENT_ID=env-test \
+  ./bin/upmctl-linux-amd64-test approval grant --test-auto \
+  --plan-id plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+  --workspace /path/to/deployment/workspace --output json \
+  --request-id ci-approval-001 --log-file /var/log/upmctl/runtime.jsonl
 go run ./cmd/upmctl approval get approval-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl approval list --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl approval revoke approval-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --workspace /path/to/deployment/workspace
@@ -41,6 +61,8 @@ go run ./cmd/upmctl apply --plan-id plan-0123456789abcdef0123456789abcdef0123456
 go run ./cmd/upmctl operation get operation-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl operation cancel operation-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl operation resume operation-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl verify --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl report generate --output json --workspace /path/to/deployment/workspace
 ```
 
 帮助命令是离线、稳定的纯文本入口，不发现工作区，不调用Vagrant、virsh或kubectl，也不创建`.upmctl`状态。帮助始终输出文本，即使指定`--output json`；默认不写日志，只有显式传入`--log-file`时才记录最小化的CLI生命周期事件。`help approval`说明本地人类控制TTY边界，`help apply`和`help operation`说明固定执行、取消与恢复边界。
@@ -55,7 +77,7 @@ VM外部观察只会对`.upmctl/state.json`中绑定了Vagrantfile、config.rb�
 - `BLOCKED`：安全条件不满足，不写Plan文件。
 - `ACTION_REQUIRED`：在 `<workspace>/.upmctl/plans/` 原子保存30分钟有效的不可变Plan。
 
-三种结果都包含 `planId` 和 `planDigest`。普通Worker start为R1，`k8s-1`/`k8s-2` start为R2；普通Worker stop/restart为R2，`k8s-2` lifecycle Plan为R3。写入 `.upmctl/plans/` 只是 `upmctl` 控制面状态，不会执行Vagrant、virsh、kubectl或SSH变更命令。R2 lifecycle Plan只有在目标为普通Worker `k8s-3..k8s-8`、fresh Preflight通过且经本机人类TTY Approval后才能进入Apply；`k8s-1`始终拒绝，`k8s-2`仍是只读Plan-only范围。
+三种结果都包含 `planId` 和 `planDigest`。普通Worker start为R1，`k8s-1`/`k8s-2` start为R2；普通Worker stop/restart和tail-worker node add/remove为R2，固定cluster deploy/start/stop/restart/destroy为R3。写入 `.upmctl/plans/` 只是 `upmctl` 控制面状态，不会执行Vagrant、virsh、kubectl或SSH变更命令。固定workflow只有在fresh Preflight通过且经本机人类TTY Approval后才能进入Apply；`k8s-1`始终拒绝单节点lifecycle，`k8s-2`仍是只读单节点Plan-only范围。
 
 `plan get`安全读取并校验持久化Plan；`plan validate`只校验Plan工件、TTL及Environment、Config和Managed State绑定，不重新观察现场。`preflight --plan-id`会重新运行既有只读观察并比较Plan中的三个basis摘要。三个命令都不写文件。
 
@@ -68,9 +90,11 @@ executionAvailable=true
 approvalStatus=APPROVED
 ```
 
-`approval grant/revoke`只能由人类直接在本地控制TTY运行。grant只接受`--plan-id`，revoke只接受`APPROVAL_ID`；reason与typed challenge从控制TTY读取，UID、用户名、主机名和终端由OS观察，不接受subject/reason/actor参数。记录的OS和TTY证据用于审计，不代表独立强身份认证。可获批范围是普通Worker R1 `vm.start`，以及普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`；每个Plan最多一个Approval，有效期为10分钟且不超过Plan过期时间。
+正常的`approval grant/revoke`只能由人类直接在本地控制TTY运行。grant只接受`--plan-id`，revoke只接受`APPROVAL_ID`；reason与typed challenge从控制TTY读取，UID、用户名、主机名和终端由OS观察，不接受subject/reason/actor参数。记录的OS和TTY证据用于审计，不代表独立强身份认证。可获批范围是普通Worker R1 `vm.start`，以及普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`；每个Plan最多一个Approval，有效期为10分钟且不超过Plan过期时间。
 
-Approval保存在`.upmctl/approvals/by-plan/<planId>.json`；撤销记录或单次Plan Claim保存在`.upmctl/admissions/<planId>.json`。撤销与开始执行不能并发成功；受支持的Apply会在环境锁内持久化Claim和Operation journal。`approval get/list`只读，可供Skill使用；Skill和MCP禁止grant/revoke。
+开发/测试流水线可使用显式隔离的自动批准路径，但不能伪造人类TTY：只有用`-tags upmctl_test`构建的测试候选制品，且同时设置`UPMCTL_TEST_AUTO_APPROVAL=1`、`UPMCTL_TEST_ENVIRONMENT_ID=<精确环境ID>`，并传入`--test-auto --log-file PATH`时才允许执行。该路径生成`test-auto-approval-v1`、`test-automation`、`non-interactive-test`和`automated-audit`标签，仍执行完整fresh Preflight、Plan绑定、单次原子发布和Approval TTL；正常发布构建或环境ID不匹配时固定拒绝。测试候选制品不得部署到生产环境。
+
+Approval保存在`.upmctl/approvals/by-plan/<planId>.json`；撤销记录或单次Plan Claim保存在`.upmctl/admissions/<planId>.json`。撤销与开始执行不能并发成功；受支持的Apply会在环境锁内持久化Claim和Operation journal。`approval get/list`只读，可供Skill使用；Skill和MCP在正常流程中禁止grant/revoke，隔离测试只能按上文`--test-auto`门槛执行。
 
 Approval状态为`APPROVED`仍不替代fresh Preflight。只有受支持普通Worker R1 `vm.start`，或普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart` 的`READY`结果才能进入Apply；Apply还会在环境锁内再次校验，并创建Operation、journal和Claim。`k8s-1`和`k8s-2` lifecycle Plan不能获批或执行。
 
@@ -102,7 +126,7 @@ tail -n 20 "$HOME/.local/state/upmctl/runtime.jsonl"
 
 出现`UPMCTL_LOG_OPEN_FAILED`时，依次确认父目录存在且不是symlink、日志目标是普通文件、权限为`0600`，以及运行用户有写权限。出现`UPMCTL_LOG_WRITE_FAILED`时，检查磁盘空间、文件系统只读状态和配额。显式请求日志后，日志不可安全写入会令命令失败，不会静默转为无日志运行。
 
-Phase 3a 已开放普通Worker lifecycle：对受管libvirt `k8s-3..k8s-8` 的R2 `plan vm stop/restart`，通过fresh Preflight与本机人类TTY Approval后，Apply只会运行固定工作流：stop 为 `cordon -> drain -> halt`；restart 为 `cordon -> drain -> halt -> start -> 验证健康和新boot ID -> uncordon`。Phase 3c已开放固定M1 topology的`plan cluster start|stop|restart`及其TTY Approval/read-only Preflight；已获批且 basis 未漂移的 cluster Apply 会在锁内创建 durable Operation、Claim 和 journal，然后以`UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED`返回 `BLOCKED`，不会调用 Vagrant/Kubernetes mutation。stop及所有未完成的lifecycle Operation都保持cordoned；不得自动补偿、rollback或重放命令。`k8s-1`始终拒绝，R3 `k8s-2`仍只支持只读Plan，不能获批或Apply；lifecycle Operation不支持resume。cluster deploy/destroy、节点增减、Addon和MCP Server仍未实现，调用时返回 `UPMCTL_NOT_IMPLEMENTED`，不会回退到legacy脚本。
+M1 已开放环境变更工作流：`cluster deploy/destroy` 通过固定 Vagrant；`node add` 通过固定 Vagrant + Kubespray facts/scale；`node remove` 通过固定 drain + Kubespray remove-node + Vagrant destroy。每一步都会写入 Claim、Operation journal、命令摘要和新鲜 postcondition，发生失败、超时或状态不确定时返回 `FAILED`、`PARTIAL` 或 `INTERRUPTED`，不自动重放。普通Worker lifecycle仍按固定 `cordon -> drain -> halt` / `... -> start -> health/new boot ID -> uncordon` 执行。固定拓扑 cluster start/stop/restart同样使用受控 Vagrant workflow 和 full verify。所有变更都必须经过本机人类TTY Approval、fresh Preflight 和显式 Apply；Addon、MCP、任意参数透传以及直接 VM 生命周期命令仍不支持。
 
 ## 构建、发布与安装
 

@@ -1,0 +1,1029 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
+	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
+	"github.com/upmio/kubespray-upm/upmctl/internal/executor/kubectlmaintenance"
+	"github.com/upmio/kubespray-upm/upmctl/internal/executor/vmstart"
+	"github.com/upmio/kubespray-upm/upmctl/internal/inventory"
+	"github.com/upmio/kubespray-upm/upmctl/internal/managedenv"
+	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
+	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
+	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
+	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
+)
+
+// environmentApplyRunner is deliberately permissive about read-only calls
+// because environment Apply tests inject the observation surface. It still
+// records every external mutation command and can fail one exact boundary.
+type environmentApplyRunner struct {
+	calls   []runner.Command
+	failAt  int
+	failRes runner.Result
+	failErr error
+	onRun   func(runner.Command)
+}
+
+func (r *environmentApplyRunner) Run(ctx context.Context, command runner.Command) (runner.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return runner.Result{ExitCode: -1}, err
+	}
+	r.calls = append(r.calls, command)
+	if r.onRun != nil {
+		r.onRun(command)
+	}
+	if r.failAt > 0 && len(r.calls) == r.failAt {
+		return r.failRes, r.failErr
+	}
+	return runner.Result{Started: true, ExitCode: 0}, nil
+}
+
+func TestEnvironmentClusterDeployApplyPersistsJournalAndManagedState(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionClusterDeploy, nil)
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-deploy", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.SideEffectState != "STARTED" || result.Operation.LastCompletedStep != "environment-02" {
+		t.Fatalf("cluster deploy operation = %#v", result.Operation)
+	}
+	if len(fixture.runner.calls) != 1 || !sameArgs(fixture.runner.calls[0].Args, []string{"up", "--provider=libvirt", "--no-parallel", "--provision"}) {
+		t.Fatalf("cluster deploy mutation calls = %#v", fixture.runner.calls)
+	}
+	if _, err := operation.NewStore(fixture.workspace).Read(result.Operation.Operation.OperationID); err != nil {
+		t.Fatalf("read durable cluster operation: %v", err)
+	}
+	if got := len(result.Operation.Journal.Entries); got != 11 {
+		t.Fatalf("cluster deploy journal entries = %d, want claim + pre + two durable workflow steps + terminal", got)
+	}
+	var pre, post *operation.ObservationRecorded
+	for _, entry := range result.Operation.Journal.Entries {
+		observation, ok := entry.Payload.(operation.ObservationRecorded)
+		if !ok {
+			continue
+		}
+		switch observation.Phase {
+		case "PRE_EXECUTION":
+			value := observation
+			pre = &value
+		case "POST_EXECUTION":
+			value := observation
+			post = &value
+		}
+	}
+	if pre == nil || pre.Target.Name != "cluster" || pre.Target.Health != "MISSING" || pre.Target.VagrantState != "not_created" || pre.Target.KubernetesState != "missing" {
+		t.Fatalf("cluster deploy pre-execution observation fabricated or omitted the empty topology: %#v", pre)
+	}
+	if post == nil || post.Target.Name != "cluster" || post.Target.Health != "RUNNING_HEALTHY" || post.Target.VagrantState != "running" || post.Target.KubernetesState != "ready" {
+		t.Fatalf("cluster deploy post-execution observation = %#v", post)
+	}
+	state, err := readManagedStateForTest(fixture.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Status != "ACTIVE" || len(state.Machines) != 3 {
+		t.Fatalf("managed state after deploy = %#v", state)
+	}
+	for node, uuid := range state.Machines {
+		if node == "" || uuid == "" {
+			t.Fatalf("managed state contains empty identity: %#v", state.Machines)
+		}
+	}
+}
+
+func TestEnvironmentClusterDeployRefreshesKubesprayGeneratedKubeconfigDigest(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionClusterDeploy, nil)
+	generated := []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: generated-by-kubespray\n")
+	fixture.runner.onRun = func(command runner.Command) {
+		if err := os.WriteFile(filepath.Join(fixture.workspace, "inventory", "sample", "artifacts", "admin.conf"), generated, 0o600); err != nil {
+			t.Fatalf("write generated kubeconfig: %v", err)
+		}
+	}
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-generated-kubeconfig", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" {
+		t.Fatalf("cluster deploy operation = %#v", result.Operation)
+	}
+	state, err := readManagedStateForTest(fixture.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := state.Files["inventory/sample/artifacts/admin.conf"], digest(generated); got != want {
+		t.Fatalf("managed generated kubeconfig digest = %q, want %q", got, want)
+	}
+	if _, appErr := fixture.service.DiscoverContext(fixture.workspace, fixture.workspace); appErr != nil {
+		t.Fatalf("DiscoverContext() after generated kubeconfig refresh = %#v", appErr)
+	}
+}
+
+func TestClusterDeployPostconditionAcceptsNewIdentitiesBeforeManagedStateBinding(t *testing.T) {
+	workspace, _ := managedLifecyclePlanWorkspace(t)
+	validation := upmconfig.ParseFile(filepath.Join(workspace, "vagrant", "config.rb"))
+	observed := environmentHealthyList(workspace, validation.Config.NodeCount)
+	for index := range observed.Machines {
+		// A deploy from DESTROYED state has no UUID bindings yet. The VM observer
+		// correctly reports that as an identity finding; the deploy postcondition
+		// must still prove the newly created expected topology before finalize
+		// writes those UUIDs into Managed State.
+		observed.Machines[index].Managed = false
+		observed.Machines[index].Health = "INCONSISTENT"
+	}
+	if !allExpectedHealthy(observed, validation.Config) {
+		t.Fatal("allExpectedHealthy() rejected a complete newly provisioned expected topology")
+	}
+	if got := len(provisionedMachines(observed, validation.Config)); got != validation.Config.NodeCount {
+		t.Fatalf("provisionedMachines() count = %d, want %d", got, validation.Config.NodeCount)
+	}
+}
+
+func TestEnvironmentClusterObservationPayloadReflectsObservedTopology(t *testing.T) {
+	at := time.Date(2026, 7, 30, 5, 0, 0, 0, time.UTC)
+	workspace := t.TempDir()
+	emptyDeclared := vm.List{Machines: []vm.Machine{
+		{Name: "k8s-1", Expected: true, Managed: true, Health: "UNKNOWN", VagrantState: "not_created", LibvirtState: "unknown", KubernetesState: "unknown", Network: vm.Network{SSHState: "unknown"}, Kubernetes: vm.Kubernetes{State: "unknown"}},
+		{Name: "k8s-2", Expected: true, Managed: true, Health: "UNKNOWN", VagrantState: "not_created", LibvirtState: "unknown", KubernetesState: "unknown", Network: vm.Network{SSHState: "unknown"}, Kubernetes: vm.Kubernetes{State: "unknown"}},
+	}}
+	cases := []struct {
+		name string
+		list vm.List
+		want operation.TargetObservation
+	}{
+		{
+			name: "empty deployment has no fabricated healthy target",
+			list: environmentEmptyList(workspace),
+			want: operation.TargetObservation{Name: "cluster", Health: "MISSING", VagrantState: "not_created", LibvirtState: "not_created", SSHState: "not-applicable", KubernetesState: "missing"},
+		},
+		{
+			name: "declared destroyed topology is missing",
+			list: emptyDeclared,
+			want: operation.TargetObservation{Name: "cluster", Health: "MISSING", VagrantState: "not_created", LibvirtState: "not_created", SSHState: "not-applicable", KubernetesState: "missing"},
+		},
+		{
+			name: "healthy topology is healthy",
+			list: environmentHealthyList(workspace, 3),
+			want: operation.TargetObservation{Name: "cluster", Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "ready"},
+		},
+		{
+			name: "partial topology is inconsistent",
+			list: vm.List{Machines: []vm.Machine{
+				{Name: "k8s-1", Expected: true, Managed: true, Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", KubernetesState: "ready", Network: vm.Network{SSHState: "reachable"}, Kubernetes: vm.Kubernetes{Present: true, Ready: true, State: "ready"}},
+				{Name: "k8s-2", Expected: true, Managed: true, Health: "UNKNOWN", VagrantState: "not_created", LibvirtState: "unknown", KubernetesState: "unknown", Network: vm.Network{SSHState: "unknown"}, Kubernetes: vm.Kubernetes{State: "unknown"}},
+			}},
+			want: operation.TargetObservation{Name: "cluster", Health: "INCONSISTENT", VagrantState: "mixed", LibvirtState: "mixed", SSHState: "unknown", KubernetesState: "unknown"},
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			payload := environmentObservationPayload("PRE_EXECUTION", environmentRuntime{Observed: test.list, Digest: "sha256:" + strings.Repeat("a", 64)}, "cluster", true, at)
+			got := payload.Target
+			if got.Name != test.want.Name || got.Health != test.want.Health || got.VagrantState != test.want.VagrantState || got.LibvirtState != test.want.LibvirtState || got.SSHState != test.want.SSHState || got.KubernetesState != test.want.KubernetesState {
+				t.Fatalf("cluster observation = %#v, want %#v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestEnvironmentClusterDestroyRequiresKnownAbsentTopology(t *testing.T) {
+	config := upmconfig.Config{Prefix: "k8s", NodeCount: 3}
+	destroyed := vm.List{Machines: []vm.Machine{
+		{
+			Name: "k8s-1", Expected: true, Managed: true, Health: "UNKNOWN",
+			VagrantState: "not_created", LibvirtState: "unknown", KubernetesState: "unknown",
+			Identity: vm.Identity{LibvirtUUID: "11111111-1111-4111-8111-111111111111"},
+			Network:  vm.Network{SSHState: "unknown"}, Kubernetes: vm.Kubernetes{State: "unknown"},
+			Sources: map[string]string{"libvirtInventory": "absent"},
+		},
+		{
+			Name: "k8s-2", Expected: true, Managed: true, Health: "UNKNOWN",
+			VagrantState: "not_created", LibvirtState: "unknown", KubernetesState: "unknown",
+			Identity: vm.Identity{LibvirtUUID: "22222222-2222-4222-8222-222222222222"},
+			Network:  vm.Network{SSHState: "unknown"}, Kubernetes: vm.Kubernetes{State: "unknown"},
+			Sources: map[string]string{"libvirtInventory": "absent"},
+		},
+		{
+			Name: "k8s-3", Expected: true, Managed: true, Health: "UNKNOWN",
+			VagrantState: "not_created", LibvirtState: "unknown", KubernetesState: "unknown",
+			Identity: vm.Identity{LibvirtUUID: "33333333-3333-4333-8333-333333333333"},
+			Network:  vm.Network{SSHState: "unknown"}, Kubernetes: vm.Kubernetes{State: "unknown"},
+			Sources: map[string]string{"libvirtInventory": "absent"},
+		},
+	}}
+
+	if target := environmentClusterObservation(destroyed); target.Health != "MISSING" || target.VagrantState != "not_created" || target.LibvirtState != "not_created" {
+		t.Fatalf("destroyed cluster observation = %#v, want proven absent topology", target)
+	}
+	service := New(&environmentApplyRunner{})
+	complete, message := service.environmentStepPostcondition(
+		upmplan.Plan{Action: upmplan.ActionClusterDestroy},
+		operation.Operation{},
+		operation.WorkflowStep{StepCode: operation.StepCodeClusterDestroy},
+		environmentRuntime{Config: config, Observed: destroyed},
+	)
+	if !complete || message != "" {
+		t.Fatalf("destroyed cluster postcondition = %t, %q; want complete", complete, message)
+	}
+
+	incomplete := destroyed
+	incomplete.Machines = append([]vm.Machine(nil), destroyed.Machines...)
+	incomplete.Machines[2].Sources = map[string]string{"libvirtInventory": "unavailable"}
+	if target := environmentClusterObservation(incomplete); target.Health != "INCONSISTENT" {
+		t.Fatalf("unproven destroyed cluster observation = %#v, want inconsistent", target)
+	}
+	complete, message = service.environmentStepPostcondition(
+		upmplan.Plan{Action: upmplan.ActionClusterDestroy},
+		operation.Operation{},
+		operation.WorkflowStep{StepCode: operation.StepCodeClusterDestroy},
+		environmentRuntime{Config: config, Observed: incomplete},
+	)
+	if complete || message == "" {
+		t.Fatalf("unproven destroy postcondition = %t, %q; want incomplete", complete, message)
+	}
+}
+
+// The public Application Service must give an administrator one safe recovery
+// path when a failed cluster.deploy has created the fixed Vagrant/libvirt
+// topology but could not yet atomically publish its Managed State UUIDs.  The
+// only permitted mutation remains the immutable cluster.destroy workflow.
+func TestApplyPlanClusterDestroyCleansFixedFailedDeployResidual(t *testing.T) {
+	fixture := newFailedDeployResidualDestroyFixture(t)
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-destroy-failed-deploy-residual", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.LastCompletedStep != "environment-02" {
+		t.Fatalf("recovery destroy operation = %#v", result.Operation)
+	}
+	if len(fixture.runner.calls) != 1 || !sameArgs(fixture.runner.calls[0].Args, []string{"destroy", "-f"}) {
+		t.Fatalf("recovery destroy mutation calls = %#v", fixture.runner.calls)
+	}
+	state, err := readManagedStateForTest(fixture.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Status != "DESTROYED" || len(state.Machines) != 0 {
+		t.Fatalf("managed state after residual cleanup = %#v", state)
+	}
+}
+
+func TestPreflightPlanAllowsFixedFailedDeployResidualCleanup(t *testing.T) {
+	fixture := newFailedDeployResidualDestroyFixture(t)
+	preflight, appErr := fixture.service.PreflightPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID, fixedClock(fixture.now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("PreflightPlan() error = %#v", appErr)
+	}
+	if preflight.PreflightStatus != "PASSED" || preflight.ApplyDecision != "READY" || !preflight.ExecutionAvailable {
+		t.Fatalf("residual cleanup preflight = %#v", preflight)
+	}
+	if len(fixture.runner.calls) != 0 {
+		t.Fatalf("preflight invoked mutation calls: %#v", fixture.runner.calls)
+	}
+}
+
+func TestApplyPlanClusterDestroyRefusesUnsafeFailedDeployResidual(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*vm.List)
+	}{
+		{
+			name: "Vagrant and libvirt identity witnesses differ",
+			mutate: func(list *vm.List) {
+				list.Machines[1].Identity.InventoryLibvirtUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+			},
+		},
+		{
+			name: "unexpected live resource finding",
+			mutate: func(list *vm.List) {
+				list.Findings = append(list.Findings, vm.Finding{Code: "UNEXPECTED_LIBVIRT_DOMAIN", Severity: "warning", Source: "libvirt", Resource: "manual_k8s-7", Message: "outside the fixed topology"})
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newFailedDeployResidualDestroyFixture(t, test.mutate)
+			_, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+				ApplyRequest{RequestID: "req-refuse-unsafe-residual", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+			if appErr == nil || appErr.Code != "UPMCTL_ENVIRONMENT_OBSERVATION_UNSAFE" {
+				t.Fatalf("ApplyPlan() error = %#v, want unsafe observation rejection", appErr)
+			}
+			if len(fixture.runner.calls) != 0 {
+				t.Fatalf("unsafe residual invoked mutation calls: %#v", fixture.runner.calls)
+			}
+		})
+	}
+}
+
+func TestEnvironmentNodeAddApplyRunsFixedVagrantAndKubesprayWorkflow(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionNodeAdd, nil)
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-node-add", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.LastCompletedStep != "environment-04" {
+		t.Fatalf("node add operation = %#v", result.Operation)
+	}
+	if len(fixture.runner.calls) != 3 {
+		t.Fatalf("node add mutation call count = %d, want 3", len(fixture.runner.calls))
+	}
+	want := [][]string{
+		{"up", "k8s-4", "--provider=libvirt", "--no-provision"},
+	}
+	canonicalWorkspace, err := filepath.EvalSymlinks(fixture.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(want,
+		[]string{"playbooks/facts.yml", "-i", filepath.Join(canonicalWorkspace, "inventory", "sample", "vagrant_ansible_inventory"), "-b"},
+		[]string{"scale.yml", "-i", filepath.Join(canonicalWorkspace, "inventory", "sample", "vagrant_ansible_inventory"), "-b"},
+	)
+	for index, args := range want {
+		if !sameArgs(fixture.runner.calls[index].Args, args) {
+			t.Fatalf("node add call %d = %#v, want %#v", index+1, fixture.runner.calls[index].Args, args)
+		}
+	}
+	state, err := readManagedStateForTest(fixture.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Machines) != 4 || state.Machines["k8s-4"] == "" {
+		t.Fatalf("managed state after node add = %#v", state.Machines)
+	}
+	if got := strings.TrimSpace(readConfigForTest(t, fixture.workspace)); !strings.Contains(got, "$num_instances = 4") {
+		t.Fatalf("node add config was not atomically advanced: %s", got)
+	}
+}
+
+func TestEnvironmentOperationWorkflowPreservesPlanVerifyStep(t *testing.T) {
+	for _, action := range []string{upmplan.ActionClusterDeploy, upmplan.ActionNodeAdd} {
+		t.Run(action, func(t *testing.T) {
+			fixture := newEnvironmentApplyFixture(t, action, nil)
+			workflow, err := environmentOperationWorkflow(fixture.plan)
+			if err != nil {
+				t.Fatalf("environmentOperationWorkflow() error = %v", err)
+			}
+			if got, want := len(workflow), len(fixture.plan.Steps); got != want {
+				t.Fatalf("workflow length = %d, want one durable Operation step for every Plan step (%d)", got, want)
+			}
+			last := workflow[len(workflow)-1]
+			if last.StepCode != "ENVIRONMENT_VERIFY" || last.CommandKind != "UPMCTL_ENVIRONMENT_VERIFY" {
+				t.Fatalf("last workflow step = %#v, want durable environment verification step", last)
+			}
+		})
+	}
+}
+
+func TestEnvironmentVerificationRequiresClusterHealthEvidence(t *testing.T) {
+	workspace := t.TempDir()
+	config := upmconfig.Config{Prefix: "k8s", NodeCount: 3}
+	runtime := environmentRuntime{Deployment: upmcontext.Deployment{Workspace: workspace}, Config: config, Observed: environmentHealthyList(workspace, config.NodeCount)}
+	intent := operation.Operation{Action: operation.ActionClusterDeploy}
+	step := operation.WorkflowStep{StepCode: operation.StepCodeEnvironmentVerify, Resource: "cluster"}
+	service := New(&environmentApplyRunner{})
+	service.environmentVerify = func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.List) postconditionEvidence {
+		falseValue := false
+		return postconditionEvidence{CNIHealthy: &falseValue, CriticalDaemonSetsHealthy: &falseValue, Complete: false, Codes: []string{"CLUSTER_HEALTH_TEST_FAILED"}}
+	}
+	evidence := service.environmentVerificationEvidence(context.Background(), upmplan.Plan{Action: upmplan.ActionClusterDeploy}, intent, step, runtime)
+	if evidence.Complete || evidence.CNIHealthy == nil || *evidence.CNIHealthy || evidence.CriticalDaemonSetsHealthy == nil || *evidence.CriticalDaemonSetsHealthy {
+		t.Fatalf("environment verification evidence = %#v, want failed CNI/DaemonSet proof", evidence)
+	}
+	service.environmentVerify = func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.List) postconditionEvidence {
+		healthy := true
+		return postconditionEvidence{CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, Complete: true}
+	}
+	evidence = service.environmentVerificationEvidence(context.Background(), upmplan.Plan{Action: upmplan.ActionClusterDeploy}, intent, step, runtime)
+	if !evidence.Complete || evidence.CNIHealthy == nil || !*evidence.CNIHealthy || evidence.CriticalDaemonSetsHealthy == nil || !*evidence.CriticalDaemonSetsHealthy {
+		t.Fatalf("environment verification evidence = %#v, want complete CNI/DaemonSet proof", evidence)
+	}
+}
+
+func TestEnvironmentNodeRemoveRequiresKubernetesNodeAbsenceBeforeDestroy(t *testing.T) {
+	workspace := t.TempDir()
+	observed := environmentHealthyList(workspace, 4)
+	step := operation.WorkflowStep{StepCode: operation.StepCodeNodeRemoveKubespray, Resource: "k8s-4"}
+	intent := operation.Operation{Action: operation.ActionNodeRemove}
+	destroyStep := operation.WorkflowStep{StepCode: operation.StepCodeNodeRemoveVM, Resource: "k8s-4"}
+	plan := upmplan.Plan{Action: upmplan.ActionNodeRemove}
+
+	if err := New(&environmentApplyRunner{}).environmentStepPrecondition(plan, intent, destroyStep, environmentRuntime{Observed: observed}, 2); err == nil || !strings.Contains(err.Message, "Kubernetes Node") {
+		t.Fatalf("node.remove destroy precondition with live Node = %#v; want Kubernetes absence gate", err)
+	}
+
+	complete, message := New(&environmentApplyRunner{}).environmentStepPostcondition(
+		plan, intent, step, environmentRuntime{Observed: observed},
+	)
+	if complete || !strings.Contains(message, "Kubernetes Node") {
+		t.Fatalf("node.remove postcondition with Node still present = %t, %q; want fail closed", complete, message)
+	}
+
+	target := &observed.Machines[3]
+	target.Identity.KubernetesNode = ""
+	target.Identity.KubernetesNodeUID = ""
+	target.Kubernetes = vm.Kubernetes{State: "missing"}
+	target.KubernetesState = "missing"
+	complete, message = New(&environmentApplyRunner{}).environmentStepPostcondition(
+		plan, intent, step, environmentRuntime{Observed: observed},
+	)
+	if !complete || message != "" {
+		t.Fatalf("node.remove postcondition after Node absence = %t, %q; want complete", complete, message)
+	}
+	if err := New(&environmentApplyRunner{}).environmentStepPrecondition(plan, intent, destroyStep, environmentRuntime{Observed: observed}, 2); err != nil {
+		t.Fatalf("node.remove destroy precondition after Node absence = %#v; want allowed", err)
+	}
+
+	complete, message = New(&environmentApplyRunner{}).environmentStepPostcondition(
+		plan, intent, destroyStep,
+		environmentRuntime{Observed: observed},
+	)
+	if complete || !strings.Contains(message, "VM") {
+		t.Fatalf("destroy postcondition with live VM = %t, %q; want fail closed", complete, message)
+	}
+}
+
+func TestNodeAddRecoveryVMDestroyBoundaryAllowsOptionalRemoveNodeStep(t *testing.T) {
+	service := New(&environmentApplyRunner{})
+	observed := environmentHealthyList(t.TempDir(), 4)
+	step := operation.WorkflowStep{StepCode: operation.StepCodeNodeAddRecoveryVM, Resource: "k8s-4"}
+	candidate := upmplan.Plan{Action: upmplan.ActionNodeAddRecovery}
+	for _, test := range []struct {
+		name      string
+		workflow  []operation.WorkflowStep
+		completed int
+	}{
+		{name: "remove node precedes destroy", workflow: []operation.WorkflowStep{{}, {}, {}}, completed: 1},
+		{name: "destroy is first mutation", workflow: []operation.WorkflowStep{{}, {}}, completed: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			intent := operation.Operation{Action: operation.ActionNodeAddRecovery, Workflow: test.workflow}
+			if err := service.environmentStepPrecondition(candidate, intent, step, environmentRuntime{Observed: observed}, test.completed); err != nil {
+				t.Fatalf("recovery VM precondition = %#v, want allowed boundary", err)
+			}
+		})
+	}
+}
+
+func TestEnvironmentApplyClassifiesCommandOutcomesBeforePostcondition(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     runner.Result
+		err        error
+		wantStatus string
+		wantReason string
+	}{
+		{name: "failed", result: runner.Result{Started: true, ExitCode: 17}, err: errors.New("exit status 17"), wantStatus: "FAILED", wantReason: "ENVIRONMENT_COMMAND_FAILED"},
+		{name: "start error", result: runner.Result{Started: false, ExitCode: -1}, err: errors.New("exec format error"), wantStatus: "FAILED", wantReason: "ENVIRONMENT_COMMAND_START_FAILED"},
+		{name: "timeout", result: runner.Result{Started: true, ExitCode: -1}, err: context.DeadlineExceeded, wantStatus: "INTERRUPTED", wantReason: "ENVIRONMENT_COMMAND_OUTCOME_UNKNOWN"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newEnvironmentApplyFixture(t, upmplan.ActionClusterDeploy, nil)
+			fixture.runner.failAt = 1
+			fixture.runner.failRes = test.result
+			fixture.runner.failErr = test.err
+			result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+				ApplyRequest{RequestID: "req-environment-" + test.name, CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+			if appErr != nil {
+				t.Fatalf("ApplyPlan() error = %#v", appErr)
+			}
+			if result.Operation.Status != test.wantStatus || result.Operation.Terminal == nil || result.Operation.Terminal.ReasonCode != test.wantReason {
+				t.Fatalf("terminal = %#v, want status=%s reason=%s", result.Operation.Terminal, test.wantStatus, test.wantReason)
+			}
+			if len(result.Operation.Journal.Entries) != 6 {
+				t.Fatalf("failed environment journal entries = %d, want claim + pre + running + receipt + post + terminal", len(result.Operation.Journal.Entries))
+			}
+		})
+	}
+}
+
+func TestEnvironmentApplyFailureReceiptProvidesSafeDiagnosticSummary(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionClusterDeploy, nil)
+	fixture.runner.failAt = 1
+	fixture.runner.failRes = runner.Result{
+		Started:  true,
+		ExitCode: 17,
+		Stderr:   "Error: unable to connect to libvirt daemon\nKUBECONFIG=/root/secret-admin.conf\npassword=never-persist-this\n",
+	}
+	fixture.runner.failErr = errors.New("exit status 17")
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-safe-diagnostic", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	var receipt *operation.CommandCompleted
+	for _, entry := range result.Operation.Journal.Entries {
+		if value, ok := entry.Payload.(operation.CommandCompleted); ok {
+			copy := value
+			receipt = &copy
+			break
+		}
+	}
+	if receipt == nil || receipt.FailureSummary == nil {
+		t.Fatalf("failure receipt summary = %#v", receipt)
+	}
+	if receipt.FailureSummary.Code != "COMMAND_EXIT_NONZERO" || !strings.Contains(receipt.FailureSummary.Message, "unable to connect to libvirt daemon") {
+		t.Fatalf("failure summary = %#v", receipt.FailureSummary)
+	}
+	if strings.Contains(receipt.FailureSummary.Message, "secret-admin") || strings.Contains(receipt.FailureSummary.Message, "never-persist-this") {
+		t.Fatalf("failure summary leaked sensitive output: %#v", receipt.FailureSummary)
+	}
+	contents := readOperationTree(t, fixture.workspace)
+	if strings.Contains(contents, "secret-admin") || strings.Contains(contents, "never-persist-this") {
+		t.Fatalf("operation journal leaked raw sensitive output: %s", contents)
+	}
+	reloaded, getErr := fixture.service.GetOperation(fixture.workspace, fixture.workspace, result.Operation.Operation.OperationID, fixture.now.Add(4*time.Minute))
+	if getErr != nil {
+		t.Fatalf("GetOperation() error = %#v", getErr)
+	}
+	var reloadedReceipt *operation.CommandCompleted
+	for _, entry := range reloaded.Journal.Entries {
+		if value, ok := entry.Payload.(operation.CommandCompleted); ok {
+			copy := value
+			reloadedReceipt = &copy
+			break
+		}
+	}
+	if reloadedReceipt == nil || reloadedReceipt.FailureSummary == nil || reloadedReceipt.FailureSummary.Code != operation.FailureSummaryCodeCommandExitNonzero {
+		t.Fatalf("operation get receipt summary = %#v", reloadedReceipt)
+	}
+}
+
+func TestEnvironmentApplyClassifiesPartialAfterCompletedStep(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionNodeAdd, nil)
+	fixture.runner.failAt = 2
+	fixture.runner.failRes = runner.Result{Started: true, ExitCode: 9}
+	fixture.runner.failErr = errors.New("facts failed")
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-partial", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "PARTIAL" || result.Operation.SideEffectState != "MAY_HAVE_STARTED" || result.Operation.Terminal == nil || result.Operation.Terminal.ReasonCode != "ENVIRONMENT_COMMAND_FAILED" {
+		t.Fatalf("partial terminal = %#v", result.Operation.Terminal)
+	}
+	if len(fixture.runner.calls) != 2 {
+		t.Fatalf("partial workflow continued after failed facts: %#v", fixture.runner.calls)
+	}
+}
+
+func TestUpdateEnvironmentNodeCountRejectsConfigDriftAndPublishesOnlyExpectedLine(t *testing.T) {
+	workspace, _ := managedLifecyclePlanWorkspace(t)
+	validation := upmconfig.ParseFile(filepath.Join(workspace, "vagrant", "config.rb"))
+	if !validation.Valid || !validation.Complete {
+		t.Fatalf("fixture config invalid: %#v", validation)
+	}
+	plan := upmplan.Plan{Basis: upmplan.Basis{ConfigDigest: "sha256:" + strings.Repeat("a", 64)}}
+	if _, err := New(&countingRunner{}).updateEnvironmentNodeCount(upmcontext.Deployment{ConfigFile: filepath.Join(workspace, "vagrant", "config.rb")}, plan, 4); err == nil {
+		t.Fatal("config update with a mismatched digest unexpectedly succeeded")
+	}
+}
+
+func TestPublishNodeRemoveTopologyConvergesInventoryConfigAndManagedState(t *testing.T) {
+	workspace, _ := managedLifecyclePlanWorkspace(t)
+	canonicalizeEnvironmentFixtureState(t, workspace)
+	configPath := filepath.Join(workspace, "vagrant", "config.rb")
+	configBefore, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configAfter := []byte(strings.Replace(string(configBefore), "$num_instances = 3", "$num_instances = 4", 1))
+	if bytes.Equal(configBefore, configAfter) {
+		t.Fatal("fixture config did not expand to four nodes")
+	}
+	if err := os.WriteFile(configPath, configAfter, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := upmconfig.ParseFile(configPath)
+	if !config.Safe || !config.Valid || !config.Complete || config.Config.NodeCount != 4 {
+		t.Fatalf("expanded fixture config = %#v", config)
+	}
+
+	stateStore := managedenv.NewStore(workspace)
+	expectedState, err := stateStore.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextState := cloneManagedState(expectedState)
+	nextState.Machines["k8s-4"] = "44444444-4444-4444-8444-444444444444"
+	nextState.Files["vagrant/config.rb"] = config.Digest
+	if _, err := stateStore.Replace(expectedState, nextState); err != nil {
+		t.Fatalf("expand fixture Managed State: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory"), environmentInventory(4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inventoryResult, err := inventory.Load(workspace, lifecycleExpectedNodeNames(config.Config))
+	if err != nil {
+		t.Fatalf("load expanded inventory: %v", err)
+	}
+	managedDigest, err := managedStateDigest(filepath.Join(workspace, ".upmctl", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := upmcontext.Discover(workspace, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := environmentRuntime{Deployment: deployment, Config: config.Config, Inventory: inventoryResult}
+	candidate := upmplan.Plan{
+		Action: upmplan.ActionNodeRemove,
+		Target: upmplan.Target{Kind: "Node", Name: "k8s-4"},
+		Basis:  upmplan.Basis{ConfigDigest: config.Digest, ManagedStateDigest: managedDigest, InventoryDigest: inventoryResult.SemanticDigest},
+	}
+
+	if err := New(&countingRunner{}).publishNodeRemoveTopology(runtime, candidate); err != nil {
+		t.Fatalf("publishNodeRemoveTopology() error = %v", err)
+	}
+
+	updatedConfig := upmconfig.ParseFile(configPath)
+	if !updatedConfig.Safe || !updatedConfig.Valid || !updatedConfig.Complete || updatedConfig.Config.NodeCount != 3 {
+		t.Fatalf("reduced fixture config = %#v", updatedConfig)
+	}
+	updatedInventory, err := inventory.Load(workspace, lifecycleExpectedNodeNames(updatedConfig.Config))
+	if err != nil {
+		t.Fatalf("load reduced inventory: %v", err)
+	}
+	if len(updatedInventory.Nodes) != 3 {
+		t.Fatalf("reduced inventory node count = %d, want 3", len(updatedInventory.Nodes))
+	}
+	for _, node := range updatedInventory.Nodes {
+		if node.Name == "k8s-4" {
+			t.Fatal("removed target remains in generated inventory")
+		}
+	}
+	updatedState, err := stateStore.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := updatedState.Machines["k8s-4"]; found || len(updatedState.Machines) != 3 || updatedState.Files["vagrant/config.rb"] != updatedConfig.Digest {
+		t.Fatalf("reduced Managed State = %#v", updatedState)
+	}
+}
+
+func TestPublishNodeRemoveTopologyFailsClosedOnManagedStateDrift(t *testing.T) {
+	workspace, _ := managedLifecyclePlanWorkspace(t)
+	canonicalizeEnvironmentFixtureState(t, workspace)
+	configPath := filepath.Join(workspace, "vagrant", "config.rb")
+	configBefore, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configAfter := []byte(strings.Replace(string(configBefore), "$num_instances = 3", "$num_instances = 4", 1))
+	if err := os.WriteFile(configPath, configAfter, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := upmconfig.ParseFile(configPath)
+	stateStore := managedenv.NewStore(workspace)
+	expectedState, err := stateStore.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextState := cloneManagedState(expectedState)
+	nextState.Machines["k8s-4"] = "44444444-4444-4444-8444-444444444444"
+	nextState.Files["vagrant/config.rb"] = config.Digest
+	if _, err := stateStore.Replace(expectedState, nextState); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory"), environmentInventory(4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inventoryResult, err := inventory.Load(workspace, lifecycleExpectedNodeNames(config.Config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := upmcontext.Discover(workspace, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := environmentRuntime{Deployment: deployment, Config: config.Config, Inventory: inventoryResult}
+	candidate := upmplan.Plan{Action: upmplan.ActionNodeRemove, Target: upmplan.Target{Kind: "Node", Name: "k8s-4"}, Basis: upmplan.Basis{ConfigDigest: config.Digest, ManagedStateDigest: "sha256:" + strings.Repeat("a", 64), InventoryDigest: inventoryResult.SemanticDigest}}
+	if err := New(&countingRunner{}).publishNodeRemoveTopology(runtime, candidate); err == nil {
+		t.Fatal("Managed State drift unexpectedly allowed topology publication")
+	}
+	gotConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotConfig, configAfter) {
+		t.Fatal("config.rb changed despite Managed State drift")
+	}
+	gotInventory, err := inventory.Load(workspace, lifecycleExpectedNodeNames(config.Config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotInventory.SemanticDigest != inventoryResult.SemanticDigest {
+		t.Fatal("inventory changed despite Managed State drift")
+	}
+}
+
+func TestEnvironmentKubectlBoundaryFiltersVagrantOnlyEnvironment(t *testing.T) {
+	got, err := lifecycleKubectlEnvironment(vmstart.Environment{
+		"HOME=/var/lib/upmctl",
+		"LANG=C.UTF-8",
+		"LC_ALL=C.UTF-8",
+		"LIBVIRT_DEFAULT_URI=qemu:///system",
+		"LOGNAME=root",
+		"PATH=/usr/bin:/bin",
+		"TMPDIR=/var/tmp/upmctl",
+		"USER=root",
+		"VAGRANT_HOME=/var/lib/vagrant",
+	})
+	if err != nil {
+		t.Fatalf("lifecycleKubectlEnvironment() error = %v", err)
+	}
+	want := []string{
+		"HOME=/var/lib/upmctl",
+		"LANG=C.UTF-8",
+		"LC_ALL=C.UTF-8",
+		"LOGNAME=root",
+		"TMPDIR=/var/tmp/upmctl",
+		"USER=root",
+	}
+	if !reflect.DeepEqual(got, kubectlmaintenance.Environment(want)) {
+		t.Fatalf("lifecycleKubectlEnvironment() = %#v, want %#v", got, want)
+	}
+}
+
+type environmentApplyFixture struct {
+	workspace string
+	now       time.Time
+	plan      upmplan.Plan
+	service   *Service
+	runner    *environmentApplyRunner
+}
+
+type failedDeployResidualDestroyFixture struct {
+	workspace string
+	now       time.Time
+	plan      upmplan.Plan
+	service   *Service
+	runner    *environmentApplyRunner
+}
+
+func newFailedDeployResidualDestroyFixture(t *testing.T, mutators ...func(*vm.List)) failedDeployResidualDestroyFixture {
+	t.Helper()
+	workspace, _ := managedLifecyclePlanWorkspace(t)
+	canonicalizeEnvironmentFixtureState(t, workspace)
+	stateStore := managedenv.NewStore(workspace)
+	state, err := stateStore.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	residualState := cloneManagedState(state)
+	residualState.Status = "DESTROYED"
+	residualState.Machines = map[string]string{}
+	if _, err := stateStore.Replace(state, residualState); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	validation := upmconfig.ParseFile(filepath.Join(workspace, "vagrant", "config.rb"))
+	if !validation.Safe || !validation.Valid || !validation.Complete {
+		t.Fatalf("fixture config invalid: %#v", validation)
+	}
+	inventoryResult, err := inventory.Load(workspace, lifecycleExpectedNodeNames(validation.Config))
+	if err != nil {
+		t.Fatalf("load fixture inventory: %v", err)
+	}
+	residual := failedDeployResidualList(workspace, validation.Config.NodeCount)
+	for _, mutate := range mutators {
+		if mutate != nil {
+			mutate(&residual)
+		}
+	}
+	observedDigest, err := upmplan.ObservedDigest(residual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managedDigest, err := managedStateDigest(filepath.Join(workspace, ".upmctl", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := upmplan.NewClusterDestroy(upmplan.EnvironmentMutationInput{
+		EnvironmentID: "env-plan-test", ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest,
+		ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: residual,
+		NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Action: upmplan.ActionClusterDestroy,
+		Now: now, TTL: upmplan.DefaultTTL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upmplan.NewStore(workspace).Save(plan); err != nil {
+		t.Fatal(err)
+	}
+	grantTestApproval(t, workspace, plan, "req-destroy-failed-deploy-residual-approval")
+
+	r := &environmentApplyRunner{}
+	service := New(r)
+	service.vagrantExecutable = lifecycleVagrantExecutable(t)
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.observe = sequenceObserver(t, residual, residual, residual, destroyedEnvironmentList(workspace, validation.Config.NodeCount), destroyedEnvironmentList(workspace, validation.Config.NodeCount), destroyedEnvironmentList(workspace, validation.Config.NodeCount))
+	return failedDeployResidualDestroyFixture{workspace: workspace, now: now, plan: plan, service: service, runner: r}
+}
+
+func newEnvironmentApplyFixture(t *testing.T, action string, onRun func(runner.Command)) environmentApplyFixture {
+	t.Helper()
+	workspace, _ := managedLifecyclePlanWorkspace(t)
+	canonicalizeEnvironmentFixtureState(t, workspace)
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	validation := upmconfig.ParseFile(filepath.Join(workspace, "vagrant", "config.rb"))
+	if !validation.Valid || !validation.Complete {
+		t.Fatalf("fixture config invalid: %#v", validation)
+	}
+	inventoryResult, err := inventory.Load(workspace, lifecycleExpectedNodeNames(validation.Config))
+	if err != nil {
+		t.Fatalf("load fixture inventory: %v", err)
+	}
+	pre := environmentHealthyList(workspace, 3)
+	observed := pre
+	if action == upmplan.ActionClusterDeploy {
+		observed = environmentEmptyList(workspace)
+	}
+	observedDigest, err := upmplan.ObservedDigest(observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managedDigest, err := managedStateDigest(filepath.Join(workspace, ".upmctl", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := upmplan.EnvironmentMutationInput{EnvironmentID: "env-plan-test", ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest, ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: observed, NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Action: action, Now: now, TTL: upmplan.DefaultTTL}
+	var plan upmplan.Plan
+	switch action {
+	case upmplan.ActionClusterDeploy:
+		plan, err = upmplan.NewClusterDeploy(input)
+	case upmplan.ActionNodeAdd:
+		plan, err = upmplan.NewNodeAdd(input)
+	default:
+		t.Fatalf("unsupported test action %q", action)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upmplan.NewStore(workspace).Save(plan); err != nil {
+		t.Fatalf("save test Plan: %v", err)
+	}
+	grantTestApproval(t, workspace, plan, "req-"+strings.ReplaceAll(action, ".", "-"))
+	vagrant := lifecycleVagrantExecutable(t)
+	ansible := filepath.Join(t.TempDir(), "ansible-playbook")
+	if err := os.WriteFile(ansible, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ansible, err = filepath.EvalSymlinks(ansible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &environmentApplyRunner{onRun: onRun}
+	service := New(r)
+	service.vagrantExecutable = vagrant
+	service.ansibleExecutable = ansible
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.environmentVerify = func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.List) postconditionEvidence {
+		healthy := true
+		return postconditionEvidence{CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, Complete: true}
+	}
+	post := environmentHealthyList(workspace, 3)
+	var values []vm.List
+	if action == upmplan.ActionClusterDeploy {
+		values = []vm.List{observed, observed, observed, post, post, post}
+	} else {
+		added := environmentHealthyList(workspace, 4)
+		values = []vm.List{observed, observed, observed, added, added, added, added, added, added, added, added}
+	}
+	service.observe = sequenceObserver(t, values...)
+	return environmentApplyFixture{workspace: workspace, now: now, plan: plan, service: service, runner: r}
+}
+
+func environmentEmptyList(workspace string) vm.List {
+	return vm.List{Workspace: workspace, Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "absent", KubernetesAPI: "unavailable"}}
+}
+
+func environmentHealthyList(workspace string, count int) vm.List {
+	result := vm.List{Workspace: workspace, Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "observed", KubernetesAPI: "reachable"}, Machines: make([]vm.Machine, 0, count)}
+	for index := 1; index <= count; index++ {
+		name := fmt.Sprintf("k8s-%d", index)
+		uuid := fmt.Sprintf("%08d-1111-4111-8111-%012d", index, index)
+		if index <= 3 {
+			uuid = []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"}[index-1]
+		}
+		role := "worker"
+		if index == 1 {
+			role = "control-plane-etcd-worker"
+		} else if index == 2 {
+			role = "upm-service-worker"
+		}
+		ip := fmt.Sprintf("192.168.100.%d", 100+index)
+		result.Machines = append(result.Machines, vm.Machine{Name: name, Index: index, Expected: true, Managed: true, Role: role, Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", KubernetesState: "ready", Identity: vm.Identity{VagrantMachine: name, LibvirtUUID: uuid, DomainName: "fixture_" + name, KubernetesNode: name, KubernetesNodeUID: "uid-" + name}, Network: vm.Network{InternalIP: ip, SSHHost: ip, SSHPort: 22, SSHState: "reachable"}, Kubernetes: vm.Kubernetes{Present: true, Ready: true, State: "ready", UID: "uid-" + name, InternalIP: ip, BootID: "boot-" + name}})
+	}
+	return result
+}
+
+func failedDeployResidualList(workspace string, count int) vm.List {
+	result := environmentHealthyList(workspace, count)
+	result.Sources = vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "unavailable", KubernetesAPI: "unavailable"}
+	result.Findings = []vm.Finding{{Code: "KUBERNETES_API_UNAVAILABLE", Severity: "warning", Source: "kubernetes", Message: "Kubernetes API state is unavailable"}}
+	for index := range result.Machines {
+		machine := &result.Machines[index]
+		machine.Health, machine.Consistency = "INCONSISTENT", "inconsistent"
+		machine.KubernetesState = "unknown"
+		machine.Kubernetes = vm.Kubernetes{State: "unknown"}
+		machine.Identity.VagrantLibvirtUUID = machine.Identity.LibvirtUUID
+		machine.Identity.InventoryLibvirtUUID = machine.Identity.LibvirtUUID
+		machine.Sources = map[string]string{
+			"config": "declared", "vagrant": "observed", "libvirt": "observed", "libvirtInventory": "observed",
+			"libvirtInfo": "observed", "blockDevices": "observed", "kubernetes": "unavailable", "ssh": "observed",
+		}
+		machine.Findings = []vm.Finding{
+			{Code: "MANAGED_UUID_MISSING", Severity: "warning", Source: "managed-state", Resource: machine.Name, Message: "managed state UUID is missing for an observed expected machine"},
+			{Code: "VM_IDENTITY_INCONSISTENT", Severity: "warning", Source: "identity", Resource: machine.Name, Message: "managed state, Vagrant metadata and libvirt inventory identities are incomplete or inconsistent"},
+		}
+	}
+	return result
+}
+
+func destroyedEnvironmentList(workspace string, count int) vm.List {
+	result := vm.List{Workspace: workspace, Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "unavailable", KubernetesAPI: "unavailable"}, Machines: make([]vm.Machine, 0, count)}
+	for index := 1; index <= count; index++ {
+		name := fmt.Sprintf("k8s-%d", index)
+		result.Machines = append(result.Machines, vm.Machine{
+			Name: name, Index: index, Expected: true, Managed: true, Role: "worker", Health: "MISSING", Consistency: "unknown",
+			VagrantState: "not_created", LibvirtState: "unknown", KubernetesState: "unknown",
+			Network: vm.Network{SSHState: "not-applicable"}, Kubernetes: vm.Kubernetes{State: "unknown"},
+			Sources: map[string]string{"config": "declared", "vagrant": "observed", "libvirt": "absent", "libvirtInventory": "absent", "kubernetes": "unavailable", "ssh": "not-applicable"},
+		})
+	}
+	return result
+}
+
+func environmentInventory(count int) []byte {
+	var builder strings.Builder
+	for index := 1; index <= count; index++ {
+		fmt.Fprintf(&builder, "k8s-%d ansible_host=192.168.100.%d ansible_user=vagrant\n", index, 100+index)
+	}
+	builder.WriteString("\n[etcd]\nk8s-1\n[kube_control_plane]\nk8s-1\n[kube_node]\n")
+	for index := 1; index <= count; index++ {
+		fmt.Fprintf(&builder, "k8s-%d\n", index)
+	}
+	builder.WriteString("[k8s_cluster:children]\nkube_control_plane\nkube_node\n")
+	return []byte(builder.String())
+}
+
+func sameArgs(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for index := range got {
+		if got[index] != want[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func readConfigForTest(t *testing.T, workspace string) string {
+	t.Helper()
+	contents, err := os.ReadFile(filepath.Join(workspace, "vagrant", "config.rb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(contents)
+}
+
+func readManagedStateForTest(workspace string) (managedenv.State, error) {
+	return managedenv.NewStore(workspace).Read()
+}
+
+func canonicalizeEnvironmentFixtureState(t *testing.T, workspace string) {
+	t.Helper()
+	canonical, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(workspace, ".upmctl", "state.json")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = []byte(strings.Replace(string(contents), `"workspace":"`+workspace+`"`, `"workspace":"`+filepath.Clean(canonical)+`"`, 1))
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

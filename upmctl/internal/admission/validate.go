@@ -212,6 +212,10 @@ func claimActionAndScopeValid(action, scope string) bool {
 		return strings.HasPrefix(scope, "vm.")
 	case plan.ActionClusterStart, plan.ActionClusterStop, plan.ActionClusterRestart:
 		return scope == action+":cluster"
+	case plan.ActionClusterDeploy, plan.ActionClusterDestroy:
+		return scope == action+":cluster"
+	case plan.ActionNodeAdd, plan.ActionNodeRemove, plan.ActionNodeAddRecovery, plan.ActionNodeRemoveRecovery:
+		return strings.HasPrefix(scope, action+":k8s-")
 	default:
 		return false
 	}
@@ -237,6 +241,13 @@ func validateClaimBasis(action string, basis plan.Basis) error {
 		}
 		if basis.DisruptionDigest != "" {
 			return fmt.Errorf("cluster claim must not carry disruptionDigest")
+		}
+	case plan.ActionClusterDeploy, plan.ActionClusterDestroy, plan.ActionNodeAdd, plan.ActionNodeRemove, plan.ActionNodeAddRecovery, plan.ActionNodeRemoveRecovery:
+		if !digestPattern.MatchString(basis.InventoryDigest) {
+			return fmt.Errorf("environment claim requires inventoryDigest")
+		}
+		if basis.DisruptionDigest != "" {
+			return fmt.Errorf("environment claim must not carry disruptionDigest")
 		}
 	default:
 		return fmt.Errorf("claim action is unsupported")

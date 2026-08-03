@@ -34,6 +34,14 @@ type HumanTerminal interface {
 	Close() error
 }
 
+// ValueReader is the optional typed-input surface used by the declarative
+// configuration wizard. It is intentionally separate from HumanTerminal so
+// existing approval/adoption fakes cannot accidentally become a configuration
+// writer. Production terminals returned by Open implement both interfaces.
+type ValueReader interface {
+	ReadValue(prompt string) (string, error)
+}
+
 // Terminal reads from and writes to a controlling terminal. It never uses
 // process stdin, stdout, or stderr implicitly.
 type Terminal struct {
@@ -124,6 +132,20 @@ func (t *Terminal) ReadReason(prompt string) (string, error) {
 		return "", ErrEmptyReason
 	}
 	return reason, nil
+}
+
+// ReadValue reads one bounded, trimmed wizard value. Empty values are allowed
+// so callers can apply an explicit, documented default; callers that require a
+// value must validate it before advancing the wizard.
+func (t *Terminal) ReadValue(prompt string) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	line, err := t.readLine(prompt)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
 }
 
 // ConfirmChallenge writes prompt and challenge to the terminal, then requires

@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -279,6 +280,124 @@ ansible_user=vagrant
 	if got := []string{result.Nodes[0].Name, result.Nodes[1].Name, result.Nodes[2].Name}; !reflect.DeepEqual(got, []string{"k8s-1", "k8s-2", "k8s-3"}) {
 		t.Fatalf("node order = %#v", got)
 	}
+}
+
+func TestAddNodeAtomicallyClonesTailHostAndExpandsKubeNodeRange(t *testing.T) {
+	workspace := t.TempDir()
+	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
+	before, err := Load(workspace, expectedFive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	mutation, err := AddNode(AddNodeInput{
+		Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6",
+		AnsibleHost: "192.0.2.66", AnsiblePort: 2222, InternalIP: "192.0.2.16",
+		ExpectedSemanticDigest: before.SemanticDigest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mutation.Before.SemanticDigest != before.SemanticDigest || mutation.After.Path != path {
+		t.Fatalf("mutation evidence = %#v", mutation)
+	}
+	if len(mutation.After.Nodes) != 6 || mutation.After.Nodes[5].Name != "k8s-6" || !mutation.After.Nodes[5].KubeNode {
+		t.Fatalf("after nodes = %#v", mutation.After.Nodes)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(contents)
+	if !strings.Contains(text, "k8s-6 ansible_host=192.0.2.66 ansible_port=2222 ansible_user=vagrant") {
+		t.Fatalf("new host declaration missing: %s", text)
+	}
+	if !strings.Contains(text, "[kube_node]\nk8s-[1:6]") {
+		t.Fatalf("kube_node range was not expanded: %s", text)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("permissions changed: info=%v err=%v", info, err)
+	}
+}
+
+func TestAddNodeRejectsDigestDriftWithoutMutation(t *testing.T) {
+	workspace := t.TempDir()
+	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = AddNode(AddNodeInput{
+		Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6",
+		AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16",
+		ExpectedSemanticDigest: "sha256:" + strings.Repeat("a", 64),
+	})
+	assertErrorIs(t, err, ErrDigestMismatch)
+	current, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(current, original) {
+		t.Fatal("digest rejection changed inventory")
+	}
+}
+
+func TestAddNodeRejectsExistingTargetAndUnsafeAddresses(t *testing.T) {
+	workspace := t.TempDir()
+	writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
+	before, err := Load(workspace, expectedFive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []AddNodeInput{
+		{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-5", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest},
+		{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "not-an-ip", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest},
+	}
+	for index, input := range cases {
+		if _, err := AddNode(input); err == nil {
+			t.Fatalf("case %d unexpectedly succeeded", index)
+		}
+	}
+}
+
+func TestRemoveNodeSupportsPublishedAndUnpublishedRecoveryStates(t *testing.T) {
+	workspace := t.TempDir()
+	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
+	before, err := Load(workspace, expectedFive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noOp, err := RemoveNode(RemoveNodeInput{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", ExpectedSemanticDigest: before.SemanticDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noOp.Before.SemanticDigest != noOp.After.SemanticDigest {
+		t.Fatalf("unpublished recovery changed digest: %#v", noOp)
+	}
+	added, err := AddNode(AddNodeInput{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := RemoveNode(RemoveNodeInput{Workspace: workspace, ExpectedNodes: expectedAfterNames(), Target: "k8s-6", ExpectedSemanticDigest: added.After.SemanticDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed.After.Nodes) != 5 || removed.After.Nodes[4].Name != "k8s-5" {
+		t.Fatalf("removed nodes = %#v", removed.After.Nodes)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(contents), "k8s-6 ") || !strings.Contains(string(contents), "[kube_node]\nk8s-[1:5]") {
+		t.Fatalf("target was not removed: %s", contents)
+	}
+}
+
+func expectedAfterNames() []string {
+	return []string{"k8s-1", "k8s-2", "k8s-3", "k8s-4", "k8s-5", "k8s-6"}
 }
 
 func generatedInventory() string {

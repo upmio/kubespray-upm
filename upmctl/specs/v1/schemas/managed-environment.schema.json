@@ -12,6 +12,7 @@
       "pattern": "^env-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
     },
     "workspace": { "type": "string", "pattern": "^/", "maxLength": 4096 },
+    "status": { "enum": ["ACTIVE", "DESTROYED"] },
     "files": {
       "type": "object",
       "required": ["Vagrantfile", "vagrant/config.rb"],
@@ -27,7 +28,7 @@
     },
     "machines": {
       "type": "object",
-      "minProperties": 3,
+      "minProperties": 0,
       "maxProperties": 8,
       "propertyNames": { "pattern": "^k8s-[1-8]$" },
       "additionalProperties": {
@@ -71,5 +72,19 @@
       "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "const": "DESTROYED" } }
+      },
+      "then": {
+        "properties": { "machines": { "minProperties": 0 } }
+      },
+      "else": {
+        "properties": { "machines": { "minProperties": 3 } }
+      }
+    }
+  ],
   "additionalProperties": false
 }

@@ -9,7 +9,7 @@
 1. `LOCAL-AUTO`：临时 fixture、Go 单元/集成测试，可重复执行，不接触真实 VM 或 Kubernetes。
 2. `HOST-SAFE`：在测试主机使用发布二进制验证文件权限、非 TTY、依赖可见性和 unsupported 契约；不得停止 VM、修改 Kubernetes 或模拟人工 TTY。
 
-人工 `environment adopt`、`approval grant` 和 `approval revoke` 的正确 challenge 流程属于单独的人类验收。自动化只能验证非 TTY 被拒绝，不能代替工程师输入 reason/challenge。
+人工 `environment adopt`、正常 `approval grant` 和 `approval revoke` 的正确 challenge 流程属于单独的人类验收。自动化只能验证正常入口的非 TTY 被拒绝，不能代替工程师输入 reason/challenge；隔离测试候选制品的 `--test-auto` 例外必须单独验证编译标签、环境ID、日志和自动化审计标签。
 
 ## 2. 测试数据和隔离要求
 
@@ -44,13 +44,15 @@
 | SEC-TTY-003 | LOCAL-AUTO/HOST-SAFE | 非 TTY 调用 approval revoke | 同上，且不读取 workspace 控制状态 | `cli.TestNonTTYRevocationStopsBeforeWorkspaceOrDependencyAccess` |
 | SEC-TTY-004 | LOCAL-AUTO | 传入 `--reason`、`--yes`、`--force` 或 actor/subject 注入参数 | `UPMCTL_USAGE`，不能旁路人工输入 | Approval CLI parsing tests |
 | SEC-TTY-005 | 人工 | challenge 不精确匹配或 reason 为空 | 稳定拒绝，不发布 Adopt/Approval/Revocation | 由人在隔离 fixture TTY 执行，不自动化模拟 |
+| SEC-TTY-006 | LOCAL-AUTO | 普通构建或未授权环境调用 `approval grant --test-auto` | `UPMCTL_TEST_AUTO_APPROVAL_DISABLED` / `UPMCTL_TEST_AUTO_APPROVAL_NOT_AUTHORIZED` / 环境不匹配，且不写 Approval | tagged/default app and CLI tests |
 | SEC-LOG-001 | LOCAL-AUTO | 成功 Adopt 含 workspace、环境 ID、reason、challenge、UUID | JSONL 只保留允许字段，敏感值均不存在 | `cli.TestSuccessfulAdoptionRuntimeLogExcludesTrustBoundarySecrets` |
 | SEC-LOG-002 | LOCAL-AUTO | 未知命令名包含客户 token/秘密 | 日志 command=`unknown`，不复制原始输入 | `cli.TestUnknownCommandRuntimeLogDoesNotCopyUserInput` |
 | SEC-LOG-003 | LOCAL-AUTO | JSON stdout 与运行日志同时启用 | stdout 保持单一 envelope；日志为独立合法 JSONL | CLI runtime log tests |
+| SEC-LOG-004 | LOCAL-AUTO | 测试自动批准缺少 `--log-file`，或日志目标不安全 | `UPMCTL_TEST_AUTO_APPROVAL_LOG_REQUIRED` / `UPMCTL_LOG_OPEN_FAILED`，不写 Approval | CLI runtime-log tests |
 | SEC-PROC-001 | LOCAL-AUTO/HOST-SAFE | 外部只读命令超过 `--timeout` | `UPMCTL_INTERRUPTED`，exit 6；底层错误可被 `errors.Is(...DeadlineExceeded)` 识别 | Runner 与 CLI timeout tests |
 | SEC-PROC-002 | LOCAL-AUTO/HOST-SAFE | vagrant/virsh/kubectl 缺失或不可执行 | 观察结果明确标记 source=`unavailable` 并输出 finding；Plan/Preflight 不得放行 | `cli.TestMissingObservationDependenciesReturnExplicitUnavailableSources` |
 | SEC-PROC-003 | LOCAL-AUTO | 参数包含 `$()`、`;` 等 shell 字符 | 原样作为 argv，不做 shell 展开 | Runner argument-preservation tests |
-| SEC-CAP-001 | LOCAL-AUTO/HOST-SAFE | 直接 `vm start/stop/restart/ssh`、cluster、node、addon、verify、report | `UPMCTL_NOT_IMPLEMENTED`，exit 3，runner 调用数为 0 | CLI unsupported-command tests；`audit-cli-contract.sh` 与 `host-safe-cli-coverage.sh` |
+| SEC-CAP-001 | LOCAL-AUTO/HOST-SAFE | 直接 `vm start/stop/restart`、Addon、MCP 或其它未开放的变更入口 | `UPMCTL_NOT_IMPLEMENTED`，exit 3，runner 调用数为 0；cluster/node Plan、verify/report 走各自的只读或审批边界 | CLI unsupported-command tests；`audit-cli-contract.sh` 与 `host-safe-cli-coverage.sh` |
 | SEC-CAP-002 | LOCAL-AUTO/HOST-SAFE | `plan vm stop/restart` 公开入口；主机安全用例固定 `k8s-1` | 返回 `kind=Plan`；`k8s-1` 必须 `BLOCKED`、无 Plan 文件、无目标变更；不得误报 `UPMCTL_NOT_IMPLEMENTED` | M1 lifecycle Plan tests；`host-safe-cli-coverage.sh` |
 | SEC-CAP-003 | LOCAL-AUTO | 对`k8s-1`、R3 `k8s-2`、非allowlist、漂移或不安全的ACTION_REQUIRED `vm.stop`/`vm.restart` Plan调用Approval Prepare/Grant或Apply | 相应lifecycle blocker（R3/范围外可为`UPMCTL_PLAN_ONLY_CAPABILITY`），exit 3；不创建越权Approval、Admission、Claim、Operation、lock或执行器副作用 | lifecycle admission/approval/readiness tests |
 | SEC-CAP-004 | LOCAL-AUTO/HOST-SAFE | 对不存在的 Plan 调用公开 `apply` | `UPMCTL_PLAN_NOT_FOUND`，exit 3；不进入 executor 或写 Operation/Claim | Apply tests；`host-safe-cli-coverage.sh` |

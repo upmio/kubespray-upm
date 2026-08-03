@@ -60,18 +60,18 @@ func BuildValidation(input ValidationInput) PlanValidation {
 }
 
 func BuildPreflight(input PreflightInput) PreflightResult {
-	// Lifecycle Plans remain readable and auditable outside the delivered
-	// executor boundary.  A supported Phase 3a ordinary Worker is different:
-	// it may pass the same preflight and enter the human-approval path.
+	// Lifecycle and fixed environment Plans may pass the same fresh preflight
+	// and enter the human-approval path only when the application supplies the
+	// matching closed executor capability. Unsupported single-node targets are
+	// kept planning-only by the application release gate.
 	planOnly := lifecyclePlanOnly(input.Plan) && !input.ExecutorAvailable
 	lifecycle := lifecycleMaintenanceRequired(input.Plan)
 	clusterLifecycle := clusterLifecycleRequired(input.Plan)
 	approvalStatus := normalizeApprovalStatus(input.ApprovalStatus)
 	admissionStatus := input.AdmissionStatus
-	// No valid Approval, Claim, or Operation can be consumed for an M1
-	// lifecycle Plan in this release. Preserve a missing state, but reject any
-	// supplied approval/operation projection rather than accidentally rendering
-	// it as an executable or resumable path.
+	// A planning-only lifecycle Plan must not consume Approval, Claim, or
+	// Operation projections. Preserve a missing state, but reject any supplied
+	// projection rather than accidentally rendering it executable or resumable.
 	if planOnly && (approvalStatus != ApprovalMissing || input.OperationStatus != "") {
 		approvalStatus = ApprovalInvalid
 		admissionStatus = "INVALID"
@@ -205,7 +205,7 @@ func lifecycleMaintenanceRequired(candidate plan.Plan) bool {
 }
 
 func clusterLifecycleRequired(candidate plan.Plan) bool {
-	return candidate.Action == plan.ActionClusterStart || candidate.Action == plan.ActionClusterStop || candidate.Action == plan.ActionClusterRestart
+	return candidate.Action == plan.ActionClusterDeploy || candidate.Action == plan.ActionClusterDestroy || candidate.Action == plan.ActionNodeAdd || candidate.Action == plan.ActionNodeRemove || candidate.Action == plan.ActionNodeAddRecovery || candidate.Action == plan.ActionNodeRemoveRecovery || candidate.Action == plan.ActionClusterStart || candidate.Action == plan.ActionClusterStop || candidate.Action == plan.ActionClusterRestart
 }
 
 func buildClusterPreflight(candidate plan.Plan, current *ClusterCurrentState) *ClusterPreflight {
@@ -248,6 +248,9 @@ func (result *PreflightResult) addClusterChecks(candidate plan.Plan) {
 		expectedState = "RUNNING"
 	}
 	powerOK := result.Cluster.PowerStateSafe && result.Cluster.PowerState == expectedState
+	if candidate.Action == plan.ActionClusterDeploy || candidate.Action == plan.ActionClusterDestroy || candidate.Action == plan.ActionNodeAdd || candidate.Action == plan.ActionNodeRemove || candidate.Action == plan.ActionNodeAddRecovery || candidate.Action == plan.ActionNodeRemoveRecovery {
+		powerOK = result.Cluster.PowerStateSafe
+	}
 	result.add(CheckClusterPowerState, powerOK, CodeClusterPowerState, "All bound cluster VMs remain in the immutable Plan power state")
 	if result.Cluster.FailureCode != "" && !containsBlocker(result.Blockers, result.Cluster.FailureCode) {
 		result.Blockers = append(result.Blockers, result.Cluster.FailureCode)
@@ -327,8 +330,17 @@ func lifecyclePlanOnly(candidate plan.Plan) bool {
 }
 
 func executorCapability(candidate plan.Plan, requested bool) (bool, string, string) {
+	if candidate.Action == plan.ActionClusterDeploy || candidate.Action == plan.ActionClusterDestroy || candidate.Action == plan.ActionNodeAdd || candidate.Action == plan.ActionNodeRemove || candidate.Action == plan.ActionNodeAddRecovery || candidate.Action == plan.ActionNodeRemoveRecovery {
+		if !requested {
+			return false, CodeExecutorUnavailable, "The environment mutation executor is unavailable"
+		}
+		return true, "", "The Plan is eligible for the fixed Vagrant/Kubespray environment executor"
+	}
 	if clusterLifecycleRequired(candidate) {
-		return false, CodePlanOnlyCapability, "This R3 cluster lifecycle Plan may be human-approved, but no cluster executor is delivered yet; Apply remains blocked"
+		if !requested {
+			return false, CodeExecutorUnavailable, "The fixed cluster/environment executor is unavailable"
+		}
+		return true, "", "The Plan is eligible for the fixed cluster/environment executor"
 	}
 	if lifecyclePlanOnly(candidate) && !requested {
 		return false, CodePlanOnlyCapability, "This lifecycle Plan is outside the executable Phase 3a ordinary Worker scope and remains planning-only"

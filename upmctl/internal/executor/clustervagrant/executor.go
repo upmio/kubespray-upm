@@ -102,7 +102,7 @@ func New(commandRunner runner.Runner) (*Executor, error) {
 		return nil, ErrRunnerRequired
 	}
 	return &Executor{runner: runner.NewMutationRunner(commandRunner,
-		"HOME", "LANG", "LC_ALL", "LIBVIRT_DEFAULT_URI", "LOGNAME", "TMPDIR", "USER", "VAGRANT_HOME",
+		"HOME", "LANG", "LC_ALL", "LIBVIRT_DEFAULT_URI", "LOGNAME", "PATH", "TMPDIR", "USER", "VAGRANT_HOME",
 	)}, nil
 }
 

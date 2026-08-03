@@ -46,6 +46,37 @@ func TestMutationRunnerForcesSafetyPolicy(t *testing.T) {
 	}
 }
 
+func TestMutationRunnerAllowsOnlyTrustedFixedPath(t *testing.T) {
+	workspace := canonicalTempDir(t)
+	delegate := &recordingRunner{result: Result{Started: true}}
+	safe := NewMutationRunner(delegate, "PATH")
+	_, err := safe.Run(context.Background(), Command{
+		Executable: "/usr/bin/vagrant",
+		Dir:        workspace,
+		Env:        []string{"PATH=" + TrustedMutationPath},
+	})
+	if err != nil {
+		t.Fatalf("trusted PATH rejected: %v", err)
+	}
+	if delegate.calls != 1 || delegate.command.Env[0] != "PATH="+TrustedMutationPath {
+		t.Fatalf("delegated command = %+v, want trusted PATH", delegate.command)
+	}
+
+	delegate = &recordingRunner{}
+	safe = NewMutationRunner(delegate, "PATH")
+	_, err = safe.Run(context.Background(), Command{
+		Executable: "/usr/bin/vagrant",
+		Dir:        workspace,
+		Env:        []string{"PATH=/attacker/bin"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "trusted fixed path") {
+		t.Fatalf("attacker PATH error = %v, want fixed-path rejection", err)
+	}
+	if delegate.calls != 0 {
+		t.Fatalf("attacker PATH reached delegate: %d calls", delegate.calls)
+	}
+}
+
 func TestMutationRunnerAllowsOnlySmallerOutputLimit(t *testing.T) {
 	for _, test := range []struct {
 		name string

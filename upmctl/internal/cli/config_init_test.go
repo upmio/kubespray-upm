@@ -134,6 +134,44 @@ func TestConfigInitInteractiveFailsClosedWithoutLocalTTY(t *testing.T) {
 	}
 }
 
+func TestConfigInitInteractiveWizardPublishesValidatedConfig(t *testing.T) {
+	directory := cliRealTempDir(t)
+	target := filepath.Join(directory, "wizard.json")
+	var stdout, stderr, ttyOutput bytes.Buffer
+	input := strings.Join([]string{
+		"env-cli-wizard", "5", "4", "4096", "4", "4096", "6", "8192", "no", "nat", "101", "8.8.8.8", "calico", "1.36.1", "", "CONFIRM-WIZARD",
+	}, "\n") + "\n"
+	command := New(app.New(&cliCountingRunner{}), &stdout, &stderr)
+	command.challenge = func() (string, error) { return "CONFIRM-WIZARD", nil }
+	command.openTTY = func() (terminal.HumanTerminal, error) {
+		return terminal.New(strings.NewReader(input), &ttyOutput), nil
+	}
+	if code := command.Run([]string{"config", "init", "--file", target, "--interactive", "--output", "json", "--request-id", "req-wizard"}); code != 0 {
+		t.Fatalf("interactive config init exit=%d stdout=%s stderr=%s tty=%s", code, stdout.String(), stderr.String(), ttyOutput.String())
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+		t.Fatalf("wizard output is not JSON: %v; output=%s", err, stdout.String())
+	}
+	if envelope["kind"] != "ConfigInitResult" {
+		t.Fatalf("wizard kind=%v, want ConfigInitResult", envelope["kind"])
+	}
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != environmentconfig.CanonicalFileMode {
+		t.Fatalf("wizard target identity=%v err=%v", info, err)
+	}
+	config, err := environmentconfig.LoadSource(target)
+	if err != nil {
+		t.Fatalf("wizard target decode: %v", err)
+	}
+	if config.Metadata.EnvironmentID != "env-cli-wizard" || config.Spec.Topology.NodeCount != 5 || config.Spec.Network.Mode != "nat" || config.Spec.Kubernetes.CNI.Name != "calico" {
+		t.Fatalf("wizard config=%#v", config)
+	}
+	if !strings.Contains(ttyOutput.String(), "Configuration summary:") || !strings.Contains(ttyOutput.String(), "CONFIRM-WIZARD") {
+		t.Fatalf("wizard did not render confirmation summary/challenge: %q", ttyOutput.String())
+	}
+}
+
 func cliRealTempDir(t *testing.T) string {
 	t.Helper()
 	directory, err := filepath.EvalSymlinks(t.TempDir())

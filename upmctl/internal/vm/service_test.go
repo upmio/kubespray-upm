@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
@@ -59,6 +61,7 @@ func TestServiceListAggregatesVagrantLibvirtAndKubernetes(t *testing.T) {
 		"vagrant [ssh k8s-1 -c true]":                                       {Started: true, ExitCode: 0},
 		"vagrant [ssh k8s-2 -c true]":                                       {Started: true, ExitCode: 255},
 		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {
+			Started: true, ExitCode: 0,
 			Stdout: `{"items":[{"metadata":{"name":"k8s-1","uid":"node-uid-1"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.200.101"}],"nodeInfo":{"bootID":"boot-k8s-1"}}},{"metadata":{"name":"k8s-9","uid":"extra-node"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`,
 		},
 	}, errors: map[string]error{"vagrant [ssh k8s-2 -c true]": errors.New("ssh unavailable")}}
@@ -113,6 +116,40 @@ func TestServiceListAggregatesVagrantLibvirtAndKubernetes(t *testing.T) {
 	}
 }
 
+func TestReadLibvirtInventoryRecognizesOnlyKnownLegacyKubesprayDomainForm(t *testing.T) {
+	const legacyUUID = "11111111-1111-4111-8111-111111111111"
+	const separatedUUID = "22222222-2222-4222-8222-222222222222"
+	fake := &fakeRunner{results: map[string]runner.Result{
+		"virsh [list --all --name]": {
+			Stdout: "kubesprayk8s-1\nfixture_k8s-2\nunrelatedk8s-3\n",
+		},
+		"virsh [domuuid kubesprayk8s-1]": {Stdout: legacyUUID + "\n"},
+		"virsh [domuuid fixture_k8s-2]":  {Stdout: separatedUUID + "\n"},
+	}}
+
+	domains, findings, available, err := NewService(fake).readLibvirtInventory(context.Background())
+	if err != nil || !available {
+		t.Fatalf("readLibvirtInventory() err=%v available=%t", err, available)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("readLibvirtInventory() findings=%#v, want none", findings)
+	}
+	if got := domains["k8s-1"]; got != (domainObservation{Name: "kubesprayk8s-1", UUID: legacyUUID}) {
+		t.Fatalf("legacy kubespray domain = %#v", got)
+	}
+	if got := domains["k8s-2"]; got != (domainObservation{Name: "fixture_k8s-2", UUID: separatedUUID}) {
+		t.Fatalf("separator-form domain = %#v", got)
+	}
+	if _, found := domains["k8s-3"]; found {
+		t.Fatalf("unknown direct-prefix domain was incorrectly claimed: %#v", domains)
+	}
+	for _, command := range fake.commands {
+		if reflect.DeepEqual(command.Args, []string{"domuuid", "unrelatedk8s-3"}) {
+			t.Fatalf("unrelated direct-prefix domain triggered a libvirt identity lookup: %#v", fake.commands)
+		}
+	}
+}
+
 func TestServiceListStoppedMachineUsesFixedSSHUnavailableWitness(t *testing.T) {
 	const uuid = "33333333-3333-4333-8333-333333333333"
 	for _, test := range []struct {
@@ -136,10 +173,10 @@ func TestServiceListStoppedMachineUsesFixedSSHUnavailableWitness(t *testing.T) {
 			wantSSHState: "reachable", wantSSHSource: "observed", wantHealth: "INCONSISTENT", wantFinding: "SSH_PROBE_UNEXPECTED_SUCCESS",
 		},
 		{
-			name:         "indeterminate probe stays unknown",
+			name:         "indeterminate probe is bounded by stopped power evidence",
 			vagrantState: "shut off", libvirtState: "stopped",
 			probeResult: runner.Result{Started: false, ExitCode: -1}, probeErr: errors.New("vagrant ssh did not start"),
-			wantSSHState: "unknown", wantSSHSource: "unknown", wantHealth: "UNKNOWN", wantFinding: "SSH_PROBE_OUTCOME_UNKNOWN",
+			wantSSHState: "unavailable", wantSSHSource: "unavailable", wantHealth: "STOPPED", wantFinding: "SSH_PROBE_INFERRED_UNAVAILABLE",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -185,6 +222,110 @@ func TestServiceListStoppedMachineUsesFixedSSHUnavailableWitness(t *testing.T) {
 			}
 			assertFixedSSHProbe(t, fake.commands, workspace, "k8s-3")
 		})
+	}
+}
+
+func TestServiceListCanonicalizesVagrantStoppedAliases(t *testing.T) {
+	const uuid = "33333333-3333-4333-8333-333333333333"
+	workspace := t.TempDir()
+	mustWriteID(t, workspace, "k8s-3", uuid)
+	kubeconfig := filepath.Join(workspace, "inventory", "sample", "artifacts", "admin.conf")
+	if err := os.MkdirAll(filepath.Dir(kubeconfig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kubeconfig, []byte("fixture"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeRunner{results: map[string]runner.Result{
+		"vagrant [status --machine-readable]":                         {Stdout: "1,k8s-3,state,shutoff\n"},
+		"virsh [list --all --name]":                                   {Stdout: "fixture_k8s-3\n"},
+		"virsh [domuuid fixture_k8s-3]":                               {Stdout: uuid + "\n"},
+		"virsh [domstate " + uuid + "]":                               {Stdout: "shut off\n"},
+		"virsh [dominfo " + uuid + "]":                                {Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+		"virsh [domblklist " + uuid + " --details]":                   {Stdout: "Type Device Target Source\n"},
+		"vagrant [ssh-config k8s-3]":                                  {},
+		"vagrant [ssh k8s-3 -c true]":                                 {Started: false, ExitCode: -1},
+		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {Started: true, ExitCode: 1, Stderr: "api unavailable"},
+	}, errors: map[string]error{
+		"vagrant [ssh-config k8s-3]":                                  errors.New("vagrant ssh-config unavailable for stopped VM"),
+		"vagrant [ssh k8s-3 -c true]":                                 errors.New("vagrant ssh did not start"),
+		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": errors.New("api unavailable"),
+	}}
+
+	list, err := NewService(fake).List(context.Background(), upmcontext.Deployment{
+		Workspace: workspace, Kubeconfig: kubeconfig, Managed: true, MachineIDs: map[string]string{"k8s-3": uuid},
+	}, upmconfig.Config{Prefix: "k8s", NodeCount: 3, ControlPlaneCount: 1, EtcdCount: 1, UPMCount: 1})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	machine, found := machineByName(list, "k8s-3")
+	if !found {
+		t.Fatalf("k8s-3 missing from %#v", list.Machines)
+	}
+	if machine.VagrantState != "poweroff" || machine.Power.Vagrant != "poweroff" || machine.Health != "STOPPED" || machine.Network.SSHState != "unavailable" {
+		t.Fatalf("canonical stopped observation = %#v commands=%#v", machine, fake.commands)
+	}
+	if !containsFindingCode(machine.Findings, "SSH_PROBE_INFERRED_UNAVAILABLE") {
+		t.Fatalf("canonical stopped findings = %#v", machine.Findings)
+	}
+}
+
+func TestServiceListSerializesConcurrentVagrantObservation(t *testing.T) {
+	const uuid = "33333333-3333-4333-8333-333333333333"
+	workspace := t.TempDir()
+	mustWriteID(t, workspace, "k8s-3", uuid)
+	kubeconfig := filepath.Join(workspace, "inventory", "sample", "artifacts", "admin.conf")
+	if err := os.MkdirAll(filepath.Dir(kubeconfig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kubeconfig, []byte("fixture"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fixture := &exclusiveVagrantRunner{results: map[string]runner.Result{
+		"vagrant [status --machine-readable]":                         {Started: true, ExitCode: 0, Stdout: "1,k8s-3,state,running\n"},
+		"virsh [list --all --name]":                                   {Started: true, ExitCode: 0, Stdout: "fixture_k8s-3\n"},
+		"virsh [domuuid fixture_k8s-3]":                               {Started: true, ExitCode: 0, Stdout: uuid + "\n"},
+		"virsh [domstate " + uuid + "]":                               {Started: true, ExitCode: 0, Stdout: "running\n"},
+		"virsh [dominfo " + uuid + "]":                                {Started: true, ExitCode: 0, Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+		"virsh [domblklist " + uuid + " --details]":                   {Started: true, ExitCode: 0, Stdout: "Type Device Target Source\n"},
+		"vagrant [ssh-config k8s-3]":                                  {Started: true, ExitCode: 0, Stdout: "HostName 192.168.200.103\nPort 22\n"},
+		"vagrant [ssh k8s-3 -c true]":                                 {Started: true, ExitCode: 0},
+		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {Started: true, ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.200.103"}],"nodeInfo":{"bootID":"boot-k8s-3"}}}]}`},
+	}}
+	service := NewService(fixture)
+	deployment := upmcontext.Deployment{Workspace: workspace, Kubeconfig: kubeconfig, Managed: true, MachineIDs: map[string]string{"k8s-3": uuid}}
+	config := upmconfig.Config{Prefix: "k8s", NodeCount: 3, ControlPlaneCount: 1, EtcdCount: 1, UPMCount: 1}
+
+	start := make(chan struct{})
+	type outcome struct {
+		list List
+		err  error
+	}
+	results := make(chan outcome, 2)
+	for range 2 {
+		go func() {
+			<-start
+			list, err := service.List(context.Background(), deployment, config)
+			results <- outcome{list: list, err: err}
+		}()
+	}
+	close(start)
+	for range 2 {
+		result := <-results
+		if result.err != nil {
+			t.Fatalf("concurrent List() error = %v", result.err)
+		}
+		machine, found := machineByName(result.list, "k8s-3")
+		if !found || machine.Health != "RUNNING_HEALTHY" {
+			t.Fatalf("concurrent List() machine=%#v found=%t", machine, found)
+		}
+	}
+	if fixture.overlapped() {
+		t.Fatal("concurrent VM observations reached Vagrant at the same time")
+	}
+	if _, err := os.Lstat(filepath.Join(workspace, ".upmctl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only Vagrant serialization created workspace control state: %v", err)
 	}
 }
 
@@ -258,7 +399,7 @@ func TestDeriveHealthDetectsCrossSourceDrift(t *testing.T) {
 
 func TestKubernetesAPIReachableWithZeroNodes(t *testing.T) {
 	fake := &fakeRunner{results: map[string]runner.Result{
-		"kubectl [--kubeconfig /tmp/admin.conf get nodes -o json]": {Stdout: `{"items":[]}`},
+		"kubectl [--kubeconfig /tmp/admin.conf get nodes -o json]": {Started: true, ExitCode: 0, Stdout: `{"items":[]}`},
 	}, errors: map[string]error{}}
 	states, finding, available, err := NewService(fake).readKubernetesNodes(context.Background(), upmcontext.Deployment{Kubeconfig: "/tmp/admin.conf"})
 	if err != nil || !available || finding != nil || len(states) != 0 {
@@ -283,6 +424,66 @@ func TestParseVagrantStatusRequiresMachineStates(t *testing.T) {
 	_, err := parseVagrantStatus("1,,ui,hello\n")
 	if err == nil {
 		t.Fatal("parseVagrantStatus() error = nil, want error")
+	}
+}
+
+func TestListMetadataMachinesIgnoresEmptyDestroyedProviderDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".vagrant", "machines", "k8s-6", "libvirt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names, findings := listMetadataMachines(workspace)
+	if len(names) != 0 {
+		t.Fatalf("empty provider metadata names = %#v, want none", names)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("empty provider metadata findings = %#v, want none", findings)
+	}
+}
+
+func TestListMetadataMachinesRetainsNonEmptyProviderDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, ".vagrant", "machines", "k8s-6", "libvirt")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "id"), []byte("not-a-uuid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	names, findings := listMetadataMachines(workspace)
+	if len(names) != 1 || names[0] != "k8s-6" {
+		t.Fatalf("non-empty provider metadata names = %#v, want [k8s-6]", names)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("non-empty provider metadata findings = %#v, want none", findings)
+	}
+}
+
+func TestServiceListDoesNotTreatDestroyedVagrantPlaceholderAsMissingIdentity(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".vagrant", "machines", "k8s-3", "libvirt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeRunner{results: map[string]runner.Result{
+		"vagrant [status --machine-readable]": {Stdout: "1,k8s-3,state,not_created\n"},
+		"virsh [list --all --name]":           {Stdout: ""},
+	}}
+
+	list, err := NewService(fake).List(context.Background(), upmcontext.Deployment{
+		Workspace: workspace, Managed: true,
+	}, upmconfig.Config{Prefix: "k8s", NodeCount: 3, ControlPlaneCount: 1, EtcdCount: 1, UPMCount: 1})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	machine, found := machineByName(list, "k8s-3")
+	if !found {
+		t.Fatalf("k8s-3 missing from %#v", list.Machines)
+	}
+	if machine.VagrantState != "not_created" || machine.Identity.LibvirtUUID != "" || machine.Sources["libvirtInventory"] != "absent" {
+		t.Fatalf("destroyed placeholder observation = %#v", machine)
+	}
+	if containsFindingCode(machine.Findings, "VAGRANT_METADATA_ID_MISSING") {
+		t.Fatalf("destroyed placeholder falsely reported missing metadata: %#v", machine.Findings)
 	}
 }
 
@@ -327,4 +528,43 @@ func assertFixedSSHProbe(t *testing.T, commands []runner.Command, workspace, nod
 	if len(probes) != 1 || !reflect.DeepEqual(probes[0], want) {
 		t.Fatalf("ssh probes = %#v, want exactly %#v", probes, want)
 	}
+}
+
+// exclusiveVagrantRunner intentionally fails if two Vagrant invocations
+// overlap. It models the vagrant-libvirt status race seen on the real test
+// host while allowing unrelated libvirt/kubectl reads to proceed normally.
+type exclusiveVagrantRunner struct {
+	mu              sync.Mutex
+	activeVagrant   bool
+	vagrantOverlaps bool
+	results         map[string]runner.Result
+}
+
+func (r *exclusiveVagrantRunner) Run(_ context.Context, command runner.Command) (runner.Result, error) {
+	key := command.Executable + " " + fmt.Sprint(command.Args)
+	if command.Executable == "vagrant" {
+		r.mu.Lock()
+		if r.activeVagrant {
+			r.vagrantOverlaps = true
+			r.mu.Unlock()
+			return runner.Result{Started: true, ExitCode: 1}, errors.New("simulated Vagrant concurrent access failure")
+		}
+		r.activeVagrant = true
+		r.mu.Unlock()
+		// Long enough for the second concurrent List to contend before this
+		// invocation completes when workspace serialization is absent.
+		time.Sleep(40 * time.Millisecond)
+		defer func() {
+			r.mu.Lock()
+			r.activeVagrant = false
+			r.mu.Unlock()
+		}()
+	}
+	return r.results[key], nil
+}
+
+func (r *exclusiveVagrantRunner) overlapped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.vagrantOverlaps
 }

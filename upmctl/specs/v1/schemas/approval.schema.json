@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://upm.io/schemas/upmctl/v1alpha1/approval.schema.json",
-  "title": "upmctl immutable human approval",
+  "title": "upmctl immutable approval evidence",
   "type": "object",
   "required": [
     "apiVersion",
@@ -40,7 +40,7 @@
     "riskLevel": { "enum": ["R1", "R2", "R3"] },
     "approvalScope": { "type": "string", "pattern": "^(?:vm\\.(?:start|stop|restart):k8s-[1-8]|cluster\\.(?:start|stop|restart):cluster)$" },
     "basis": { "$ref": "#/$defs/basis" },
-    "policyVersion": { "const": "human-approval-v1" },
+    "policyVersion": { "enum": ["human-approval-v1", "test-auto-approval-v1"] },
     "approvedAt": { "type": "string", "format": "date-time" },
     "expiresAt": { "type": "string", "format": "date-time" },
     "approver": { "$ref": "#/$defs/approver" },
@@ -93,8 +93,8 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "username": { "type": "string", "minLength": 1, "maxLength": 128 },
         "hostname": { "type": "string", "minLength": 1, "maxLength": 255 },
-        "source": { "const": "human-cli" },
-        "authMethod": { "const": "interactive-tty" }
+        "source": { "enum": ["human-cli", "test-automation"] },
+        "authMethod": { "enum": ["interactive-tty", "non-interactive-test"] }
       },
       "additionalProperties": false
     },
@@ -102,7 +102,7 @@
       "type": "object",
       "required": ["method", "terminal", "challengeDigest", "confirmedAt"],
       "properties": {
-        "method": { "const": "typed-challenge" },
+        "method": { "enum": ["typed-challenge", "automated-audit"] },
         "terminal": { "type": "string", "minLength": 1, "maxLength": 256 },
         "challengeDigest": { "$ref": "#/$defs/digest" },
         "confirmedAt": { "type": "string", "format": "date-time" }
@@ -111,6 +111,38 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": { "policyVersion": { "const": "human-approval-v1" } }
+      },
+      "then": {
+        "properties": {
+          "approver": {
+            "properties": {
+              "source": { "const": "human-cli" },
+              "authMethod": { "const": "interactive-tty" }
+            }
+          },
+          "humanPresence": { "properties": { "method": { "const": "typed-challenge" } } }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "policyVersion": { "const": "test-auto-approval-v1" } }
+      },
+      "then": {
+        "properties": {
+          "approver": {
+            "properties": {
+              "source": { "const": "test-automation" },
+              "authMethod": { "const": "non-interactive-test" }
+            }
+          },
+          "humanPresence": { "properties": { "method": { "const": "automated-audit" } } }
+        }
+      }
+    },
     {
       "if": {
         "required": ["action"],

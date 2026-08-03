@@ -1,8 +1,8 @@
 schemaVersion: upmctl.test-coverage/v1
 metadata:
-  phase: phase-3c-cluster-lifecycle-in-progress
-  auditedAt: "2026-07-20"
-  scope: "CLI command tree, limited vm.start and Phase 3a ordinary-Worker vm.stop/vm.restart execution, Phase 3c cluster admission boundaries, Operation recovery boundaries, output formats, exit codes, runtime logging, and live-test safety"
+  phase: phase-m1-environment-lifecycle
+  auditedAt: "2026-07-24"
+  scope: "CLI command tree, fixed VM/cluster/node execution workflows, read-only verification/reporting, Operation safety boundaries, output formats, exit codes, runtime logging, and live-test safety"
   authority:
     - upmctl/specs/v1/cli-contract.md
     - upmctl/specs/v1/acceptance.md
@@ -12,6 +12,9 @@ metadata:
     - upmctl/internal/app/approval.go
     - upmctl/internal/app/apply.go
     - upmctl/internal/app/lifecycle_apply.go
+    - upmctl/internal/app/environment_apply.go
+    - upmctl/internal/clusterhealth/checker.go
+    - upmctl/internal/executor/environment/executor.go
     - upmctl/internal/app/recovery.go
     - upmctl/internal/plan/planner_vm_lifecycle.go
     - upmctl/scripts/validate-test-environment.sh
@@ -49,7 +52,7 @@ executionClasses:
     description: "May re-observe a managed environment and append immutable Operation journal evidence, but cannot invoke an executor or replay Vagrant."
   TARGET_MUTATION_EXECUTABLE:
     targetMutation: true
-    description: "Only explicitly documented approved ordinary-Worker R1 vm.start and Phase 3a R2 vm.stop/vm.restart workflows may mutate a target."
+    description: "Only explicitly documented approved fixed VM, cluster, and one-tail-Worker node workflows may mutate a target."
   TARGET_MUTATION_CLOSED:
     targetMutation: false
     description: "Current release must fail closed without invoking an executor or legacy script."
@@ -70,9 +73,12 @@ stories:
   - id: US-APR-01
     title: "由管理员批准、查询并撤销 Plan 审批证据"
   - id: US-EXEC-01
-    title: "对批准的普通Worker R1 vm.start或Phase 3a R2 stop/restart执行受控变更并记录Operation"
+    title: "对批准的 VM、cluster 或 one-tail-Worker node Plan 执行受控变更并记录Operation"
   - id: US-OP-01
     title: "查询、边界取消或仅观察恢复已有 vm.start Operation"
+
+  - id: US-VERIFY-01
+    title: "执行真实环境健康验证并生成当前状态报告"
   - id: US-AUTO-01
     title: "自动化以稳定 JSON、requestId、退出码和 JSONL 日志消费 CLI"
   - id: US-SAFE-01
@@ -129,7 +135,7 @@ commands:
     command: "upmctl environment adopt --environment-id ENV_ID --workspace PATH"
     support: IMPLEMENTED
     executionClass: HUMAN_CONTROL_STATE_WRITE
-    actor: HUMAN_TTY_ONLY
+    actor: HUMAN_TTY_ONLY_OR_TEST_CANDIDATE
     successKind: ManagedEnvironment
     successExit: [0]
     writes:
@@ -342,8 +348,8 @@ commands:
     writes:
       - ".upmctl/approvals/by-plan/<planId>.json"
     liveSafe: true
-    liveSafetyCondition: "Requires an eligible unexpired ACTION_REQUIRED R1 vm.start or Phase 3a R2 vm.stop/vm.restart Plan with PASSED preflight and an on-console human. k8s-1, R3 k8s-2, and out-of-scope lifecycle Plans must reject before Approval state is written."
-    currentAutomatedEvidence: FIXTURE_TTY_ONLY
+    liveSafetyCondition: "Normal mode requires an eligible unexpired ACTION_REQUIRED R1 vm.start or Phase 3a R2 vm.stop/vm.restart Plan with PASSED preflight and an on-console human. The only automated exception is a disposable test candidate built with upmctl_test, exact UPMCTL_TEST_ENVIRONMENT_ID, UPMCTL_TEST_AUTO_APPROVAL=1, and private --log-file. k8s-1, R3 k8s-2, and out-of-scope lifecycle Plans must reject before Approval state is written."
+    currentAutomatedEvidence: FIXTURE_TTY_AND_TAGGED_TEST_AUTO
     requiredLiveCoverage: true
 
   - id: CMD-APPROVAL-GET
@@ -394,8 +400,8 @@ commands:
     policyExit: [3]
     errorExit: [4, 5, 6, 70]
     liveSafe: false
-    liveSafetyCondition: "Executable cases are approved, fresh ordinary-Worker k8s-3 through k8s-8 R1 vm.start or Phase 3a R2 vm.stop/vm.restart Plans. Host-safe coverage may use only a missing or malformed Plan ID; valid Apply requires an explicitly authorized disposable fixture."
-    specialAssertion: "R2 lifecycle Apply uses only fixed cordon/drain/halt[/start/verified-uncordon] boundaries after durable Approval, Claim, Operation, and STEP_RUNNING evidence. k8s-1, R3 k8s-2, and out-of-scope plans fail before target mutation."
+    liveSafetyCondition: "Executable cases are approved, fresh fixed VM, cluster, or one-tail-Worker node Plans. Host-safe coverage uses only missing/malformed Plan IDs and read-only fixtures; valid target mutation requires an explicitly authorized disposable or maintenance-window fixture."
+    specialAssertion: "Every environment Apply uses a fixed argv, lock, Claim, durable Operation/journal, fresh observations, command receipt, postcondition, and Managed State compare-and-replace. PARTIAL/INTERRUPTED never auto-replays or compensates."
     currentAutomatedEvidence: UNIT_AND_HOST_SAFE_MISSING_PLAN_CASE
     requiredLiveCoverage: true
 
@@ -441,18 +447,31 @@ commands:
     requiredLiveCoverage: true
 
   - id: CMD-UNSUPPORTED-VM
-    command: "upmctl vm start|stop|restart|ssh ..."
+    command: "upmctl vm start|stop|restart ..."
     support: UNAVAILABLE_CURRENT_PHASE
     executionClass: TARGET_MUTATION_CLOSED
     actor: NONE
     expectedError: UPMCTL_NOT_IMPLEMENTED
     expectedExit: [3]
     liveSafe: true
-    currentAutomatedEvidence: PARTIAL_UNIT_ONLY
+    currentAutomatedEvidence: UNIT_AND_VALIDATION_SCRIPT
+    requiredLiveCoverage: true
+
+  - id: CMD-VM-SSH
+    command: "upmctl vm ssh NODE"
+    support: IMPLEMENTED_LIMITED
+    executionClass: TARGET_MUTATION_CLOSED
+    actor: HUMAN_TTY_ONLY
+    successKind: PLAIN_TEXT_SESSION
+    successExit: [0]
+    policyExit: [2, 3]
+    liveSafe: false
+    liveSafetyCondition: "Break-glass only: local controlling TTY, text output, managed running VM, complete identity, and exact vagrant ssh NODE boundary. It is unavailable to Skills, MCP, CI, pipes, and machine output."
+    currentAutomatedEvidence: UNIT_AND_HOST_SAFE_NONTTY_CASE
     requiredLiveCoverage: true
 
   - id: CMD-UNSUPPORTED-PLAN
-    command: "upmctl plan node add|remove; plan addon install"
+    command: "upmctl plan addon install|remove ..."
     support: UNAVAILABLE_CURRENT_PHASE
     executionClass: TARGET_MUTATION_CLOSED
     actor: NONE
@@ -463,21 +482,52 @@ commands:
     requiredLiveCoverage: true
 
   - id: CMD-CLUSTER-LIFECYCLE
-    command: "upmctl plan cluster start|stop|restart; approval grant; apply --plan-id PLAN_ID"
-    support: IMPLEMENTED_ADMISSION_ONLY
-    executionClass: CONTROL_STATE_WRITE
+    command: "upmctl plan cluster deploy|destroy|start|stop|restart; approval grant; apply --plan-id PLAN_ID"
+    support: IMPLEMENTED_LIMITED
+    executionClass: TARGET_MUTATION_EXECUTABLE
     actor: HUMAN_TTY_AND_APPROVED_PLAN_CALLER
     successKind: ApplyResult
-    successExit: [3]
+    successExit: [0]
     policyExit: [3]
+    errorExit: [4, 5, 6, 70]
     liveSafe: false
-    liveSafetyCondition: "Plan and Approval are read-only/TTY-gated. A fresh approved Apply may persist Operation, Claim, and journal admission state, then returns BLOCKED before any Vagrant or Kubernetes mutation until the cluster executor/full verify release."
-    specialAssertion: "Apply returns UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED with sideEffectState=NOT_STARTED; no target environment mutation is implied."
-    currentAutomatedEvidence: UNIT_AND_CLI_FIXTURE_ADMISSION_CASE
+    liveSafetyCondition: "Cluster deploy/destroy and lifecycle Apply are R3 operations. A real run requires an explicit maintenance-window authorization; the local and remote evidence in this matrix is read-only."
+    specialAssertion: "Only the fixed Vagrant workflow may run; each command and postcondition is journaled, and Managed State is updated only after a successful complete proof."
+    currentAutomatedEvidence: UNIT_AND_CLI_FIXTURE_APPLY_CASE
+    requiredLiveCoverage: true
+
+  - id: CMD-NODE-SCALE
+    command: "upmctl plan node add|remove; approval grant; apply --plan-id PLAN_ID"
+    support: IMPLEMENTED_LIMITED
+    executionClass: TARGET_MUTATION_EXECUTABLE
+    actor: HUMAN_TTY_AND_APPROVED_PLAN_CALLER
+    successKind: ApplyResult
+    successExit: [0]
+    policyExit: [3]
+    errorExit: [4, 5, 6, 70]
+    liveSafe: false
+    liveSafetyCondition: "Only the next contiguous or highest ordinary Worker is eligible. A real add/remove requires explicit maintenance-window authorization; host-safe coverage uses BLOCKED plans and no mutation."
+    specialAssertion: "node.add uses fixed Vagrant no-provision plus Kubespray facts/scale; node.remove uses fresh disruption evidence, drain, Kubespray remove-node, then fixed Vagrant destroy."
+    currentAutomatedEvidence: UNIT_AND_CLI_FIXTURE_APPLY_CASE
+    requiredLiveCoverage: true
+
+  - id: CMD-VERIFY-REPORT
+    command: "upmctl verify; upmctl report generate"
+    support: IMPLEMENTED
+    executionClass: READ_ONLY_EXTERNAL
+    actor: ANY
+    successKind: VerificationResult_OR_Report
+    successExit: [0]
+    policyExit: [3]
+    errorExit: [4, 6, 70]
+    liveSafe: true
+    liveSafetyCondition: "Read-only Vagrant/libvirt/Kubernetes observations only; exit 3 is a complete result with safety findings."
+    specialAssertion: "The health checker partitions full PodList evidence per managed node and verifies CNI, critical DaemonSets, DNS endpoints, and Pod health."
+    currentAutomatedEvidence: UNIT_AND_REMOTE_READONLY_PASS
     requiredLiveCoverage: true
 
   - id: CMD-UNSUPPORTED-OTHER
-    command: "upmctl node ...; verify; report generate"
+    command: "upmctl addon ...; direct mutation, force, or arbitrary Vagrant/Kubespray arguments"
     support: UNAVAILABLE_CURRENT_PHASE
     executionClass: TARGET_MUTATION_CLOSED
     actor: NONE
@@ -535,7 +585,7 @@ requiredTestCases:
     command: "upmctl capabilities --output json"
     setup: "No workspace and no cluster dependencies."
     expectedExit: 0
-    assertions: ["phase=phase-3c-cluster-lifecycle-in-progress", "plan.vm.stop and plan.vm.restart expose Phase 3a ordinary-Worker lifecycle planning", "plan.cluster.lifecycle exposes R3 Plan/Approval/read-only Preflight and admission-only Apply", "cluster Apply remains BLOCKED with executor-not-released and no target mutation", "plan.apply and vm.mutate describe the limited R1/R2 execution boundary", "unavailable capabilities match command tree"]
+    assertions: ["phase=phase-m1-environment-lifecycle", "plan.vm.stop and plan.vm.restart expose Phase 3a ordinary-Worker lifecycle planning", "plan.cluster.lifecycle and plan.cluster.deploy-destroy expose fixed R3 workflows", "plan.node.add-remove exposes one-tail-Worker R2 scaling", "plan.apply and vm.mutate describe only fixed approved execution boundaries", "unavailable capabilities match command tree"]
     liveSafety: SAFE
 
   - id: TC-CLI-003
@@ -729,6 +779,14 @@ requiredTestCases:
     assertions: ["stop uses only cordon -> drain -> halt and remains cordoned", "restart adds only no-provision start then verified health/new boot ID -> uncordon", "every command has durable STEP_RUNNING, receipt, and postcondition evidence", "PARTIAL/INTERRUPTED never auto-compensates or resumes", "record as E2E_PENDING until an authorized maintenance-window run is saved"]
     liveSafety: REQUIRES_EXPLICIT_TARGET_MUTATION_AUTHORIZATION
 
+  - id: TC-EXEC-003
+    story: US-EXEC-01
+    command: "approved cluster deploy/destroy or node add/remove: preflight; apply; operation get"
+    setup: "Disposable fixture with a digest-bound managed workspace, valid human Approval, exact inventory/config basis, and a scripted fixed executor."
+    expectedExit: [0, 3, 4, 5, 6]
+    assertions: ["cluster and node workflows persist Claim before the first executor call", "fixed Vagrant/Kubespray argv only", "each step has receipt and postcondition evidence", "Managed State compare-and-replace accepts legacy default-status encoding but rejects drift", "PARTIAL/INTERRUPTED never blind-replay a completed external step"]
+    liveSafety: REQUIRES_EXPLICIT_TARGET_MUTATION_AUTHORIZATION
+
   - id: TC-OP-001
     story: US-OP-01
     command: "operation get; cancel before STEP_RUNNING; observation-only resume of PARTIAL or INTERRUPTED vm.start"
@@ -739,7 +797,7 @@ requiredTestCases:
 
   - id: TC-SAFE-001
     story: US-SAFE-01
-    command: "direct vm start|stop|restart|ssh and every unavailable cluster, node, addon, verify, and report command"
+    command: "direct vm start|stop|restart and every unavailable addon, MCP, force, or argument-passthrough command"
     expectedExit: 3
     assertions: ["error.code=UPMCTL_NOT_IMPLEMENTED", "no target command invoked", "no new .upmctl operation/claim/lock artifacts"]
     liveSafety: SAFE
@@ -761,8 +819,8 @@ requiredTestCases:
 releaseGate:
   verdict: NOT_READY_FOR_FULL_ADMINISTRATOR_OPERATIONS
   reasons:
-    - "Actual target mutation is limited to approved ordinary-Worker R1 vm.start and Phase 3a R2 vm.stop/vm.restart fixed workflows; authorized real lifecycle E2E evidence is still pending."
-    - "Cluster lifecycle, node add/remove, addon lifecycle, direct VM control, and arbitrary Vagrant or Kubespray argument execution remain unavailable."
-    - "Host-safe coverage exercises only zero-target-mutation cases. Human TTY approval and every valid Apply, cancel, resume, or ACTION_REQUIRED lifecycle-Plan story still require an explicitly authorized disposable fixture."
+    - "Fixed cluster deploy/destroy/lifecycle and node add/remove execution is implemented and fixture-tested, but authorized real destructive E2E evidence is still pending."
+    - "Addon lifecycle, MCP writes, direct VM control, and arbitrary Vagrant or Kubespray argument execution remain unavailable."
+    - "Host-safe coverage exercises only zero-target-mutation cases. Human TTY approval and every valid Apply, cancel, resume, or ACTION_REQUIRED Plan story still require an explicitly authorized disposable or maintenance-window fixture."
     - "An all-running environment cannot produce the stopped-Worker vm.start ACTION_REQUIRED case, and a Phase 3a lifecycle ACTION_REQUIRED case requires complete inventory, disruption, identity, boot-ID, and schedulability evidence."
     - "There is no upmctl reset/unadopt command; repeatable cleanup requires a guarded disposable-workspace procedure outside the CLI."

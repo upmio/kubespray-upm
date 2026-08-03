@@ -36,7 +36,7 @@ var (
 	claimIDPattern    = regexp.MustCompile(`^claim-[0-9a-f]{64}$`)
 	operationPattern  = regexp.MustCompile(`^operation-[0-9a-f]{64}$`)
 	lockIDPattern     = regexp.MustCompile(`^lock-[0-9a-f]{64}$`)
-	claimScopePattern = regexp.MustCompile(`^(?:vm\.(?:start|stop|restart):k8s-[1-8]|cluster\.(?:start|stop|restart):cluster)$`)
+	claimScopePattern = regexp.MustCompile(`^(?:vm\.(?:start|stop|restart):k8s-[1-8]|cluster\.(?:start|stop|restart|deploy|destroy):cluster|node\.(?:add|remove|add\.recover|remove\.recover):k8s-[3-8])$`)
 )
 
 // ActorObservation is an audit observation of the local principal that

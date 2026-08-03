@@ -104,20 +104,34 @@ func (s *Service) InitEnvironmentConfig(ctx context.Context, request ConfigInitR
 	if appErr != nil {
 		return ConfigInitResult{}, appErr
 	}
+	return s.PublishEnvironmentConfig(ctx, request.File, config)
+}
+
+// PublishEnvironmentConfig publishes a typed configuration through the same
+// immutable private-file boundary as the non-interactive source flow. The
+// wizard uses this method after collecting values from the controlling TTY;
+// Normalize and strict readback remain mandatory here as a second safety
+// boundary.
+func (s *Service) PublishEnvironmentConfig(ctx context.Context, path string, config environmentconfig.EnvironmentConfig) (ConfigInitResult, *Error) {
 	if appErr := checkConfigContext(ctx); appErr != nil {
 		return ConfigInitResult{}, appErr
 	}
-	contents, err := renderEnvironmentConfig(config)
-	if err != nil {
-		return ConfigInitResult{}, &Error{Code: "UPMCTL_CONFIG_WRITE_FAILED", Message: "normalized configuration could not be rendered", Remediation: "validate the source configuration and retry", ExitCode: 70}
+	if strings.TrimSpace(path) == "" {
+		return ConfigInitResult{}, &Error{Code: "UPMCTL_CONFIG_INVALID", Message: "configuration initialization requires an explicit target file", Remediation: "use config init --file FILE", ExitCode: 2}
 	}
-	publishedPath, err := environmentconfig.Publish(request.File, contents)
+	normalized, err := environmentconfig.Normalize(config)
 	if err != nil {
-		return ConfigInitResult{}, configFileError(err, request.File, "publish")
+		return ConfigInitResult{}, invalidEnvironmentConfigError(err)
+	}
+	contents, err := renderEnvironmentConfig(normalized)
+	if err != nil {
+		return ConfigInitResult{}, &Error{Code: "UPMCTL_CONFIG_WRITE_FAILED", Message: "normalized configuration could not be rendered", Remediation: "correct the wizard values and retry", ExitCode: 70}
+	}
+	publishedPath, err := environmentconfig.Publish(path, contents)
+	if err != nil {
+		return ConfigInitResult{}, configFileError(err, path, "publish")
 	}
 	if appErr := checkConfigContext(ctx); appErr != nil {
-		// The immutable target is already durable. Do not attempt a best-effort
-		// rollback: it could delete a file an administrator has read or replaced.
 		return ConfigInitResult{}, appErr
 	}
 

@@ -1,8 +1,8 @@
 # upmctl V1 Master Spec
 
-状态：`Accepted`
+状态：`Accepted; source implementation is M1-complete for the fixed VM/cluster/node/verify/report surfaces; authorized destructive E2E and release packaging remain pending.`
 
-> 本文定义V1最终目标范围，不代表当前Phase 3a或产品里程碑M1已经实现全部能力。当前交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；现阶段已实现普通Worker `k8s-3..k8s-8`的R1 `vm.start`以及R2 `vm.stop` / `vm.restart`受控Apply闭环。后两者仍必须经过本地人类TTY Approval和fresh Preflight；`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`仍仅限只读Plan，lifecycle Operation不支持resume。集群生命周期、Kubernetes节点增减、Addon和MCP Server仍未实现。
+> 本文定义V1最终目标范围，不等同于正式发布证明。当前源代码交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；现阶段已实现普通Worker `k8s-3..k8s-8`的R1 `vm.start`、R2 `vm.stop`/`vm.restart`，固定拓扑cluster deploy/start/stop/restart/destroy，普通Worker尾部node add/remove，以及只读`verify`/`report generate`的受控Apply/证据闭环。所有变更仍必须经过本地人类TTY Approval和fresh Preflight；`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`仍仅限只读Plan，lifecycle Operation不支持resume。Addon执行和MCP Server仍未实现；上述源代码能力的破坏性真实E2E与正式Release证据仍待完成。
 
 第一阶段产品交付以 [M1: Administrator CLI](milestone-m1.md) 为准。M1优先完成
 Vagrant/libvirt虚拟机、Kubespray Kubernetes集群和普通Worker的完整管理员CLI闭环；Addon、
@@ -69,4 +69,4 @@ Go 负责配置、现场发现、计划、审批、执行状态、验收证据�
 
 ## 7. 冻结条款
 
-> V1 只管理由 upmctl 在单台专用 Rocky Linux/RHEL 9 x86_64 宿主机上创建的单个 Vagrant/libvirt/Kubespray 集群；支持受控 VM 生命周期、普通 Worker 尾部增减、规定网络组合和 UPM Addons。任何通用 VM 管理、控制面扩缩、本地数据自动迁移或 Agent 自治高风险操作均不属于 V1。
+> V1 只管理由 upmctl 在单台专用 Rocky Linux/RHEL 9 x86_64 宿主机上创建的单个 Vagrant/libvirt/Kubespray 集群；当前源代码已覆盖固定 VM 生命周期、cluster deploy/start/stop/restart/destroy、普通 Worker 尾部增减、verify/report，以及规定网络组合的只读/规划边界。Addon 执行、MCP Server、通用 VM 管理、控制面扩缩、本地数据自动迁移或 Agent 自治高风险操作均不属于当前交付；破坏性真实 E2E 与正式 Release 证据完成前，不得将源代码实现称为已发布能力。

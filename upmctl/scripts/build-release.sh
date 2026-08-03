@@ -73,7 +73,8 @@ for manual in \
 	cli-coverage-audit.md \
 	cli-coverage-matrix.yaml \
 	security-negative-test-plan.md \
-	cd-test-plan-192.168.21.95.md; do
+	cd-test-plan-192.168.21.95.md \
+	test-auto-approval.md; do
 	[ -f "$project_dir/docs/$manual" ] || {
 		echo "required delivery manual is missing: upmctl/docs/$manual" >&2
 		exit 1
@@ -86,6 +87,12 @@ validation_report="$project_dir/docs/test-environment-validation-report.md"
 	exit 1
 }
 cp "$validation_report" "$stage/docs/upmctl/test-environment-validation-report.md"
+release_gate_doc="$project_dir/doc"
+[ -d "$release_gate_doc" ] || {
+	echo "required release-gate catalog is missing: upmctl/doc" >&2
+	exit 1
+}
+cp -R "$release_gate_doc" "$stage/docs/upmctl/release-gate"
 validation_script="$project_dir/scripts/validate-test-environment.sh"
 [ -f "$validation_script" ] && [ -x "$validation_script" ] || {
 	echo "required executable validation script is missing: upmctl/scripts/validate-test-environment.sh" >&2

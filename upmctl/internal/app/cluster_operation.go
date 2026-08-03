@@ -14,8 +14,8 @@ import (
 )
 
 // buildClusterOperationIntent constructs, but does not persist, the R3
-// cluster Operation. It is intentionally separate from Apply until the Claim,
-// per-node receipt, and full verification protocol is complete.
+// cluster Operation. Apply persists it before publishing the one-shot Claim
+// and crossing the fixed per-node executor boundary.
 func (s *Service) buildClusterOperationIntent(deployment upmcontext.Deployment, candidate upmplan.Plan, approved approval.Approval, claim admission.PlanClaim, observed vm.List, request ApplyRequest, leaseID string, leaseToken uint64, createdAt time.Time) (operation.Operation, error) {
 	if !clusterApprovalCandidate(candidate) {
 		return operation.Operation{}, fmt.Errorf("cluster Plan is not a closed R3 approval candidate")

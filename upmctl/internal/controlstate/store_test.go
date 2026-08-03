@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const testMaxSize int64 = 1024
@@ -273,6 +274,79 @@ func TestListRejectsAnyUnsafeEntryWithoutPartialResults(t *testing.T) {
 	}
 	if _, err := store.List("operations"); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("List() error = %v, want ErrUnsafe", err)
+	}
+}
+
+func TestListRetriesWriterTemporaryPublication(t *testing.T) {
+	workspace := t.TempDir()
+	store := New(workspace)
+	if _, err := store.Publish("operations", "existing.json", []byte("existing"), testMaxSize); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(workspace, ".upmctl", "operations")
+	temporary, err := os.CreateTemp(directory, ".controlstate-*.tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	temporaryPath := temporary.Name()
+	if err := temporary.Chmod(fileMode); err != nil {
+		temporary.Close()
+		t.Fatal(err)
+	}
+	if _, err := temporary.Write([]byte("in-flight")); err != nil {
+		temporary.Close()
+		t.Fatal(err)
+	}
+	if err := temporary.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan struct {
+		names []string
+		err   error
+	}, 1)
+	go func() {
+		names, listErr := store.List("operations")
+		result <- struct {
+			names []string
+			err   error
+		}{names: names, err: listErr}
+	}()
+	// Keep the writer-owned file present across at least one List retry, then
+	// remove it exactly as Publish's deferred cleanup would do.
+	time.Sleep(3 * listRetryInterval)
+	if err := os.Remove(temporaryPath); err != nil {
+		t.Fatal(err)
+	}
+	listed := <-result
+	if listed.err != nil {
+		t.Fatalf("List() returned an in-flight publication error: %v", listed.err)
+	}
+	if !reflect.DeepEqual(listed.names, []string{"existing.json"}) {
+		t.Fatalf("List() = %v, want only committed artifacts", listed.names)
+	}
+}
+
+func TestListFailsClosedForStaleWriterTemporaryPublication(t *testing.T) {
+	workspace := t.TempDir()
+	store := New(workspace)
+	directory := filepath.Join(workspace, ".upmctl", "operations")
+	if err := os.MkdirAll(directory, directoryMode); err != nil {
+		t.Fatal(err)
+	}
+	temporary, err := os.CreateTemp(directory, ".controlstate-*.tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := temporary.Chmod(fileMode); err != nil {
+		temporary.Close()
+		t.Fatal(err)
+	}
+	if err := temporary.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.List("operations"); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("List() error = %v, want ErrUnsafe for stale publication residue", err)
 	}
 }
 

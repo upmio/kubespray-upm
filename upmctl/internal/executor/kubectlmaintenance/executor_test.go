@@ -85,6 +85,48 @@ func TestDrainAndUncordonUseExactClosedArgv(t *testing.T) {
 	script.AssertDone(t)
 }
 
+func TestDrainForRemovalAllowsInitialSchedulableNodeAndUsesExactClosedArgv(t *testing.T) {
+	kubectl, kubeconfig := fixturePaths(t)
+	request := validNodeRemovalDrainRequest(kubectl, kubeconfig, "k8s-3")
+	want := expectedCommand(kubectl, kubeconfig, []string{
+		"--kubeconfig", kubeconfig,
+		"drain", "k8s-3",
+		"--ignore-daemonsets",
+		"--delete-emptydir-data",
+		"--timeout=10m",
+	}, request.Environment)
+	script := testkit.NewScriptedRunner(testkit.Expect(want, testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)))
+	result, err := mustExecutor(t, script).DrainForRemoval(context.Background(), request)
+	if err != nil || result.Action != ActionDrain || result.Outcome != OutcomeExited || result.ExitCode == nil || *result.ExitCode != 0 {
+		t.Fatalf("DrainForRemoval() = %#v, %v", result, err)
+	}
+	script.AssertDone(t)
+}
+
+func TestDrainForRemovalRejectsAlreadyUnschedulableOrUnsafeNodeBeforeKubectl(t *testing.T) {
+	kubectl, kubeconfig := fixturePaths(t)
+	for _, test := range []struct {
+		name string
+		edit func(*NodeRemovalDrainRequest)
+		want error
+	}{
+		{"already unschedulable", func(r *NodeRemovalDrainRequest) { r.NodeSchedulable = false }, ErrNodeNotSchedulable},
+		{"VM not healthy", func(r *NodeRemovalDrainRequest) { r.VMHealth = "STOPPED" }, ErrVMNotRunningHealthy},
+		{"Node not ready", func(r *NodeRemovalDrainRequest) { r.NodeReady = false }, ErrNodeNotReady},
+		{"unsafe disruption", func(r *NodeRemovalDrainRequest) { r.DisruptionSafe = false }, ErrDrainNotSafe},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			script := testkit.NewScriptedRunner()
+			request := validNodeRemovalDrainRequest(kubectl, kubeconfig, "k8s-3")
+			test.edit(&request)
+			result, err := mustExecutor(t, script).DrainForRemoval(context.Background(), request)
+			if !errors.Is(err, test.want) || result.Outcome != OutcomeStartError || result.Started || script.CallCount() != 0 {
+				t.Fatalf("DrainForRemoval() = %#v, %v; want %v and zero calls", result, err, test.want)
+			}
+		})
+	}
+}
+
 func TestOnlyM1TargetsWithFixedTopologyRolesAndRisksReachKubectl(t *testing.T) {
 	tests := []struct {
 		target string
@@ -420,6 +462,17 @@ func validDrainRequest(kubectl, kubeconfig, target string) DrainRequest {
 		NodeReady:        true,
 		NodeCordoned:     true,
 		CordonReceipt:    true,
+		DisruptionSafe:   true,
+		DisruptionDigest: fixtureDigest,
+	}
+}
+
+func validNodeRemovalDrainRequest(kubectl, kubeconfig, target string) NodeRemovalDrainRequest {
+	return NodeRemovalDrainRequest{
+		Request:          validCordonRequest(kubectl, kubeconfig, target).Request,
+		VMHealth:         StateRunningHealthy,
+		NodeReady:        true,
+		NodeSchedulable:  true,
 		DisruptionSafe:   true,
 		DisruptionDigest: fixtureDigest,
 	}

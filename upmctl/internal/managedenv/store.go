@@ -129,6 +129,131 @@ func (s *Store) Save(state State) (string, error) {
 	return destination, nil
 }
 
+// Read loads the current managed state through the same private-file and
+// workspace-identity checks used by adoption. It is intentionally separate
+// from Save: mutations must never create a second state or silently replace a
+// state that appeared concurrently.
+func (s *Store) Read() (State, error) {
+	var zero State
+	root, err := realWorkspace(s.workspace)
+	if err != nil {
+		return zero, failure(FailureStoreUnsafe, "%v", err)
+	}
+	path := filepath.Join(root, ".upmctl", "state.json")
+	contents, err := readStateFile(path)
+	if err != nil {
+		return zero, failure(FailureStoreUnsafe, "read managed state: %v", err)
+	}
+	value, err := decodeState(contents)
+	if err != nil {
+		return zero, failure(FailureStoreUnsafe, "%v", err)
+	}
+	if value.Workspace != root {
+		return zero, failure(FailureStoreUnsafe, "managed state workspace does not match canonical workspace")
+	}
+	if err := value.Validate(); err != nil {
+		return zero, failure(FailureStoreUnsafe, "validate managed state: %v", err)
+	}
+	return value, nil
+}
+
+// Replace atomically updates an existing state.json after comparing the
+// expected managed-state document. The comparison is semantic so valid legacy
+// encodings (compact JSON and an omitted default ACTIVE status) remain
+// updatable, while any identity/content change still fails closed. This is the
+// only supported way for an admitted operation to update machine/file
+// bindings; callers must hold the environment lock and provide the state
+// observed at admission.
+func (s *Store) Replace(expected, next State) (string, error) {
+	root, err := realWorkspace(s.workspace)
+	if err != nil {
+		return "", failure(FailureStoreUnsafe, "%v", err)
+	}
+	if expected.Workspace != root || next.Workspace != root {
+		return "", failure(FailureStoreUnsafe, "managed state workspace does not match canonical workspace")
+	}
+	if err := expected.Validate(); err != nil {
+		return "", failure(FailureStoreUnsafe, "expected managed state is invalid: %v", err)
+	}
+	if err := next.Validate(); err != nil {
+		return "", failure(FailureStoreUnsafe, "next managed state is invalid: %v", err)
+	}
+	expectedContents, err := canonicalState(expected)
+	if err != nil {
+		return "", err
+	}
+	contents, err := encodeState(next)
+	if err != nil {
+		return "", err
+	}
+	directory := filepath.Join(root, ".upmctl")
+	directoryInfo, err := os.Lstat(directory)
+	if err != nil || directoryInfo.Mode()&os.ModeSymlink != 0 || !directoryInfo.IsDir() || directoryInfo.Mode().Perm() != 0o700 {
+		return "", failure(FailureStoreUnsafe, "managed state control directory is unsafe")
+	}
+	destination := filepath.Join(directory, "state.json")
+	info, err := os.Lstat(destination)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return "", failure(FailureStoreUnsafe, "managed state destination is unsafe")
+	}
+	current, err := readStateFile(destination)
+	if err != nil {
+		return "", failure(FailureStateExists, "managed state changed since admission")
+	}
+	currentContents, err := canonicalStateBytes(current, root)
+	if err != nil || !bytes.Equal(currentContents, expectedContents) {
+		return "", failure(FailureStateExists, "managed state changed since admission")
+	}
+	temporary, err := os.CreateTemp(directory, ".managed-environment-replace-*.tmp")
+	if err != nil {
+		return "", failure(FailureStoreUnsafe, "create managed state replacement: %v", err)
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return "", failure(FailureStoreUnsafe, "set replacement permissions: %v", err)
+	}
+	if _, err := temporary.Write(contents); err != nil {
+		_ = temporary.Close()
+		return "", failure(FailureStoreUnsafe, "write replacement: %v", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return "", failure(FailureStoreUnsafe, "sync replacement: %v", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return "", failure(FailureStoreUnsafe, "close replacement: %v", err)
+	}
+	// Recheck both identity and the semantic document immediately before the
+	// atomic rename. The first read protects the admission boundary; this
+	// second read closes the window in which another writer could replace or
+	// edit state.json while the replacement temporary file was being built.
+	finalInfo, err := os.Lstat(destination)
+	if err != nil || !os.SameFile(info, finalInfo) || finalInfo.Mode()&os.ModeSymlink != 0 {
+		return "", failure(FailureStateExists, "managed state identity changed during replacement")
+	}
+	current, err = readStateFile(destination)
+	if err != nil {
+		return "", failure(FailureStateExists, "managed state changed during replacement")
+	}
+	currentContents, err = canonicalStateBytes(current, root)
+	if err != nil || !bytes.Equal(currentContents, expectedContents) {
+		return "", failure(FailureStateExists, "managed state changed during replacement")
+	}
+	if err := os.Rename(temporaryPath, destination); err != nil {
+		return "", failure(FailureStoreUnsafe, "publish managed state replacement: %v", err)
+	}
+	if err := syncDirectory(directory); err != nil {
+		return "", failure(FailureStoreUnsafe, "sync managed state replacement: %v", err)
+	}
+	readBack, err := readStateFile(destination)
+	if err != nil || !bytes.Equal(readBack, contents) {
+		return "", failure(FailureStoreUnsafe, "managed state replacement failed strict readback")
+	}
+	return destination, nil
+}
+
 // Rollback removes state.json only when it is still the exact private artifact
 // encoded from state. It is used when strict post-publication validation fails;
 // it never removes a replaced file or unrelated control-state.
@@ -187,6 +312,59 @@ func encodeState(state State) ([]byte, error) {
 		return nil, failure(FailureStoreUnsafe, "managed state exceeds maximum size")
 	}
 	return contents, nil
+}
+
+// canonicalState returns the stable JSON representation used for semantic
+// compare-and-replace. The default ACTIVE status is materialized here so a
+// state written before the status field was introduced compares equal to its
+// current typed representation. encodeState intentionally remains the writer
+// used by adoption and preserves the optional field's historical omission.
+func canonicalState(state State) ([]byte, error) {
+	if err := state.Validate(); err != nil {
+		return nil, failure(FailureStoreUnsafe, "%v", err)
+	}
+	if state.Status == "" {
+		state.Status = "ACTIVE"
+	}
+	contents, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return nil, failure(FailureStoreUnsafe, "marshal managed state: %v", err)
+	}
+	contents = append(contents, '\n')
+	if int64(len(contents)) > maxStateSize {
+		return nil, failure(FailureStoreUnsafe, "managed state exceeds maximum size")
+	}
+	return contents, nil
+}
+
+func canonicalStateBytes(contents []byte, root string) ([]byte, error) {
+	value, err := decodeState(contents)
+	if err != nil {
+		return nil, err
+	}
+	if value.Workspace != root {
+		return nil, fmt.Errorf("managed state workspace does not match canonical workspace")
+	}
+	return canonicalState(value)
+}
+
+func decodeState(contents []byte) (State, error) {
+	var value State
+	decoder := json.NewDecoder(bytes.NewReader(contents))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return State{}, fmt.Errorf("decode managed state: %v", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return State{}, fmt.Errorf("managed state contains trailing JSON data")
+		}
+		return State{}, fmt.Errorf("decode managed state: %v", err)
+	}
+	if err := value.Validate(); err != nil {
+		return State{}, fmt.Errorf("validate managed state: %v", err)
+	}
+	return value, nil
 }
 
 func ensureNoControlArtifacts(directory string) error {

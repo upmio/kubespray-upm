@@ -174,16 +174,30 @@ printf '%s\n' \
 expect_kind config-init-json ConfigInitResult config init --file "$config_target" --from "$config_source" --non-interactive --output json
 expect_kind config-validate-file-json EnvironmentConfigValidation config validate --file "$config_target" --output json
 
-# Direct lifecycle commands remain closed.  Start is intentionally not a
-# direct VM command either; the only executable path is an approved vm.start
-# Plan followed by Apply.
+# Direct lifecycle commands remain closed. Start is intentionally not a direct
+# VM command either; the only executable path is an approved Plan followed by
+# Apply. vm ssh is human-only and rejects machine output before opening a TTY.
 expect_error vm-start-closed 3 UPMCTL_NOT_IMPLEMENTED vm start k8s-3 --output json
 expect_error vm-stop-closed 3 UPMCTL_NOT_IMPLEMENTED vm stop k8s-3 --output json
 expect_error vm-restart-closed 3 UPMCTL_NOT_IMPLEMENTED vm restart k8s-3 --output json
-expect_error vm-ssh-closed 3 UPMCTL_NOT_IMPLEMENTED vm ssh k8s-3 --output json
+expect_error vm-ssh-machine-output 2 UPMCTL_USAGE vm ssh k8s-3 --output json
 expect_error node-add-closed 3 UPMCTL_NOT_IMPLEMENTED node add --output json
-expect_error verify-closed 3 UPMCTL_NOT_IMPLEMENTED verify --output json
-expect_error report-closed 3 UPMCTL_NOT_IMPLEMENTED report generate --output json
+
+# Read-only node/verification/report and declarative cluster/node planners are
+# implemented. A synthetic legacy workspace is used so this proves the public
+# command route without invoking external infrastructure observers.
+legacy_workspace=$temp/legacy-workspace
+mkdir -p "$legacy_workspace/vagrant"
+printf '%s\n' '# audit fixture' >"$legacy_workspace/Vagrantfile"
+printf '%s\n' '\$num_instances = 5' >"$legacy_workspace/vagrant/config.rb"
+expect_error node-list-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED node list --workspace "$legacy_workspace" --output json
+expect_error node-status-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED node status k8s-3 --workspace "$legacy_workspace" --output json
+expect_error verify-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED verify --workspace "$legacy_workspace" --output json
+expect_error report-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED report generate --workspace "$legacy_workspace" --output json
+expect_error plan-cluster-deploy-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED plan cluster deploy --workspace "$legacy_workspace" --output json
+expect_error plan-cluster-destroy-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED plan cluster destroy --workspace "$legacy_workspace" --output json
+expect_error plan-node-add-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED plan node add --workspace "$legacy_workspace" --output json
+expect_error plan-node-remove-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED plan node remove --node k8s-5 --workspace "$legacy_workspace" --output json
 
 log=$temp/runtime.jsonl
 capture runtime-log version --output json --request-id audit-log --log-file "$log"

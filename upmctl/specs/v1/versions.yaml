@@ -3,7 +3,7 @@ api_version: upmctl.upm.io/v1alpha1
 product_status: development
 
 api_compatibility:
-  current_phase: Phase 3c in progress (cluster Plan/Approval/read-only Preflight; no cluster Apply)
+  current_phase: Phase 3c source-complete (cluster lifecycle and environment mutation Apply implemented; authorized destructive E2E pending)
   v1_frozen: false
   rc_extension_exception: true
   exception_scope:

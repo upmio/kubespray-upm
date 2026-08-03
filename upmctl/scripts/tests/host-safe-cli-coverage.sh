@@ -6,9 +6,9 @@ usage() {
 Usage: host-safe-cli-coverage.sh --workspace ABSOLUTE_PATH --report-dir ABSOLUTE_PATH [--node k8s-N]
 
 Runs host-safe, non-TTY CLI coverage. It never calls adopt, approval grant/revoke,
-an approved Apply, or a target mutation command. It exercises the public Phase 3a
-stop/restart planners only against k8s-1, where a BLOCKED Plan is required and
-no Plan file may be written; it does not validate eligible R2 lifecycle Apply.
+an approved Apply, or a target mutation command. It exercises read-only VM/node/
+verification/report commands and only BLOCKED/NOOP environment Plans, so no
+ACTION_REQUIRED Plan file is published; it does not validate any mutation Apply.
 UPMCTL_BIN selects the tested executable (default:
 upmctl from PATH).
 EOF
@@ -85,6 +85,31 @@ run_cli() {
 		status=FAIL
 	fi
 	record "$label" "$expected_exit" "$rc" "$status" "$stdout_file" "$stderr_file"
+}
+
+run_cli_result_with_exit() {
+	min_exit=$1
+	max_exit=$2
+	label=$3
+	expected_token=$4
+	shift 4
+	sequence=$((sequence + 1))
+	request=host-safe-$$-$sequence
+	stdout_file=commands/$label.stdout
+	stderr_file=commands/$label.stderr
+	set +e
+	"$binary" --request-id "$request" --log-file "$runtime_log" "$@" >"$report_dir/$stdout_file" 2>"$report_dir/$stderr_file"
+	rc=$?
+	set -e
+	status=PASS
+	[ "$rc" -ge "$min_exit" ] && [ "$rc" -le "$max_exit" ] || status=FAIL
+	if [ -n "$expected_token" ] && ! grep -F "$expected_token" "$report_dir/$stdout_file" "$report_dir/$stderr_file" >/dev/null 2>&1; then
+		status=FAIL
+	fi
+	if ! grep -F '"requestId":"'"$request"'"' "$runtime_log" | grep -F '"exitCode":'"$rc" >/dev/null 2>&1; then
+		status=FAIL
+	fi
+	record "$label" "$min_exit-$max_exit" "$rc" "$status" "$stdout_file" "$stderr_file"
 }
 
 snapshot_control_state() {
@@ -198,6 +223,24 @@ run_cli plan-vm-restart-primary-blocked 0 '"disposition": "BLOCKED"' plan vm res
 
 run_cli approval-list 0 '"kind": "ApprovalInspectionList"' approval list --workspace "$workspace" --output json
 
+# These routes are now implemented but remain read-only in this script. The
+# explicit non-tail target forces a BLOCKED node Plan and therefore cannot
+# create a Plan artifact.
+run_cli node-list 0 '"kind": "NodeList"' node list --workspace "$workspace" --timeout 2m --output json
+run_cli node-status 0 '"kind": "NodeStatus"' node status k8s-1 --workspace "$workspace" --timeout 2m --output json
+run_cli plan-cluster-deploy-blocked 0 '"disposition": "BLOCKED"' plan cluster deploy --workspace "$workspace" --timeout 2m --output json
+# The fixture is a five-node environment: k8s-5 already exists and therefore
+# is not the next absent tail worker, while k8s-3 is not the highest Worker. Both inputs are
+# syntactically valid but must produce a BLOCKED, non-persisted Plan.
+run_cli plan-node-add-blocked 0 '"disposition": "BLOCKED"' plan node add --node k8s-5 --workspace "$workspace" --timeout 2m --output json
+run_cli plan-node-remove-blocked 0 '"disposition": "BLOCKED"' plan node remove --node k8s-3 --workspace "$workspace" --timeout 2m --output json
+
+# verify/report are complete read-only result surfaces. A degraded fixture may
+# return exit 3 while still producing the structured result envelope; treat
+# that as a safety BLOCKED result rather than a command-contract failure.
+run_cli_result_with_exit 0 3 verify-result '"kind": "VerificationResult"' verify --workspace "$workspace" --timeout 2m --output json
+run_cli_result_with_exit 0 3 report-result '"kind": "Report"' report generate --workspace "$workspace" --timeout 2m --output json
+
 missing_plan=plan-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 missing_approval=approval-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 missing_operation=operation-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
@@ -208,7 +251,11 @@ run_cli apply-missing-plan 3 UPMCTL_PLAN_NOT_FOUND apply --plan-id "$missing_pla
 run_cli approval-get-missing 3 UPMCTL_APPROVAL_NOT_FOUND approval get "$missing_approval" --workspace "$workspace" --output json
 run_cli operation-get-missing 3 UPMCTL_OPERATION_NOT_FOUND operation get "$missing_operation" --workspace "$workspace" --output json
 run_cli adopt-nontty 3 UPMCTL_HUMAN_TTY_REQUIRED environment adopt --environment-id env-host-safe-reject --workspace "$workspace" --output json
-run_cli approval-grant-nontty 3 UPMCTL_HUMAN_TTY_REQUIRED approval grant --plan-id "$missing_plan" --workspace "$workspace" --output json
+# Grant validates that the immutable Plan exists before opening a human TTY;
+# with no disposable ACTION_REQUIRED Plan in this read-only suite the stable
+# boundary is PLAN_NOT_FOUND.  Human-TTY enforcement is covered by CLI tests
+# and by the revoke path below, which checks TTY before reading the artifact.
+run_cli approval-grant-missing-plan 3 UPMCTL_PLAN_NOT_FOUND approval grant --plan-id "$missing_plan" --workspace "$workspace" --output json
 run_cli approval-revoke-nontty 3 UPMCTL_HUMAN_TTY_REQUIRED approval revoke "$missing_approval" --workspace "$workspace" --output json
 
 run_cli version-extra 2 UPMCTL_USAGE version unexpected --output json
@@ -222,20 +269,14 @@ run_cli operation-resume-malformed 2 UPMCTL_USAGE operation resume not-an-operat
 run_cli vm-start-closed 3 UPMCTL_NOT_IMPLEMENTED vm start k8s-3 --output json
 run_cli vm-stop-closed 3 UPMCTL_NOT_IMPLEMENTED vm stop k8s-3 --output json
 run_cli vm-restart-closed 3 UPMCTL_NOT_IMPLEMENTED vm restart k8s-3 --output json
-run_cli vm-ssh-closed 3 UPMCTL_NOT_IMPLEMENTED vm ssh k8s-3 --output json
+run_cli vm-ssh-machine-output 2 UPMCTL_USAGE vm ssh k8s-3 --workspace "$workspace" --output json
 for action in deploy destroy; do
-	run_cli "plan-cluster-$action-closed" 3 UPMCTL_NOT_IMPLEMENTED plan cluster "$action" --output json
+	run_cli "plan-cluster-$action-argument" 2 UPMCTL_USAGE plan cluster "$action" --force --output json
 done
 for action in start stop restart; do
 	run_cli "plan-cluster-$action-argument" 2 UPMCTL_USAGE plan cluster "$action" --force --output json
 done
-run_cli plan-node-add-closed 3 UPMCTL_NOT_IMPLEMENTED plan node add --output json
-run_cli plan-node-remove-closed 3 UPMCTL_NOT_IMPLEMENTED plan node remove --node k8s-5 --output json
-run_cli node-list-closed 3 UPMCTL_NOT_IMPLEMENTED node list --output json
-run_cli node-status-closed 3 UPMCTL_NOT_IMPLEMENTED node status k8s-5 --output json
 run_cli plan-addon-install-closed 3 UPMCTL_NOT_IMPLEMENTED plan addon install --name prometheus --output json
-run_cli verify-closed 3 UPMCTL_NOT_IMPLEMENTED verify --output json
-run_cli report-closed 3 UPMCTL_NOT_IMPLEMENTED report generate --output json
 
 snapshot_all after
 for name in control-state.sha256 vagrant.txt libvirt.txt kubernetes.txt; do

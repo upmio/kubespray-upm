@@ -47,6 +47,9 @@ func ValidateIntegrity(o Operation) error {
 	if !environmentPattern.MatchString(o.EnvironmentBinding.EnvironmentID) || !digestPattern.MatchString(o.EnvironmentBinding.WorkspaceDigest) || !digestPattern.MatchString(o.EnvironmentBinding.ManagedEnvironmentDigest) {
 		return fmt.Errorf("environmentBinding is invalid")
 	}
+	if isEnvironmentAction(o.Action) {
+		return validateEnvironmentOperationIntegrity(o)
+	}
 	if isClusterAction(o.Action) {
 		return validateClusterOperationIntegrity(o)
 	}
@@ -144,6 +147,96 @@ func ValidateIntegrity(o Operation) error {
 	}
 	if expectedDigest != o.OperationDigest {
 		return fmt.Errorf("operationDigest does not match operation semantics")
+	}
+	return nil
+}
+
+func validateEnvironmentOperationIntegrity(o Operation) error {
+	if o.Target.Kind == "Cluster" {
+		if o.Target.Name != "cluster" || o.Target.Role != "cluster" || o.RiskLevel != RiskR3 || o.Scope != o.Action+":cluster" {
+			return fmt.Errorf("environment cluster target or scope is invalid")
+		}
+	} else if o.Target.Kind == "Node" {
+		if !workerPattern.MatchString(o.Target.Name) || o.Target.Role != "worker" || o.RiskLevel != RiskR2 || o.Scope != o.Action+":"+o.Target.Name {
+			return fmt.Errorf("environment node target or scope is invalid")
+		}
+		if o.Target.VagrantMachine != "" && o.Target.VagrantMachine != o.Target.Name {
+			return fmt.Errorf("environment node Vagrant target is invalid")
+		}
+	} else {
+		return fmt.Errorf("environment target kind is invalid")
+	}
+	for name, value := range map[string]string{
+		"basis.configDigest":        o.Basis.ConfigDigest,
+		"basis.managedStateDigest":  o.Basis.ManagedStateDigest,
+		"basis.observedStateDigest": o.Basis.ObservedStateDigest,
+		"basis.inventoryDigest":     o.Basis.InventoryDigest,
+	} {
+		if !digestPattern.MatchString(value) {
+			return fmt.Errorf("%s is invalid", name)
+		}
+	}
+	if o.Basis.DisruptionDigest != "" {
+		return fmt.Errorf("environment operation contains unsupported disruption evidence")
+	}
+	if err := validateEnvironmentBaseline(o.Action, o.Baseline); err != nil {
+		return err
+	}
+	if !lockIDPattern.MatchString(o.Fencing.LockID) || o.Fencing.Token == 0 {
+		return fmt.Errorf("fencing is invalid")
+	}
+	if err := validateEnvironmentExecutor(o.Executor, o.Executor.EnvironmentBinding); err != nil {
+		return err
+	}
+	if err := validateEnvironmentWorkflow(o.Action, o.Workflow); err != nil {
+		return err
+	}
+	if o.RecoveryPolicy.OrdinaryApplyReplay || o.RecoveryPolicy.AutomaticStopOnFailure || len(o.RecoveryPolicy.ResumeRequiredStatuses) != 0 {
+		return fmt.Errorf("environment workflow recoveryPolicy is invalid")
+	}
+	expectedID, err := admission.DeriveOperationID(o.PlanBinding.PlanID, o.ApprovalBinding.ApprovalID, o.EnvironmentBinding.EnvironmentID, o.Action, o.Scope)
+	if err != nil || expectedID != o.OperationID {
+		return fmt.Errorf("operationId does not match admission tuple")
+	}
+	expectedDigest, err := o.ExpectedDigest()
+	if err != nil || expectedDigest != o.OperationDigest {
+		return fmt.Errorf("operationDigest does not match operation semantics")
+	}
+	return nil
+}
+
+func validateEnvironmentExecutor(value Executor, binding *EnvironmentExecutionBinding) error {
+	if value.Kind != ExecutorWorkflow || len(value.Arguments) != 0 || value.LifecycleBinding != nil || value.ClusterBinding != nil || value.ExecutablePathDigest != "" || value.WorkingDirectoryDigest != "" || value.EnvironmentPolicy != "" || value.ExecutionTimeoutSeconds != 0 || value.PostconditionTimeoutSeconds != 0 || binding == nil {
+		return fmt.Errorf("environment workflow executor is invalid")
+	}
+	for name, digestValue := range map[string]string{
+		"environmentBinding.vagrantExecutablePathDigest": binding.VagrantExecutablePathDigest,
+		"environmentBinding.workspaceDigest":             binding.WorkspaceDigest,
+		"environmentBinding.repositoryDigest":            binding.RepositoryDigest,
+	} {
+		if !digestPattern.MatchString(digestValue) {
+			return fmt.Errorf("%s is invalid", name)
+		}
+	}
+	if binding.EnvironmentPolicy != "CLEAN_ALLOWLIST_ENVIRONMENT_V1" || binding.ProvisionExecutionTimeoutSec < 1 || binding.ProvisionExecutionTimeoutSec > 3600 || binding.CommandExecutionTimeoutSec < 1 || binding.CommandExecutionTimeoutSec > 3600 || binding.PostconditionTimeoutSec < 1 || binding.PostconditionTimeoutSec > 3600 {
+		return fmt.Errorf("environment workflow executor binding is invalid")
+	}
+	return nil
+}
+
+func validateEnvironmentBaseline(action string, value BaselineSnapshot) error {
+	if !digestPattern.MatchString(value.SourcesDigest) || !digestPattern.MatchString(value.EnvironmentFindingsDigest) || len(value.VMs) > 8 || (len(value.VMs) == 0 && action != ActionClusterDeploy) {
+		return fmt.Errorf("environment baseline is invalid")
+	}
+	previous := ""
+	for _, machine := range value.VMs {
+		if !managedVMPattern.MatchString(machine.Name) || machine.Name <= previous || !uuidPattern.MatchString(machine.LibvirtUUID) || !digestPattern.MatchString(machine.DisksDigest) || !digestPattern.MatchString(machine.MachineDigest) || !digestPattern.MatchString(machine.VMStartStaticDigest) || !digestPattern.MatchString(machine.VMLifecycleStaticDigest) {
+			return fmt.Errorf("environment baseline VM is invalid")
+		}
+		if err := validateBaselineSSHEndpoint(machine); err != nil {
+			return err
+		}
+		previous = machine.Name
 	}
 	return nil
 }
@@ -246,6 +339,9 @@ func validateClusterBaseline(value BaselineSnapshot) error {
 	for index, machine := range value.VMs {
 		if machine.Name != fmt.Sprintf("k8s-%d", index+1) || !uuidPattern.MatchString(machine.LibvirtUUID) || !oneOf(machine.Health, "RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN") || !digestPattern.MatchString(machine.DisksDigest) || !digestPattern.MatchString(machine.MachineDigest) || !digestPattern.MatchString(machine.VMStartStaticDigest) || !digestPattern.MatchString(machine.VMLifecycleStaticDigest) {
 			return fmt.Errorf("cluster baseline VM %q is invalid", machine.Name)
+		}
+		if err := validateBaselineSSHEndpoint(machine); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -352,7 +448,7 @@ func validatePayload(payload JournalPayload) error {
 		_, err := canonicalTime("payload.claimedAt", p.ClaimedAt)
 		return err
 	case StepRunning:
-		if p.Type != PayloadStepRunning || !stepIDPattern.MatchString(p.StepID) || !oneOf(p.StepCode, StepCodeVMStartNoProvision, StepCodeVMStopGraceful, StepCodeNodeCordon, StepCodeNodeDrain, StepCodeNodeUncordon, StepCodeClusterHalt, StepCodeClusterUp) {
+		if p.Type != PayloadStepRunning || !stepIDPattern.MatchString(p.StepID) || !oneOf(p.StepCode, StepCodeVMStartNoProvision, StepCodeVMStopGraceful, StepCodeNodeCordon, StepCodeNodeDrain, StepCodeNodeUncordon, StepCodeClusterHalt, StepCodeClusterUp, StepCodeClusterProvision, StepCodeClusterDestroy, StepCodeNodeAddVM, StepCodeNodeAddFacts, StepCodeNodeAddScale, StepCodeNodeRemoveKubespray, StepCodeNodeRemoveVM, StepCodeNodeAddRecoveryVM, StepCodeNodeRemoveRecoveryTopology, StepCodeEnvironmentVerify) {
 			return fmt.Errorf("STEP_RUNNING payload is invalid")
 		}
 		_, err := canonicalTime("payload.startedAt", p.StartedAt)
@@ -379,6 +475,9 @@ func validatePayload(payload JournalPayload) error {
 		if !digestPattern.MatchString(p.StdoutDigest) || !digestPattern.MatchString(p.StderrDigest) || p.StdoutBytes < 0 || p.StdoutBytes > 1<<20 || p.StderrBytes < 0 || p.StderrBytes > 1<<20 {
 			return fmt.Errorf("command evidence is invalid")
 		}
+		if err := validateFailureSummary(p); err != nil {
+			return err
+		}
 		_, err := canonicalTime("payload.finishedAt", p.FinishedAt)
 		return err
 	case StepCompleted:
@@ -402,7 +501,7 @@ func validatePayload(payload JournalPayload) error {
 			return fmt.Errorf("recoveryFencing is only valid for RECOVERY observation")
 		}
 		t := p.Target
-		if !lifecyclePattern.MatchString(t.Name) || !oneOf(t.Health, "RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN") || strings.TrimSpace(t.VagrantState) == "" || len(t.VagrantState) > 128 || strings.TrimSpace(t.LibvirtState) == "" || len(t.LibvirtState) > 128 || !oneOf(t.SSHState, "reachable", "unavailable", "unknown", "not-applicable") || !oneOf(t.KubernetesState, "ready", "not-ready", "missing", "unavailable", "unknown") {
+		if (!lifecyclePattern.MatchString(t.Name) && t.Name != "cluster") || !oneOf(t.Health, "RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN") || strings.TrimSpace(t.VagrantState) == "" || len(t.VagrantState) > 128 || strings.TrimSpace(t.LibvirtState) == "" || len(t.LibvirtState) > 128 || !oneOf(t.SSHState, "reachable", "unavailable", "unknown", "not-applicable") || !oneOf(t.KubernetesState, "ready", "not-ready", "missing", "unavailable", "unknown") {
 			return fmt.Errorf("target observation is invalid")
 		}
 		if err := validateOptionalString("target.libvirtUUID", t.LibvirtUUID); err != nil {
@@ -449,6 +548,58 @@ func validatePayload(payload JournalPayload) error {
 		}
 	default:
 		return fmt.Errorf("unknown journal payload type %T", payload)
+	}
+	return nil
+}
+
+// validateFailureSummary keeps the journal's diagnostic field deliberately
+// narrower than a process error. It is optional for compatibility with
+// already-persisted journals, but when present it must be a bounded canonical
+// classifier and can never look like a credential or raw key/value output.
+func validateFailureSummary(receipt CommandCompleted) error {
+	summary := receipt.FailureSummary
+	if summary == nil {
+		return nil
+	}
+	if receipt.Outcome == "EXITED" && receipt.ExitCode != nil && *receipt.ExitCode == 0 {
+		return fmt.Errorf("successful command receipt must not contain failureSummary")
+	}
+	wantCode := FailureSummaryCodeCommandUnknown
+	switch receipt.Outcome {
+	case "EXITED":
+		wantCode = FailureSummaryCodeCommandExitNonzero
+	case "START_ERROR":
+		wantCode = FailureSummaryCodeCommandStartError
+	case "TIMED_OUT":
+		wantCode = FailureSummaryCodeCommandTimedOut
+	case "SIGNALED":
+		wantCode = FailureSummaryCodeCommandSignaled
+	case "UNKNOWN":
+		wantCode = FailureSummaryCodeCommandUnknown
+	}
+	if summary.Code != wantCode {
+		return fmt.Errorf("failureSummary.code does not match command outcome")
+	}
+	if strings.TrimSpace(summary.Message) != summary.Message || len(summary.Message) == 0 || len(summary.Message) > 256 {
+		return fmt.Errorf("failureSummary.message is invalid")
+	}
+	for _, character := range summary.Message {
+		if character < 0x20 || character > 0x7e {
+			return fmt.Errorf("failureSummary.message contains non-printable text")
+		}
+	}
+	lower := strings.ToLower(summary.Message)
+	for _, marker := range []string{
+		"kubeconfig", "password", "passwd", "secret", "token", "credential",
+		"authorization", "bearer", "cookie", "netrc", "api_key", "api-key",
+		"access_key", "access-key", "private_key", "private-key",
+	} {
+		if strings.Contains(lower, marker) {
+			return fmt.Errorf("failureSummary.message contains sensitive text")
+		}
+	}
+	if strings.Contains(summary.Message, "=") {
+		return fmt.Errorf("failureSummary.message contains raw key-value text")
 	}
 	return nil
 }
@@ -513,6 +664,55 @@ func validateWorkflow(action string, workflow []WorkflowStep) error {
 	return nil
 }
 
+func validateEnvironmentWorkflow(action string, workflow []WorkflowStep) error {
+	if len(workflow) == 0 || len(workflow) > 5 {
+		return fmt.Errorf("environment workflow step count is invalid")
+	}
+	want := map[string][][]struct{ code, command, resource string }{
+		ActionClusterDeploy:  {{{StepCodeClusterProvision, CommandVagrantProvision, "cluster"}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, "cluster"}}},
+		ActionClusterDestroy: {{{StepCodeClusterDestroy, CommandVagrantDestroy, "cluster"}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, "cluster"}}},
+		ActionNodeAdd:        {{{StepCodeNodeAddVM, CommandVagrantStart, ""}, {StepCodeNodeAddFacts, CommandKubesprayFacts, ""}, {StepCodeNodeAddScale, CommandKubesprayScale, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}}},
+		ActionNodeRemove:     {{{StepCodeNodeDrain, CommandKubectlDrain, ""}, {StepCodeNodeRemoveKubespray, CommandKubesprayRemoveNode, ""}, {StepCodeNodeRemoveVM, CommandVagrantDestroy, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}}},
+		ActionNodeAddRecovery: {
+			{{StepCodeNodeAddRecoveryVM, CommandVagrantDestroy, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}},
+			{{StepCodeNodeRemoveKubespray, CommandKubesprayRemoveNode, ""}, {StepCodeNodeAddRecoveryVM, CommandVagrantDestroy, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}},
+		},
+		ActionNodeRemoveRecovery: {{{StepCodeNodeRemoveRecoveryTopology, CommandStateTopologyReconcile, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}}},
+	}
+	variants, ok := want[action]
+	if !ok {
+		return fmt.Errorf("environment workflow does not match operation action")
+	}
+	var expected []struct{ code, command, resource string }
+	for _, variant := range variants {
+		if len(variant) == len(workflow) {
+			expected = variant
+			break
+		}
+	}
+	if len(expected) == 0 {
+		return fmt.Errorf("environment workflow does not match operation action")
+	}
+	seen := map[string]struct{}{}
+	for index, step := range workflow {
+		if !stepIDPattern.MatchString(step.StepID) || step.RequiredReceipt != ReceiptCommand || step.StepID != fmt.Sprintf("environment-%02d", index+1) {
+			return fmt.Errorf("environment workflow step identity is invalid")
+		}
+		if _, exists := seen[step.StepID]; exists {
+			return fmt.Errorf("environment workflow stepId is duplicated")
+		}
+		seen[step.StepID] = struct{}{}
+		item := expected[index]
+		if step.StepCode != item.code || step.CommandKind != item.command || (item.resource != "" && step.Resource != item.resource) {
+			return fmt.Errorf("environment workflow step order does not match operation action")
+		}
+		if item.resource == "" && !workerPattern.MatchString(step.Resource) {
+			return fmt.Errorf("environment workflow resource is invalid")
+		}
+	}
+	return nil
+}
+
 func validateBaseline(value BaselineSnapshot, target Target) error {
 	if !value.SourcesComplete || !digestPattern.MatchString(value.SourcesDigest) || !digestPattern.MatchString(value.EnvironmentFindingsDigest) || len(value.VMs) < 1 || len(value.VMs) > 8 {
 		return fmt.Errorf("baseline is incomplete or invalid")
@@ -526,6 +726,9 @@ func validateBaseline(value BaselineSnapshot, target Target) error {
 		previousName = machine.Name
 		if !uuidPattern.MatchString(machine.LibvirtUUID) || !oneOf(machine.Health, "RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN") || strings.TrimSpace(machine.VagrantState) == "" || len(machine.VagrantState) > 128 || strings.TrimSpace(machine.LibvirtState) == "" || len(machine.LibvirtState) > 128 || !digestPattern.MatchString(machine.DisksDigest) || !digestPattern.MatchString(machine.MachineDigest) || !digestPattern.MatchString(machine.VMStartStaticDigest) || !digestPattern.MatchString(machine.VMLifecycleStaticDigest) {
 			return fmt.Errorf("baseline VM %q is invalid", machine.Name)
+		}
+		if err := validateBaselineSSHEndpoint(machine); err != nil {
+			return err
 		}
 		for name, optional := range map[string]*string{
 			"kubernetesNodeName": machine.KubernetesNodeName,
@@ -558,6 +761,17 @@ func validateBaseline(value BaselineSnapshot, target Target) error {
 	}
 	if !foundTarget {
 		return fmt.Errorf("baseline does not contain operation target")
+	}
+	return nil
+}
+
+func validateBaselineSSHEndpoint(machine BaselineVM) error {
+	host := strings.TrimSpace(machine.SSHHost)
+	if host == "" && machine.SSHPort == 0 {
+		return nil
+	}
+	if host == "" || machine.SSHPort < 1 || machine.SSHPort > 65535 || len(host) > 255 || strings.ContainsAny(host, " \t\r\n") {
+		return fmt.Errorf("baseline VM %q has an invalid SSH endpoint", machine.Name)
 	}
 	return nil
 }

@@ -3,8 +3,9 @@
 ## 产品交付里程碑
 
 本文的 Phase 0 至 Phase 7 是实现依赖顺序，不等同于产品交付阶段。第一阶段产品交付
-定义为 [M1: Administrator CLI](milestone-m1.md)：必须完成通用安全执行底座、完整VM生命周期、
-cluster deploy/start/stop/restart/destroy、Worker add/remove、verify/report和专业CLI交互。
+定义为 [M1: Administrator CLI](milestone-m1.md)：源代码必须完成通用安全执行底座、完整VM生命周期、
+cluster deploy/start/stop/restart/destroy、Worker add/remove、verify/report和专业CLI交互；
+正式交付仍需专用环境破坏性E2E、证据归档和Release工作树门禁。
 
 因此，M1由本文Phase 0至Phase 5中与环境、VM、集群、Worker和通用Operation相关的范围组成；
 Phase 6 Addon与Phase 7 Skill/MCP在M1验收后实施。任何较早技术Phase通过都不能单独表述为
@@ -46,7 +47,7 @@ Phase 6 Addon与Phase 7 Skill/MCP在M1验收后实施。任何较早技术Phase�
 - 规划结果固定为 `NOOP`、`BLOCKED` 或 `ACTION_REQUIRED`，三者均返回 `planId/planDigest`。
 - 只有 `ACTION_REQUIRED` 将30分钟TTL的不可执行Plan原子持久化到 `.upmctl/plans/`。
 - `.upmctl/plans/` 是控制面状态，也是本阶段唯一允许的持久写入；不得修改宿主机、VM、Guest或Kubernetes。
-- `plan vm stop/restart`、所有cluster/node/addon Plan、Approval、Apply和Operation继续返回 `UPMCTL_NOT_IMPLEMENTED`。
+- 该历史阶段的 `plan vm stop/restart`、cluster/node/addon Plan、Approval、Apply和Operation当时继续返回 `UPMCTL_NOT_IMPLEMENTED`；后续 Phase 3a、3c及环境mutation阶段已替换其中的VM、cluster和node固定workflow。
 - 覆盖确定性、Schema、路径安全、只读性、NOOP、BLOCKED和风险分级测试。
 
 完成标准：`plan vm start`只在 `MANAGED_VALID` 且观察安全完整时产生 `ACTION_REQUIRED` Plan；生成Plan不会调用任何目标环境变更命令；未开放能力不能执行或回退到legacy脚本。
@@ -66,8 +67,8 @@ Phase 6 Addon与Phase 7 Skill/MCP在M1验收后实施。任何较早技术Phase�
 
 ## Phase 2b2a：人工Approval控制面
 
-- 开放`approval grant/get/list/revoke`；`grant/revoke`仅允许本地人类控制TTY调用，`get/list`为只读接口。
-- 所有R1、R2、R3目标变更的产品目标都必须人工批准，不提供自动批准；在该历史阶段实际`grant`能力只覆盖普通Worker R1 `vm.start`，R2/R3生命周期 Plan 当时保持仅规划。
+- 开放`approval grant/get/list/revoke`；正常`grant/revoke`仅允许本地人类控制TTY调用，`get/list`为只读接口。开发/测试另提供编译标签、环境ID和私有日志三重门槛保护的`approval grant --test-auto`，其工件使用独立自动化审计策略，不能进入普通发布或生产。
+- 所有R1、R2、R3目标变更的正式产品流程都必须人工批准；测试自动批准只服务于一次性、隔离的开发/验证任务，不改变正式授权模型。
 - grant只接受`--plan-id`，revoke只接受`APPROVAL_ID`；reason和typed challenge从控制TTY读取，actor由操作系统观察，禁止subject/reason/actor参数。
 - 本地OS/TTY证据只用于审计，不冒充独立强身份认证。
 - 每个Plan最多一个Approval，TTL为`min(approvedAt + 10m, plan.expiresAt)`，禁止覆盖、续期或重新批准同一Plan。
@@ -75,7 +76,7 @@ Phase 6 Addon与Phase 7 Skill/MCP在M1验收后实施。任何较早技术Phase�
 - 只开放Revocation写入；Plan Claim仅冻结Schema和内部边界，不开放命令且本阶段不得创建。
 - Preflight读取审批状态并返回`MISSING|APPROVED|REVOKED|EXPIRED|INVALID`，但仍固定`applyDecision=BLOCKED`和`executionAvailable=false`。
 - Skill可调用`approval get/list`，但Skill和MCP禁止调用或暴露`grant/revoke`。
-- Apply、Executor、Operation journal、环境锁、cancel和resume继续返回`UPMCTL_NOT_IMPLEMENTED`，不得创建执行状态。
+- 在该历史阶段Apply、Executor、Operation journal、环境锁、cancel和resume继续返回`UPMCTL_NOT_IMPLEMENTED`；后续阶段已逐步开放固定VM、cluster和node workflow，未闭合Addon/MCP动作仍保持该错误。
 
 完成标准：Approval和Revocation工件具备严格Schema、摘要/Plan/Environment绑定、路径安全、原子无覆盖和TTL边界测试；非TTY及自动化写审批被拒绝；只读查询不写状态；任何审批状态都不能执行Plan或创建Claim、Operation和锁。
 
@@ -135,7 +136,7 @@ Acquire environment/workspace lock
 ### 明确不支持
 
 - `k8s-1`、`k8s-2`的实际Apply，以及不在`k8s-3..k8s-8`范围内的目标。
-- `vm.stop`、`vm.restart`的实际Approval/Admission/Apply、cluster/node/addon动作、Worker add/remove、create/provision/destroy。仅规划的 lifecycle Plan 由当前扩展单独覆盖，不能被解释为执行支持。
+- 该历史阶段不包含`vm.stop`、`vm.restart`的实际Approval/Admission/Apply、cluster/node/addon动作、Worker add/remove、create/provision/destroy；后续Phase 3a、3c、4和5已实现其中固定VM、cluster和node workflow，Addon、通用create/provision/destroy仍不支持。
 - `force`、跳过检查、底层参数透传、任意环境注入、任意Shell或SSH命令。
 - 自动cordon/drain/uncordon、Kubernetes对象写入、失败补偿关机和事务级回滚。
 - allowlist之外的文件系统（包括网络、分布式、FUSE、overlay、tmpfs和未知类型）上的控制状态，或多个宿主机共同管理同一workspace/Environment。
@@ -150,7 +151,7 @@ Acquire environment/workspace lock
 - 所有unit、contract、race和故障注入门禁通过前，禁止在真实环境运行Apply。之后只能在批准维护窗口选择可恢复的普通Worker做canary，并保存命令、Operation journal、前后身份、VM健康和Node Ready证据。
 - 当前仍使用`apiVersion=upmctl.upm.io/v1alpha1`。这是0.x RC且V1契约尚未冻结；新字段和新Operation工件不提供旧rc4二进制的静默兼容。升级、执行和读取Operation必须使用同一发布版本的CLI。
 
-完成标准：获批普通Worker start Plan只能调用一次固定Vagrant命令；副作用前已具备Operation和Claim审计证据；并发、漂移、失败和中断均保守收敛且不会被报告为成功；未开放动作保持零副作用和`UPMCTL_NOT_IMPLEMENTED`。
+完成标准（历史阶段）：获批普通Worker start Plan只能调用一次固定Vagrant命令；副作用前已具备Operation和Claim审计证据；并发、漂移、失败和中断均保守收敛且不会被报告为成功；未开放动作保持零副作用和`UPMCTL_NOT_IMPLEMENTED`。
 
 ## Phase 2b2b2：Operation恢复与控制（历史）
 
@@ -177,21 +178,21 @@ Baseline漂移fail-closed及恢复崩溃可继续；真实环境验证仍是发�
 
 - 3a：VM start、普通Worker stop/restart（源代码实现；真实 R2 lifecycle E2E 待授权）。
 - 3b：新环境非交互声明式配置初始化与显式静态校验（已实现；不部署环境）。
-- 3c：Cluster start/stop/restart；先实现不可变 cluster Plan、R3 TTY Approval、固定串行
-  executor、full verify 和按步骤恢复，详见[Phase 3c](phase-3c-cluster-lifecycle.md)。
+- 3c：Cluster start/stop/restart；不可变 cluster Plan、R3 TTY Approval、固定串行
+  executor、full verify 和按步骤journal已完成源代码实现，详见[Phase 3c](phase-3c-cluster-lifecycle.md)；授权破坏性真实E2E仍是发布门禁。
 - 人类TTY SSH。
 
-## Phase 4：Cluster deploy和destroy
+## Phase 4：Cluster deploy和destroy（源代码已实现）
 
 - 宿主机预检和准备适配器。
 - 工作区、网络、Vagrant/Kubespray部署。
-- kubeconfig、verify和destroy证据。
+- kubeconfig、verify和destroy证据；真实环境破坏性E2E与Release证据待完成。
 
-## Phase 5：Worker add/remove
+## Phase 5：Worker add/remove（源代码已实现）
 
 - 连续拓扑planner。
 - Guest baseline、facts、scale.yml。
-- PDB/存储检查、remove_node.yml和内部VM destroy。
+- PDB/存储检查、remove_node.yml和内部VM destroy；真实环境破坏性E2E与Release证据待完成。
 
 ## Phase 6：Addon
 

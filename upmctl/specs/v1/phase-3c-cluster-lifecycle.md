@@ -1,6 +1,6 @@
 # Phase 3c: M1 Cluster Start, Stop and Restart
 
-状态：`In progress; immutable Plan、CLI、R3 local-human Approval、fresh read-only admission、durable Operation/Claim 已实现；cluster step executor、逐步 postcondition 和 full verify 尚未释放。`
+状态：`Source complete; immutable Plan、CLI、R3 local-human Approval、fresh read-only admission、durable Operation/Claim、cluster step executor、逐步 postcondition 和 full verify 已实现；授权破坏性真实 E2E 与正式 Release 证据待完成。`
 
 ## 1. 目标与范围
 
@@ -21,15 +21,13 @@ Vagrant/Kubespray。所有动作是 R3 全集群中断，必须由本地人类�
 
 当前已交付的安全边界是：`plan cluster` 可生成不可变 R3 Plan；它只能在本地
 控制 TTY 经人类确认，并在 fresh Preflight 重新证明固定拓扑、全体 VM identity
-和初始统一电源状态后写入 Approval。该 Approval 是审计和明确意图记录，**不是
-集群步骤执行授权**：Preflight 仍返回 `executionAvailable=false`、
-`applyDecision=BLOCKED`。对已获批且 basis 未漂移的 Plan，`apply` 会在 canonical
+和初始统一电源状态后写入 Approval。Approval 仍不是永久授权，Apply 会在 canonical
 环境锁内重新读取 Plan/Approval/config/Managed State/VM observation，构造并持久化
 cluster Operation intent，发布并严格回读一次性 Plan Claim，记录 `CLAIM_RECORDED`，
-然后在 executor-release boundary 以 `BLOCKED` /
-`UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` 终止。这个阶段不会运行 Vagrant 或
-Kubernetes mutation；锁、Operation、Claim 和 journal 是可审计控制状态，不能被
-解释为目标环境已发生变更。
+随后按固定节点序列执行受控 Vagrant 步骤。每步命令回执、fresh postcondition、
+身份校验和最终 full verify 均写入 durable journal；任何失败均保留现场并
+fail-closed，不回退 legacy 脚本或自动补偿。破坏性真实 E2E 尚未授权完成，因而
+当前状态是“源代码已实现、发布证据待完成”，不能把 fixture 结果当作真实环境成功。
 
 执行协议的第一个可复用边界也已冻结在 `internal/clusterlifecycle`：它只接受
 经验证的 M1 topology，生成并严格校验唯一的 stop/start/restart 节点序列。Plan
@@ -42,13 +40,13 @@ Kubernetes mutation；锁、Operation、Claim 和 journal 是可审计控制状�
 释放前创建该 intent 并写入 Claim/journal；该边界的目的，是让后续 executor 无法以
 单 VM Operation 或任意 argv 旁路完整集群契约。
 
-`internal/executor/clustervagrant` 也已冻结了每个集群步骤的最小进程边界：仅接受
+`internal/executor/clustervagrant` 也已冻结并接入每个集群步骤的最小进程边界：仅接受
 已绑定的 R3 cluster action、`k8s-1..k8s-8`、固定 phase 和 canonical workspace，
 且只能调用 `vagrant halt NODE` 或
 `vagrant up NODE --provider=libvirt --no-provision`。它已连接到 Operation intent 的
-binding，但 Application Service 尚未释放调用边界；在每步 journal、fresh
-identity/postcondition 和完整 verify 协议全部实现前，不能因为该包存在而将 cluster
-Apply 标为可执行或将 `BLOCKED` 结果报告为成功。
+binding，并由 Application Service 在 Claim 后调用；每步 journal、fresh
+identity/postcondition 和完整 verify 协议均已由 `internal/app/cluster_runtime.go`
+实现。该包存在并不代表任意 Vagrant 参数可用，只有固定 Plan workflow 能跨越执行边界。
 
 ## 2. 固定拓扑与 Plan 边界
 

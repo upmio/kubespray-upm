@@ -11,11 +11,12 @@
 - 为 `vm start/stop/restart` 生成不可变 Plan，读取和校验 Plan，并运行只读 Preflight；
 - 由本机控制 TTY 上的人类创建或撤销受支持普通Worker R1 `vm.start`及R2 `vm.stop`/`vm.restart`的Approval，及只读查询Approval；
 - 对受支持普通Worker `k8s-3..k8s-8`执行固定的R1 `vm.start`或R2 lifecycle Apply：stop为`cordon -> drain -> halt`，restart在此前三步后执行`start -> health/new boot ID verification -> uncordon`；
+- 对固定拓扑执行 R3 `cluster.deploy/destroy/start/stop/restart`，以及对连续尾部普通 Worker 执行 R2 `node.add/remove`；这些动作均必须经过 Plan、fresh Preflight、Approval、Claim 和 Operation；
 - 读取Operation；cancel只阻止未开始步骤，观察式resume只适用于`vm.start`，lifecycle Operation不支持resume。
 
-当前版本不能部署集群、增减Kubernetes节点、安装Addon或提供MCP Server；直接 `vm start/stop/restart/ssh` 也不开放。可执行lifecycle范围严格限定为受管libvirt普通Worker `k8s-3..k8s-8`：`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`、范围外、漂移或不安全lifecycle Plan保持`BLOCKED` / `UPMCTL_PLAN_ONLY_CAPABILITY`，且不产生目标环境副作用。
+当前版本明确不支持 Addon 安装/升级/卸载、MCP 写操作、通用 VM create/destroy、直接 `vm start/stop/restart/ssh` 和任意 provider/命令参数透传。可执行 lifecycle 范围严格限定为受管 libvirt 普通 Worker `k8s-3..k8s-8`、固定拓扑 cluster workflow 和连续尾 Worker node workflow：`k8s-1` 单节点 lifecycle 始终拒绝，R3 `k8s-2`、范围外、漂移或不安全 Plan 保持 `BLOCKED` / `UPMCTL_PLAN_ONLY_CAPABILITY`，且不产生目标环境副作用。
 
-只有已批准且fresh Preflight为`READY`的受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`才能执行。这是可失效的预检结论，Apply仍会在环境锁内重新校验。真实stop/restart E2E仍须在明确授权维护窗口的可恢复Worker上完成；本手册不将源码实现表述为已完成测试环境验证。
+只有已批准且 fresh Preflight 为 `READY` 的受支持 Plan 才能执行。这是可失效的预检结论，Apply 仍会在环境锁内重新校验。固定 `cluster.deploy` 已在 192.168.21.95 完成真实清理、部署、Operation 和最终 `verify/report` 验收；其余 cluster 动作、Worker lifecycle 和 node 增减仍按独立测试记录判定，不能用一次 deploy 证据替代。
 
 不要使用 legacy Shell、直接调用 Vagrant/Kubespray，或手工修改 `.upmctl` 文件来补齐上述缺口。完整边界见源码中的 `upmctl/specs/v1/cli-contract.md` 和 `upmctl/specs/v1/state-and-safety.md`。
 
@@ -400,7 +401,7 @@ Skill 必须与 CLI Phase 一致。当前 Skill 不得代替人类调用 `enviro
 - `state.json` 是受信任环境身份，不是普通用户配置。
 - Plan、Approval、Revocation、Plan Claim 和 Operation journal 是不可变、原子、禁止覆盖的审计工件。
 - symlink、路径逃逸、非普通文件、不安全权限/身份、重复 JSON key、未知字段和摘要不匹配会被拒绝。
-- `operations/`、lock 和 Plan Claim 只由受支持普通 Worker `vm.start` 的 Apply/Operation recovery 创建；`reports/` 当前仍未实现。
+- `operations/`、lock 和 Plan Claim 由受支持的 VM、cluster 和 node Apply 创建；`verify`/`report generate` 为只读，不创建 `reports/` 控制目录，报告直接写入 stdout 或调用方指定的文件。
 
 不要更改这些权限，不要把 `.upmctl` 放到共享写目录，不要通过 NFS/同步盘复制活动控制状态，不要手工删除或修复工件。备份时应保持目录权限并把内容视为敏感审计数据。
 
@@ -465,7 +466,7 @@ sudo rm /usr/local/bin/upmctl
 - 二进制由预期非 root 运行用户调用，外部依赖与 libvirt/Vagrant 上下文正确；
 - 显式工作区为 `MANAGED_VALID`，文件摘要和 VM 身份绑定有效；
 - 当前开放的发现、配置、真实只读观察、Plan 读取/校验、Preflight 和人工 Approval 流程已按本手册验证；
-- `capabilities` 明确显示受限的普通Worker VM执行可用，而集群部署、节点伸缩、Addon和MCP仍不可用；
+- `capabilities` 明确显示 VM、cluster、node、verify 和 report 能力可用，而 Addon 和 MCP 仍不可用；
 - 验收证据可按 `requestId` 追踪；host-safe验收必须证明未修改目标VM/Kubernetes，任何授权lifecycle E2E则必须另存Plan、Approval、Operation及前后身份/健康证据。
 
 如果测试环境只有 legacy 工作区、Release 构建信息仍为 `unknown`、真实依赖未连接、控制 TTY 未由人类验证，或只运行了 fixture/单元测试，则只能标记为“开发验证通过”，不能标记为“测试环境交付验收通过”。

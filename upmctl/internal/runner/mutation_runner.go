@@ -10,6 +10,14 @@ import (
 
 const DefaultMutationMaxOutputBytes int64 = 1 << 20
 
+// TrustedMutationPath is the only PATH value permitted for commands that can
+// mutate a managed environment.  Mutation commands otherwise run with a
+// deliberately clean environment, but Vagrant's libvirt provider detection
+// invokes helper binaries (notably virsh) through PATH.  Keep this value
+// fixed and independent of the caller's shell so a user cannot redirect a
+// mutation through an attacker-controlled directory.
+const TrustedMutationPath = "/opt/vagrant/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 // MutationRunner applies the non-optional process safety policy required for
 // commands that can change the managed environment. It deliberately implements
 // Runner so callers can use the same dependency boundary as read-only commands.
@@ -77,7 +85,7 @@ func validateCanonicalDir(dir string) error {
 func (r *MutationRunner) validateEnvironment(environment []string) error {
 	seen := make(map[string]struct{}, len(environment))
 	for _, entry := range environment {
-		key, _, ok := strings.Cut(entry, "=")
+		key, value, ok := strings.Cut(entry, "=")
 		if !ok || key == "" {
 			return fmt.Errorf("runner: invalid mutation environment entry for key %q", key)
 		}
@@ -90,6 +98,9 @@ func (r *MutationRunner) validateEnvironment(environment []string) error {
 		}
 		if _, allowed := r.allowedEnvKeys[key]; !allowed {
 			return fmt.Errorf("runner: mutation environment key %q is not allowlisted", key)
+		}
+		if key == "PATH" && value != TrustedMutationPath {
+			return fmt.Errorf("runner: mutation PATH must equal the trusted fixed path")
 		}
 	}
 	return nil

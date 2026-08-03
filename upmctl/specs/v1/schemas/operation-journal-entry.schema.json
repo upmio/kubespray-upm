@@ -76,7 +76,7 @@
       "properties": {
         "type": { "const": "STEP_RUNNING" },
         "stepId": { "$ref": "#/$defs/stepId" },
-        "stepCode": { "enum": ["VM_START_NO_PROVISION", "VM_STOP_GRACEFUL", "NODE_CORDON", "NODE_DRAIN", "NODE_UNCORDON"] },
+        "stepCode": { "enum": ["VM_START_NO_PROVISION", "VM_STOP_GRACEFUL", "NODE_CORDON", "NODE_DRAIN", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION", "CLUSTER_PROVISION", "CLUSTER_DESTROY", "NODE_ADD_VM", "NODE_ADD_FACTS", "NODE_ADD_SCALE", "NODE_REMOVE_KUBESPRAY", "NODE_REMOVE_VM", "NODE_ADD_RECOVERY_VM", "NODE_REMOVE_RECOVERY_TOPOLOGY", "ENVIRONMENT_VERIFY"] },
         "startedAt": { "type": "string", "format": "date-time" }
       },
       "additionalProperties": false
@@ -112,7 +112,8 @@
         "stderrBytes": { "type": "integer", "minimum": 0, "maximum": 1048576 },
         "stdoutTruncated": { "type": "boolean" },
         "stderrTruncated": { "type": "boolean" },
-        "finishedAt": { "type": "string", "format": "date-time" }
+        "finishedAt": { "type": "string", "format": "date-time" },
+        "failureSummary": { "$ref": "#/$defs/failureSummary" }
       },
       "allOf": [
         {
@@ -126,8 +127,71 @@
           "else": {
             "properties": { "exitCode": { "type": "null" } }
           }
+        },
+        {
+          "if": {
+            "required": ["failureSummary", "outcome", "exitCode"],
+            "properties": {
+              "outcome": { "const": "EXITED" },
+              "exitCode": { "const": 0 }
+            }
+          },
+          "then": { "properties": { "failureSummary": false } }
+        },
+        {
+          "if": {
+            "required": ["failureSummary", "outcome"],
+            "properties": { "outcome": { "const": "EXITED" } }
+          },
+          "then": { "properties": { "failureSummary": { "properties": { "code": { "const": "COMMAND_EXIT_NONZERO" } } } } }
+        },
+        {
+          "if": {
+            "required": ["failureSummary", "outcome"],
+            "properties": { "outcome": { "const": "START_ERROR" } }
+          },
+          "then": { "properties": { "failureSummary": { "properties": { "code": { "const": "COMMAND_START_ERROR" } } } } }
+        },
+        {
+          "if": {
+            "required": ["failureSummary", "outcome"],
+            "properties": { "outcome": { "const": "TIMED_OUT" } }
+          },
+          "then": { "properties": { "failureSummary": { "properties": { "code": { "const": "COMMAND_TIMED_OUT" } } } } }
+        },
+        {
+          "if": {
+            "required": ["failureSummary", "outcome"],
+            "properties": { "outcome": { "const": "SIGNALED" } }
+          },
+          "then": { "properties": { "failureSummary": { "properties": { "code": { "const": "COMMAND_SIGNALED" } } } } }
+        },
+        {
+          "if": {
+            "required": ["failureSummary", "outcome"],
+            "properties": { "outcome": { "const": "UNKNOWN" } }
+          },
+          "then": { "properties": { "failureSummary": { "properties": { "code": { "const": "COMMAND_OUTCOME_UNKNOWN" } } } } }
         }
       ],
+      "additionalProperties": false
+    },
+    "failureSummary": {
+      "description": "A bounded canonical diagnostic, never raw command stdout, stderr, argv, or environment data.",
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": ["COMMAND_EXIT_NONZERO", "COMMAND_START_ERROR", "COMMAND_TIMED_OUT", "COMMAND_SIGNALED", "COMMAND_OUTCOME_UNKNOWN"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[ -~]+$",
+          "not": { "pattern": "=" }
+        }
+      },
       "additionalProperties": false
     },
     "observationRecorded": {

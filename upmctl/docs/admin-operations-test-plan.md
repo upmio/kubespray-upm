@@ -1,7 +1,7 @@
 # upmctl 管理员日常运维整体测试计划
 
 状态：`Ready for execution`
-适用版本：Phase 3a
+适用版本：M1 environment lifecycle
 测试对象：`upmctl` CLI、Release 安装包、Codex Skill 和本地控制状态契约
 
 ## 1. 目的
@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | `CURRENT_IMPLEMENTED` | Phase 3a 已实现能力 | 在真实测试环境执行成功、阻塞和故障分支；核对现场、输出、日志和状态工件。未获授权的目标变更E2E必须记录为待执行，不能伪报PASS |
 | `CURRENT_REFUSAL_CONTRACT` | 当前必须安全拒绝的命令、输入或环境 | 返回规定的 Error、退出码和 remediation，且无目标环境变更、无越权状态写入即为 PASS |
-| `V1_FUTURE_NOT_IMPLEMENTED` | V1 Spec 最终目标，但当前 Phase 3a 尚未实现 | 只验证 `UPMCTL_NOT_IMPLEMENTED` 或明确的范围拒绝和零副作用；报告必须记为 `NOT_APPLICABLE_CURRENT_PHASE`，不能写成业务功能 PASS |
+| `SOURCE_E2E_PENDING` | 源代码与fixture/contract已实现，但授权真实环境证据尚未完成 | 只验证固定安全边界、零副作用拒绝和源代码证据；报告必须记为 `IMPLEMENTED_SOURCE_E2E_PENDING`，不能写成正式Release PASS |
 
 当前已实现范围：
 
@@ -36,22 +36,23 @@
 - `environment adopt`；
 - `context discover`、`config validate`、`status`；
 - `vm list/status/inspect`；
+- `vm ssh`（仅人类控制 TTY）、`node list/status`、`verify`、`report generate`；
 - `plan vm start|stop|restart`、`plan get/validate`；
+- `plan cluster deploy|destroy|start|stop|restart`、`plan node add|remove`；
 - `preflight`；
 - `approval grant/get/list/revoke`；
-- 受限普通Worker `k8s-3..k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`的`apply`、`operation get/cancel`；观察式resume仅适用于`vm.start`；
+- 受限普通Worker `k8s-3..k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`，以及 R3 cluster 和 R2 tail-worker node 的 `apply`、`operation get/cancel`；观察式 resume 仅适用于 `vm.start`；
 - text、JSON、JSONL 输出和显式 `--log-file` 运行日志；
 - Release 安装、升级、回滚和卸载操作流程。
 
 以下能力当前没有执行实现：
 
-- 直接 VM start/stop/restart、`vm ssh`；
-- Cluster deploy/start/stop/restart/destroy；
-- Kubernetes Node add/remove/list/status；
-- Addon install、verify、report；
+- 直接 VM start/stop/restart；
+- Addon install/upgrade/uninstall；
+- 通用 VM create/destroy、任意底层参数透传；
 - MCP Server。
 
-因此，本轮测试不得宣称 `upmctl` 已经完成节点扩缩、集群部署或Addon运维。Approval是人工意图证据，不是执行结果；只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`才可能得到：
+因此，本轮测试必须区分源码/fixture、远端只读和真实破坏性 E2E。Approval是人工意图证据，不是执行结果；受支持的 VM、cluster 和 node Plan 只有在 fresh Preflight 后才可能得到：
 
 ```text
 applyDecision=READY
@@ -91,8 +92,8 @@ executionAvailable=true
 | OPS-10 | 作为安全管理员，我希望 symlink、路径逃逸、不安全权限、篡改工件和非 TTY 操作被拒绝 | 已实现的安全契约 |
 | OPS-11 | 作为发布管理员，我希望卸载 CLI 时保留环境、VM 和审计状态 | 已实现为部署流程 |
 | OPS-12 | 作为环境管理员，我希望通过 upmctl 实际启动、停止和重启 VM | R1 vm.start与eligible普通Worker R2 stop/restart已实现；真实lifecycle E2E待明确维护窗口授权 |
-| OPS-13 | 作为集群管理员，我希望添加下一个 Worker 或安全删除最高编号 Worker | V1 Future；当前不支持 |
-| OPS-14 | 作为平台管理员，我希望部署集群、管理 Addon、执行、恢复和生成报告 | V1 Future；当前不支持 |
+| OPS-13 | 作为集群管理员，我希望添加下一个 Worker 或安全删除最高编号 Worker | 已实现固定尾部 workflow；真实破坏性 E2E 需单独授权 |
+| OPS-14 | 作为平台管理员，我希望部署集群、执行集群生命周期、验证并生成报告 | 已实现固定 workflow；Addon 仍不支持，真实破坏性 E2E 需单独授权 |
 
 ## 4. 测试环境
 
@@ -186,8 +187,8 @@ Phase 2b2b2 没有 `environment reset` 命令。若为测试 adoption 必须删�
 5. `Wave 4 — 日常只读巡检`：status、VM list/status/inspect、真实身份关联。
 6. `Wave 5 — Plan`：运行中节点验证 NOOP；经单独授权准备的关机普通 Worker 验证 ACTION_REQUIRED。
 7. `Wave 6 — Preflight 与 Approval`：get/validate、漂移前后 Preflight、grant/get/list/revoke、到期行为。
-8. `Wave 7 — 受限执行与故障`：经授权的vm.start与eligible R2 lifecycle Apply/Operation、日志、路径、权限、依赖、超时、非TTY、篡改夹具；lifecycle E2E未获授权时必须记为BLOCKED/PENDING。
-9. `Wave 8 — 范围拒绝与未实现能力`：`k8s-1`/R3 `k8s-2`/范围外lifecycle的Approval/Apply拒绝、直接VM变更、Cluster、Node、Addon、Verify/Report。
+8. `Wave 7 — 受限执行与故障`：经授权的 VM、cluster、node Apply/Operation，日志、路径、权限、依赖、超时、部分完成、非TTY和篡改夹具；未获授权的破坏性 E2E 必须记为 BLOCKED/PENDING。
+9. `Wave 8 — 范围拒绝与未实现能力`：`k8s-1`/R3 `k8s-2`/范围外 lifecycle 拒绝、直接 VM 变更、Addon、MCP、任意参数透传。
 10. `Wave 9 — 升级、回滚和卸载`：验证二进制生命周期，证明工作区和 VM 不受影响。
 11. `Wave 10 — 恢复与复核`：恢复全部 VM/Node 基线，生成摘要和签署结论。
 
@@ -239,7 +240,7 @@ Phase 2b2b2 没有 `environment reset` 命令。若为测试 adoption 必须删�
 
 - 所有 P0/P1 `CURRENT_IMPLEMENTED` 用例 PASS；
 - 所有 P0/P1 `CURRENT_REFUSAL_CONTRACT` 用例 PASS；
-- V1 Future 用例均明确标记 `NOT_APPLICABLE_CURRENT_PHASE`，且拒绝契约 PASS；
+- 源代码已实现但尚无授权真实环境证据的用例均明确标记 `IMPLEMENTED_SOURCE_E2E_PENDING`，不得写成正式Release PASS；Addon/MCP等未实现能力仍按 `UPMCTL_NOT_IMPLEMENTED` 验证；
 - 没有未解释的 VM、Node、文件、权限或摘要差异；
 - 日志不含 workspace、参数值、Plan/Approval ID、reason、challenge 或凭据；
 - 最终全部 VM/Node 恢复到批准的基线；

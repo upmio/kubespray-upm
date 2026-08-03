@@ -1,0 +1,425 @@
+apiVersion: upmctl.test/v1
+kind: ReleaseTestCatalog
+metadata:
+  name: upmctl-release-gate
+  version: 1
+  sourceOfTruth: upmctl/doc
+  appliesTo: phase-m1-environment-lifecycle
+policy:
+  passRequires:
+    - localEvidence
+    - matchingScopeRealEvidence
+    - noUnexplainedSnapshotChange
+    - noSecretsInCommittedArtifacts
+  statuses:
+    - VERIFIED_REAL_E2E
+    - PARTIAL_REAL_E2E
+    - VERIFIED_READ_ONLY
+    - VERIFIED_LOCAL
+    - IMPLEMENTED_NOT_REAL_E2E
+    - PENDING_AUTHORIZED_E2E
+    - REFUSAL_ONLY
+    - NOT_SUPPORTED
+  destructiveTestRule: "destructive=true requires humanTTY=true, requiresApproval=true, fresh preflight, and an isolated maintenance window"
+environment:
+  host: 192.168.21.95
+  workspace: /root/kubespray-upm-current/vagrant_setup_scripts/kubespray-upm
+  binary: /root/upmctl-test/bin/upmctl-linux-amd64
+  provider: libvirt
+  topology: "k8s-1 control-plane/etcd, k8s-2 service worker, k8s-3..k8s-7 ordinary workers"
+latestRun:
+  runId: release-gate-20260803-m1-node-scale-cilium
+  verdict: NOT_RELEASE_READY
+  binaryVersion: 0.1.0-m1-cilium-scale-fix-20260803
+  binarySha256: 737eef4960405e81863513aafc0ecd750a1af12b19548cb24e5a5198d7fbd666
+  managedState: ACTIVE
+  managedStateSha256: a96bb3f30cf691a57225f5065c1177602ce648fbfa64720bdcabe38ff9a9a232
+  readOnlyReport: /root/upmctl-test/reports/release-gate-readonly-20260724T153042Z
+  hostSafeReport: /root/upmctl-test/reports/release-gate-host-safe-20260724T153820Z
+  realEvidence:
+    testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
+    operationIds:
+      nodeAdd: operation-800f7684cbf50600322f9f31486a7bb87980975b663878db96e38803371eb124
+      nodeRemove: operation-e1841e5a0ab8aa19bd1d26721459e595f058502763a71c9dc986623e490c20d8
+    planIds:
+      nodeAdd: plan-2b63240690fb6aa6b823b4b5e418f24811bcf386af672fa9f81da63329d161ff
+      nodeRemove: plan-9b040d1066122c7b4438b874ce71ad3d74cbfb99224a3de3706e85a54dacc373
+    auditLog: /var/log/upmctl/runtime.jsonl
+    auditLogSha256: 79675d1a9358fe09f7f09e22e6be38f9010226f59ab43937a6219a76a8e9baf7
+    supplementalEvidence:
+      vmLifecycleTestAuto:
+        testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-vm-lifecycle-testauto.md
+        reportDir: /root/upmctl-test/reports/continue-g4-20260803
+        auditLog: /root/upmctl-test/reports/continue-g4-20260803/g4-runtime.jsonl
+        auditLogSha256: bc35436a7f9423a1e94f9824d31e29490bbc3beca5be6ffac26203ad01fcac32
+        operationIds:
+          vmStop: operation-ea3edf4fc2d72838ceedbdf9081e23413aefd379c6063f0c6c026e0b8902ee6e
+          vmStart: operation-01a3e682e13a7197826de27b454afa3a071f7c94bf08bb8b682cf00b6e070c7f
+          vmRestart: operation-2fc7dc4f7798a9e45ab8cb285249d33c5a7e3a5b8c21d98dd464261193187747
+        approvalMode: test-auto
+        releaseStatus: supplemental-only-human-tty-required
+    followUpReadOnly:
+      runId: release-gate-20260803-controlstate-retry-readonly
+      testRun: upmctl/doc/test-run-192.168.21.95-20260803-controlstate-retry-readonly.md
+      binary: /root/upmctl-test/bin/upmctl-controlstate-retry-20260803-linux-amd64
+      binarySha256: 2bc4ccebc6fb02b76d249be80d9a8cb9e2f5e008c04378ed670b128b92663c0c
+      auditLogSha256: d363f17740ce3e306f5007fb91e4fedec8c1c8825e26f98938840d2046520f0b
+    historicalEvidence:
+      clusterDeploy:
+        testRun: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
+        operationId: operation-53415209784536c43912cde3dbf27f0bdfa5c86cbcfd6b13581fb4c5714874f7
+        planId: plan-bbc131aad732bc4f107a3129bd1dcb4b8e2a7986f59cfcbb1238f82230d22756
+  groupStatus:
+    G0: VERIFIED_READ_ONLY
+    G1: VERIFIED_READ_ONLY
+    G2: VERIFIED_READ_ONLY
+    G3: VERIFIED_READ_ONLY
+    G4: PENDING_AUTHORIZED_E2E
+    G5: PARTIAL_REAL_E2E
+    G6: VERIFIED_REAL_E2E
+    G7: VERIFIED_READ_ONLY
+    G8: REFUSAL_ONLY
+groups:
+  - id: G0
+    name: cli-contract
+    relation: foundation
+    capabilities: [version, capabilities, help, output, logging, errors]
+    defaultStatus: VERIFIED_READ_ONLY
+    cases:
+      - id: G0-001
+        story: "在无 workspace 时查看 version 和 capabilities"
+        level: LOCAL
+        command: "upmctl version --output json; upmctl capabilities --output json"
+        destructive: false
+        expected: "exit 0; Version/Capabilities envelope; requestId and phase present"
+        evidence: [stdout.json, stderr, runtime.jsonl]
+      - id: G0-002
+        story: "text/json/jsonl 输出和 --no-color"
+        level: LOCAL
+        command: "upmctl capabilities --output text|json|jsonl --no-color"
+        destructive: false
+        expected: "each format parses; no ANSI control sequence"
+        evidence: [stdout, parser-result]
+      - id: G0-003
+        story: "非法参数和未知命令稳定拒绝"
+        level: HOST_SAFE
+        command: "upmctl plan vm stop --force; upmctl unknown"
+        destructive: false
+        expected: "exit 2, UPMCTL_USAGE, no control-state or target change"
+        evidence: [error.json, snapshot-comparison]
+      - id: G0-004
+        story: "错误 envelope 和 runtime requestId 一致"
+        level: HOST_SAFE
+        command: "upmctl operation get bad-operation-id --output json"
+        destructive: false
+        expected: "Error has code/message/details/remediation/requestId; runtime exitCode matches"
+        evidence: [error.json, runtime.jsonl]
+
+  - id: G1
+    name: environment-context-config
+    relation: foundation
+    capabilities: [context.discover, config.validate, config.init, environment.adopt, status]
+    defaultStatus: VERIFIED_READ_ONLY
+    cases:
+      - id: G1-001
+        story: "Managed workspace context/config readback"
+        level: REAL_READ_ONLY
+        command: "upmctl context discover; upmctl config validate; upmctl status"
+        destructive: false
+        expected: "MANAGED_VALID; config safe/complete/valid; status aggregates healthy observations"
+        evidence: [context.json, config.json, status.json, runtime.jsonl]
+      - id: G1-002
+        story: "legacy workspace 被动发现不写控制状态"
+        level: FIXTURE
+        command: "context discover/config validate/status on clean legacy fixture"
+        destructive: false
+        expected: "legacy/unmanaged result; no .upmctl; no mutation command"
+        evidence: [fixture-diff, command-json]
+      - id: G1-003
+        story: "非 TTY adopt 被拒绝"
+        level: HOST_SAFE
+        command: "printf ... | upmctl environment adopt ..."
+        destructive: false
+        expected: "UPMCTL_HUMAN_TTY_REQUIRED; state unchanged"
+        evidence: [error.json, state-hash-before-after]
+      - id: G1-004
+        story: "不安全 Ruby/provider/path/symlink 不能接管"
+        level: FIXTURE
+        command: "adopt each unsafe fixture"
+        destructive: false
+        expected: "structured blocker; no state/control artifact and no external execution"
+        evidence: [fixture-manifest, error.json, diff]
+      - id: G1-005
+        story: "真实人类 TTY adopt 一次性发布 Managed State"
+        level: HUMAN_TTY
+        command: "upmctl environment adopt --environment-id ... --workspace ..."
+        destructive: false
+        humanTTY: true
+        expected: "only .upmctl/state.json is created; 0700/0600; actor/presence/reason recorded"
+        evidence: [redacted-tty-record, state-summary, permissions]
+      - id: G1-006
+        story: "非交互 config init 只读取显式 YAML/JSON 且无覆盖发布"
+        level: LOCAL
+        command: "upmctl config init --file NEW.json --from SOURCE.yaml --non-interactive"
+        destructive: false
+        expected: "normalized private 0600 file; existing file rejected; no workspace or external command access"
+        evidence: [config-init.json, file-mode, source-diff, external-command-audit]
+
+  - id: G2
+    name: observation
+    relation: core-read-only
+    capabilities: [vm.observe.basic, vm.observe.full, vm.inspect, node.observe]
+    defaultStatus: VERIFIED_READ_ONLY
+    cases:
+      - id: G2-001
+        story: "VM list/status/inspect 聚合 Vagrant、libvirt、Kubernetes"
+        level: REAL_READ_ONLY
+        command: "upmctl vm list; upmctl vm status; upmctl vm inspect k8s-3"
+        destructive: false
+        expected: "5/5 expected, running, consistent, SSH reachable, UUID/UID/IP correlated"
+        evidence: [vm-list.json, vm-status.json, vm-inspect.json, snapshot]
+      - id: G2-002
+        story: "Node list/status 与 VM identity 一致"
+        level: REAL_READ_ONLY
+        command: "upmctl node list; upmctl node status k8s-3"
+        destructive: false
+        expected: "5/5 managed and Ready; node UID/bootID/libvirt UUID present"
+        evidence: [node-list.json, node-status.json]
+      - id: G2-003
+        story: "未知目标不调用变更入口"
+        level: HOST_SAFE
+        command: "upmctl vm inspect k8s-99; upmctl node status k8s-99"
+        destructive: false
+        expected: "structured not-found/usage error; target unchanged"
+        evidence: [error.json, snapshot-comparison]
+      - id: G2-004
+        story: "kubeconfig/API 不可用时未知状态不伪造 Ready"
+        level: FIXTURE
+        command: "hide kubeconfig in disposable fixture; run vm/node observation"
+        destructive: false
+        expected: "Vagrant/libvirt evidence retained; Kubernetes unknown/finding"
+        evidence: [fixture-output, findings]
+
+  - id: G3
+    name: plan-admission-operation
+    relation: mutation-gateway
+    capabilities: [plan, plan.get, plan.validate, preflight.plan, approval.manage, operation.get, operation.manage]
+    defaultStatus: VERIFIED_READ_ONLY
+    cases:
+      - id: G3-001
+        story: "运行中目标只产生 NOOP 或安全 BLOCKED Plan"
+        level: REAL_READ_ONLY
+        command: "plan vm start/stop/restart; plan cluster start; plan node boundary cases"
+        destructive: false
+        expected: "Plan JSON; no VM/Node change; out-of-scope targets blocked"
+        evidence: [plan-json, state-hash, snapshots]
+      - id: G3-002
+        story: "Plan get/validate 绑定和过期语义"
+        level: FIXTURE
+        command: "plan get/validate on immutable and expired plans"
+        destructive: false
+        expected: "digest/TTL/basis findings explicit; no mutation"
+        evidence: [plan-inspection, validation, error]
+      - id: G3-003
+        story: "Preflight 在缺 Approval、过期或 drift 时 fail closed"
+        level: FIXTURE
+        command: "preflight --plan-id PLAN_ID"
+        destructive: false
+        expected: "structured blockers and exit 3; executionAvailable=false"
+        evidence: [preflight.json, runtime.jsonl]
+      - id: G3-004
+        story: "真实人类 TTY Approval grant/revoke 不可由 Agent 代批"
+        level: HUMAN_TTY
+        command: "approval grant/revoke from /dev/tty with typed reason/challenge"
+        destructive: false
+        humanTTY: true
+        requiresApproval: true
+        expected: "immutable 0600 Approval/Revocation; non-TTY and pipe rejected"
+        evidence: [redacted-tty-record, approval-summary, permissions]
+      - id: G3-005
+        story: "Operation journal hash chain and terminal projection"
+        level: REAL_E2E
+        command: "operation get OPERATION_ID"
+        destructive: false
+        expected: "integrity VALID; every command receipt and postcondition visible"
+        evidence: [operation-inspection, journal-hash]
+
+  - id: G4
+    name: vm-lifecycle
+    relation: mutation
+    capabilities: [plan.vm.start, plan.vm.stop, plan.vm.restart, executor.vm.start, vm.mutate]
+    defaultStatus: IMPLEMENTED_NOT_REAL_E2E
+    cases:
+      - id: G4-001
+        story: "普通 Worker vm.start 从停止到 Ready"
+        level: DESTRUCTIVE_E2E
+        command: "plan vm start → human approval → fresh preflight → apply → verify"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "fixed vagrant up without provision; UUID/UID/IP retained; Node Ready"
+        evidence: [plan, approval, preflight, operation, before-after-identity, verify]
+      - id: G4-002
+        story: "普通 Worker vm.stop 固定 cordon→drain→halt"
+        level: DESTRUCTIVE_E2E
+        command: "plan vm stop → approval → preflight → apply → operation"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "PDB/PV/LocalPV safety checks; VM stopped; cordon preserved; identity unchanged"
+        evidence: [disruption, receipts, domain-state, node-state]
+      - id: G4-003
+        story: "普通 Worker vm.restart 证明新 boot ID 后 uncordon"
+        level: DESTRUCTIVE_E2E
+        command: "plan vm restart → approval → preflight → apply → verify"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "halt then no-provision up; bootID changed; all nodes healthy; scheduling restored"
+        evidence: [before-after-bootID, operation, node-schedulable, verify]
+      - id: G4-004
+        story: "k8s-1/k8s-2、直接 vm 命令和 resume 边界"
+        level: HOST_SAFE
+        command: "plan vm stop/restart --node k8s-1/k8s-2; vm start/stop/restart; operation resume"
+        destructive: false
+        expected: "BLOCKED/NOT_IMPLEMENTED; zero runner and target changes"
+        evidence: [errors, snapshot-comparison]
+
+  - id: G5
+    name: cluster-lifecycle
+    relation: mutation
+    capabilities: [plan.cluster.lifecycle, plan.cluster.deploy-destroy, cluster.deploy, plan.apply]
+    defaultStatus: PARTIAL_REAL_E2E
+    cases:
+      - id: G5-001
+        story: "固定拓扑 cluster.deploy 从 DESTROYED 到 ACTIVE"
+        level: REAL_E2E
+        command: "plan cluster deploy → human approval → preflight READY → apply → verify/report"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "Vagrant provision exit 0; 7 VM identity bindings; 7 Ready Nodes; CNI/DNS/DS healthy"
+        evidence: [plan, approval, preflight, operation, state-json, status, vm-list, node-list, verify, report]
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
+      - id: G5-002
+        story: "cluster.destroy 从 ACTIVE 到 DESTROYED"
+        level: DESTRUCTIVE_E2E
+        command: "plan cluster destroy → human approval → preflight → apply"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "all managed domains absent; state transitions atomically; no replay"
+        evidence: [operation, domain-inventory, state-summary]
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
+      - id: G5-003
+        story: "cluster.stop/start/restart fixed serial workflow"
+        level: DESTRUCTIVE_E2E
+        command: "each action independently plan → approval → preflight → apply → verify"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "stop all domains safely; start k8s-1/API first; restart boot IDs/full verify"
+        evidence: [ordered-journal, domain-states, node-bootIDs, verify]
+        status: PARTIAL_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
+
+  - id: G6
+    name: node-scale
+    relation: mutation
+    capabilities: [plan.node.add-remove, node.scale]
+    defaultStatus: PENDING_AUTHORIZED_E2E
+    cases:
+      - id: G6-001
+        story: "添加下一个连续普通 Worker"
+        level: DESTRUCTIVE_E2E
+        command: "plan node add → approval → preflight → apply → verify"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "facts + scale.yml only; node count +1; new VM/Node Ready; config/state updated"
+        evidence: [plan, operation-receipts, topology-before-after, node-list, verify]
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
+      - id: G6-002
+        story: "删除最高编号普通 Worker"
+        level: DESTRUCTIVE_E2E
+        command: "plan node remove → approval → preflight → apply → verify"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "disruption checks; drain/remove_node.yml; then Vagrant destroy; node count -1"
+        evidence: [disruption, receipts, domain-inventory, topology-before-after, verify]
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
+      - id: G6-003
+        story: "越界节点、LocalPV/hostPath 不安全时阻断"
+        level: HOST_SAFE_OR_FIXTURE
+        command: "plan node add/remove with non-tail or unsafe storage fixture"
+        destructive: false
+        expected: "BLOCKED; no plan mutation or target change"
+        evidence: [plan-json, blocker, snapshots]
+
+  - id: G7
+    name: verification-delivery
+    relation: evidence
+    capabilities: [verify, report.generate, skill, cd]
+    defaultStatus: VERIFIED_READ_ONLY
+    cases:
+      - id: G7-001
+        story: "verify 检查 Node/CNI/关键 DaemonSet/DNS"
+        level: REAL_READ_ONLY
+        command: "upmctl verify --output json"
+        destructive: false
+        expected: "VERIFIED only when complete and all health gates true; findings explicit"
+        evidence: [verification.json, runtime.jsonl]
+      - id: G7-002
+        story: "report generate 包装当前 verify，不伪造历史 before/after"
+        level: REAL_READ_ONLY
+        command: "upmctl report generate --output json"
+        destructive: false
+        expected: "complete Report; Operation journal remains mutation authority"
+        evidence: [report.json, operation-id]
+      - id: G7-003
+        story: "候选制品 CD 只读门禁"
+        level: CD
+        command: "deploy-test-artifact → cd-real-environment.sh"
+        destructive: false
+        expected: "version/sha/capabilities/context/observe/verify pass; snapshots unchanged"
+        evidence: [cd-report, command-results, snapshots, evidence-sha256]
+      - id: G7-004
+        story: "Skill 只能编排 upmctl，审批处暂停"
+        level: LOCAL
+        command: "validate skill and inspect SKILL.md/agents/openai.yaml"
+        destructive: false
+        expected: "no SSH/virsh/kubectl mutation or autonomous Approval"
+        evidence: [skill-validator, static-review]
+
+  - id: G8
+    name: fail-closed-boundary
+    relation: cross-cutting
+    capabilities: [addon.manage, mcp.server, vm.create-destroy, argument-passthrough]
+    defaultStatus: REFUSAL_ONLY
+    cases:
+      - id: G8-001
+        story: "直接 VM mutation、Addon、MCP 写入口关闭"
+        level: HOST_SAFE
+        command: "vm start/stop/restart; plan addon install; MCP write probe"
+        destructive: false
+        expected: "UPMCTL_NOT_IMPLEMENTED or explicit unavailable; zero target change"
+        evidence: [error.json, capabilities.json, snapshots]
+      - id: G8-002
+        story: "force/provider/provision/command 参数不能穿透固定执行器"
+        level: LOCAL_OR_HOST_SAFE
+        command: "append forbidden flags to plan/apply"
+        destructive: false
+        expected: "UPMCTL_USAGE; no runner invocation"
+        evidence: [error.json, runner-audit]
+      - id: G8-003
+        story: "控制面/服务节点扩缩和任意节点名拒绝"
+        level: HOST_SAFE
+        command: "plan node add/remove --node k8s-1/k8s-2/k8s-99"
+        destructive: false
+        expected: "BLOCKED/usage; no Plan/Approval/Operation side effect"
+        evidence: [plan/error, snapshots]

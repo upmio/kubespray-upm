@@ -1,6 +1,6 @@
 # upmctl 日志与故障排除手册
 
-本手册面向运行和支持 `upmctl` Phase 3a/3b 的工程师。当前版本提供环境发现、legacy配置校验、新环境声明式配置的安全非交互初始化/显式静态校验、VM只读观察、Plan、Preflight、本地人工Approval，以及受限普通Worker `vm.start` / `vm.stop` / `vm.restart`的Apply/Operation闭环。R2 lifecycle执行仅面向受管libvirt普通Worker `k8s-3..k8s-8`；`k8s-1`始终拒绝，R3 `k8s-2`、范围外、漂移或不安全目标不执行。
+本手册面向运行和支持 `upmctl` M1 的工程师。当前版本提供环境发现、配置初始化/校验、VM 与 Kubernetes 节点观察、Plan、Preflight、本地人工 Approval，以及 VM、cluster 和 node 的固定执行器 Apply/Operation 闭环，同时提供 verify/report 只读结果。R2 Worker lifecycle 仅面向受管 libvirt 普通 Worker `k8s-3..k8s-8`；`k8s-1`始终拒绝，R3 `k8s-2`、范围外、漂移或不安全目标不执行。Addon、MCP 和任意参数透传仍不支持。
 
 > 重要：`preflightStatus=PASSED` 或 `approvalStatus=APPROVED` 本身都不表示可以执行变更。只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`同时满足fresh Preflight `applyDecision=READY` / `executionAvailable=true`、有效人类Approval和明确用户请求时才可Apply。lifecycle的固定工作流不得被参数、底层命令或重试替代；`UPMCTL_PLAN_ONLY_CAPABILITY`只适用于R3 `k8s-2`等范围外lifecycle Plan。
 
@@ -126,6 +126,53 @@ find "$LOG_DIR" -maxdepth 1 -type l -print
 tail -n 20 "$LOG_FILE"
 ```
 
+### 1.4 Operation 命令失败摘要
+
+每一个已经越过外部命令边界的 Operation 都会先写入不可变 `COMMAND_COMPLETED` receipt，再决定 `FAILED`、`PARTIAL` 或 `INTERRUPTED`。receipt 始终保留 stdout/stderr 的摘要、长度和截断标记；**绝不**保存原始 stdout、stderr、argv、工作区路径或环境变量。
+
+新产生的失败 receipt 还会带可选的 `failureSummary`，方便管理员先做安全诊断。它只有稳定 `code` 和不超过 256 个 ASCII 字符的 canonical `message`；不接受 `KUBECONFIG`、password、token、secret、键值对或其他可能泄漏凭据的文本。历史 Operation 可能没有该可选字段，不能据此判断 journal 损坏。
+
+```bash
+upmctl --workspace "$WORKSPACE" operation get "$OPERATION_ID"
+
+upmctl --workspace "$WORKSPACE" --output json operation get "$OPERATION_ID" \
+  | jq '.data.journal.entries[]
+        | select(.payload.type == "COMMAND_COMPLETED" and .payload.failureSummary != null)
+        | {stepId: .payload.stepId, outcome: .payload.outcome, exitCode: .payload.exitCode,
+           failureSummary: .payload.failureSummary}'
+```
+
+text 输出会显示最新的一条 `Command error`/`Diagnostic`；JSON 则保留每条 receipt 的完整受限摘要。当前稳定分类为：
+
+| `failureSummary.code` | 含义 | 处理边界 |
+| --- | --- | --- |
+| `COMMAND_EXIT_NONZERO` | 固定命令已启动但返回非零 | 检查该 Operation 的 terminal 状态与 postcondition；不得直接重放 Vagrant、Kubespray 或 kubectl |
+| `COMMAND_START_ERROR` | 固定命令在启动前失败 | 修复本机依赖、路径或权限后，重新从 Plan 开始；不要编辑 Operation |
+| `COMMAND_TIMED_OUT` / `COMMAND_SIGNALED` | 命令超时或被中断，最终副作用未知 | 保留现场，读取 Operation、重新观察；不得猜测或自动补偿 |
+| `COMMAND_OUTCOME_UNKNOWN` | 无法确定进程结果 | 按不确定结果处理，先恢复只读观察能力 |
+
+例如 `unable to connect to libvirt daemon` 是一个已知的安全基础设施诊断；它不是原始 libvirt 输出，也不替代 Vagrant/libvirt 的人工只读复现。Operation 的 terminal 状态、receipt 和后置观察三者共同决定下一步，任何单个摘要都不能授权重试或绕过审批。
+
+### 1.5 Operation get 与 Apply 并发时的瞬时无效
+
+Operation journal 使用不可变 hard-link 发布。Apply 正在追加一条 journal 时，目录中会
+短暂存在 upmctl 自己的 `.controlstate-*.tmp` 文件。修复制品会对该 writer-owned
+临时文件进行有界等待，然后读取完整 committed view；持续存在的临时文件、未知文件、
+symlink、权限异常或 hash-chain 错误仍会立即/最终 fail-closed。
+
+如果旧制品在 Apply 期间返回 `UPMCTL_OPERATION_INVALID`：
+
+1. 不要重复 Apply、删除 `.upmctl` 或手工编辑 journal；
+2. 等待当前命令完成后，用同一个 Operation ID 重新执行 `operation get`；
+3. 若重试仍失败，保存错误 envelope、requestId、`runtime.jsonl` 片段和 `.upmctl` 文件
+   元数据，检查是否存在持续的 `.controlstate-*.tmp` 或其他不安全条目；
+4. 以 `operation get` 返回的 `status/phase/journal.integrity/terminal` 和最终
+   `verify/report` 为事实来源，不以一次 CLI 退出码推断目标是否成功。
+
+远端真实运行中曾记录一次该竞态，重试后恢复；bounded-retry 修复制品的只读回归记录见
+[`../doc/test-run-192.168.21.95-20260803-controlstate-retry-readonly.md`](../doc/test-run-192.168.21.95-20260803-controlstate-retry-readonly.md)。
+真实追加期间的远端写读回归仍需独立维护窗口，不能用手工创建临时文件伪造业务证据。
+
 ## 2. 标准诊断流程
 
 按以下顺序定位问题，不要在还未确认工作区身份时直接运行 Vagrant 或 `kubectl`：
@@ -214,6 +261,8 @@ kubectl --kubeconfig KUBECONFIG get nodes -o json
 
 当某个依赖不存在、连接失败或输出不可解析时，命令不一定整体失败；它可能成功返回但将数据源标为 `unavailable`，并附带 `VAGRANT_*`、`SSH_*`、`LIBVIRT_*` 或 `KUBERNETES_*` finding。这些 finding 会使 Preflight 的观察安全检查无法通过。
 
+同一workspace上并发运行的`upmctl`命令会自动串行化其Vagrant访问。不要为了“加速”同时从多个终端运行`vm list`、`verify`、生命周期Apply或`vm ssh`；后来的命令会等待。若超过只读等待窗口，CLI返回`UPMCTL_VAGRANT_BUSY`（exit 3），可等待前一个命令结束后重试，或使用`--timeout`将等待显式限制为可取消的`UPMCTL_INTERRUPTED`。该协调不创建`.upmctl`工件，也不改变VM或Kubernetes状态。
+
 ### 4.2 依赖预检
 
 ```bash
@@ -245,6 +294,7 @@ kubectl --kubeconfig "$KUBECONFIG" get nodes -o json
 排查方向：
 
 - `VAGRANT_STATUS_UNAVAILABLE`：检查 Vagrant 安装、provider/plugin、工作目录和当前用户权限。
+- `UPMCTL_VAGRANT_BUSY`：已有`upmctl`正在同一workspace执行Vagrant访问。先读取其Operation或等待命令结束，再重试；不要用直接Vagrant命令绕过串行化。
 - `VAGRANT_STATUS_INVALID`：保存 `vagrant status --machine-readable` 原始输出；当前解析要求至少有一条 machine state。
 - `SSH_PROBE_FAILED`：先确认 `ssh-config` endpoint，再以相同用户在同一工作区复现固定 `vagrant ssh NODE -c true`；检查本机 OpenSSH、Vagrant SSH 密钥/权限、网络和 Guest SSH 服务。不要改成其他命令来规避探针。
 - `LIBVIRT_INVENTORY_UNAVAILABLE`：检查 `virsh uri` 和 `virsh list --all --name`，确认 CLI 连到与 Vagrant provider 相同的 libvirt。
@@ -318,7 +368,7 @@ blockers
 | `EXPIRED` | Approval TTL 已到期 | 不能续期或覆盖；重新生成 Plan 并重新批准 |
 | `INVALID` | Approval/Admission/Plan 绑定、摘要、Schema 或存储安全无法被证明 | 停止变更流程，收集元数据和脱敏证据；不编辑原工件，在确认原因后生成新 Plan |
 
-`approval get/list` 是只读命令，可以在自动化中查询。`approval grant/revoke` 是人类专用写操作；Skill、MCP、CI、pipe、`expect` 和任何伪造 TTY 的方式都不受支持。
+`approval get/list` 是只读命令，可以在自动化中查询。正常的`approval grant/revoke` 是人类专用写操作；Skill、MCP、pipe、`expect` 和任何伪造 TTY 的方式都不受支持。开发/测试流水线只有在使用`upmctl_test`标签候选制品、设置精确环境授权变量，并同时传入`--test-auto --log-file`时，才能使用独立的自动批准路径；该路径会写入明确的`test-auto-approval-v1`审计标签，不改变生产/普通构建的人类边界。
 
 `environment adopt`同样是人类专用信任边界写操作。出现拒绝时先检查config、`.vagrant/machines/k8s-N/libvirt/id`闭合集合、UUID唯一性、provider目录和`.upmctl`是否已存在；不要手工创建`state.json`或用自动化模拟TTY。
 
@@ -358,15 +408,18 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED 或可信的 
 | `UPMCTL_USAGE` | 2 | 命令树、ID、`--node`、输出格式或 timeout 不合法 | 检查 `capabilities`和 CLI 契约；Plan ID 必须是 `plan-` + 64 位小写 hex，Approval ID 类似 |
 | `UPMCTL_LOG_OPEN_FAILED` | 70 | `--log-file` 父目录不存在/是 symlink，目标是 symlink、非普通文件、已有非 `0600` 文件，或打开权限不足 | 核对父目录和文件身份；新文件由 CLI 以 `0600` 创建，已有文件必须预先是安全 `0600` 普通文件 |
 | `UPMCTL_LOG_WRITE_FAILED` | 70 | JSONL 事件追加、短写或同步到文件失败 | 检查可写性、磁盘空间、inode/配额、只读文件系统和 I/O 错误；不要将显式日志请求静默降级为无日志运行 |
-| `UPMCTL_NOT_IMPLEMENTED` | 3 | 调用直接 VM 生命周期、cluster/node/addon/verify/report 等当前未开放能力 | 运行 `capabilities`；不要回退到 legacy 脚本由 agent 自动执行 |
-| `UPMCTL_PLAN_ONLY_CAPABILITY` | 3 | 尝试Approval或Apply一个不在Phase 3a精确执行范围内的 `vm.stop` / `vm.restart` Plan（例如R3 `k8s-2`） | 保存安全Plan、Approval和Preflight；不得以底层命令绕过范围边界 |
-| `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` | 3 | 已获批且 fresh admission 通过的 R3 cluster Apply 已持久化 Operation/Claim，但集群步骤 executor/full verify 尚未释放 | 读取 ApplyResult、`operation get` 和 Claim；确认 `sideEffectState=NOT_STARTED`，不要重复调用底层 Vagrant/Kubernetes 命令 |
+| `UPMCTL_NOT_IMPLEMENTED` | 3 | 调用直接 VM 生命周期、Addon、MCP 或其他当前未开放命令 | 运行 `capabilities`；不要回退到 legacy 脚本由 agent 自动执行 |
+| `UPMCTL_PLAN_ONLY_CAPABILITY` | 3 | 尝试 Approval 或 Apply 一个不在 M1 精确执行范围内的 `vm.stop` / `vm.restart` Plan（例如 R3 `k8s-2`） | 保存安全 Plan、Approval 和 Preflight；不得以底层命令绕过范围边界 |
+| `UPMCTL_ENVIRONMENT_COMMAND_OUTCOME_UNKNOWN` / `UPMCTL_ENVIRONMENT_POSTCONDITION_UNKNOWN` | 6/5 | cluster/node 固定命令超时、被取消或执行后现场无法证明 | 读取 `operation get`；保留 `PARTIAL`/`INTERRUPTED` 现场，不重放命令，按 Operation journal 进行人工恢复 |
 | `UPMCTL_LIFECYCLE_RESUME_UNAVAILABLE` | 3 | 对已开始或终态的lifecycle Operation请求resume | 读取immutable Operation journal；不得重放或补偿cordon、drain、halt、start或uncordon |
 | `UPMCTL_LIFECYCLE_SCHEDULING_STATE_UNSUPPORTED` / `UPMCTL_LIFECYCLE_BOOT_ID_UNAVAILABLE` | 3 | 节点已cordoned，或fresh Node boot ID不足以安全执行 | 保留现场并修复观察/选择新的维护窗口；不要自动uncordon或重复Apply |
 | `UPMCTL_KUBECONFIG_INVALID` | 3 | 绑定 kubeconfig 缺失、不是安全普通文件，或在 canonicalization 中身份变化 | 恢复 digest-bound kubeconfig；不要手工改写 Plan 或绕过到裸 kubectl |
 | `UPMCTL_CONTEXT_NOT_FOUND` | 3 | 当前目录无法发现仓库/工作区 | 传递工作区绝对路径，运行 `context discover` |
 | `UPMCTL_WORKSPACE_NOT_FOUND` | 3 | 没有找到部署工作区或 `config.rb` | 检查 `Vagrantfile` 和 `vagrant/config.rb` |
 | `UPMCTL_HUMAN_TTY_REQUIRED` | 3 | adopt/grant/revoke不在本地控制TTY运行 | 由人类在本机交互终端直接运行；禁止pipe、CI、Skill、MCP和伪造TTY |
+| `UPMCTL_TEST_AUTO_APPROVAL_DISABLED` | 3 | 普通发布构建尝试使用`approval grant --test-auto` | 使用显式`upmctl_test`候选制品；生产构建不支持自动批准 |
+| `UPMCTL_TEST_AUTO_APPROVAL_NOT_AUTHORIZED` / `UPMCTL_TEST_AUTO_APPROVAL_ENVIRONMENT_MISMATCH` | 3 | 测试自动批准开关缺失，或环境ID不等于精确授权值 | 仅在一次性测试任务中设置`UPMCTL_TEST_AUTO_APPROVAL=1`和`UPMCTL_TEST_ENVIRONMENT_ID`；核对工作区后重试 |
+| `UPMCTL_TEST_AUTO_APPROVAL_LOG_REQUIRED` | 2 | 自动批准未指定私有审计日志 | 使用`--log-file`，父目录存在且日志文件为0600普通文件 |
 | `UPMCTL_ENVIRONMENT_ALREADY_CONTROLLED` | 3 | workspace已有state或其他`.upmctl`控制状态 | 检查现有状态；Adopt不覆盖、合并或迁移任何控制工件 |
 | `UPMCTL_PROVIDER_UNSUPPORTED` / `UPMCTL_VAGRANT_METADATA_INVALID` | 3 | provider不是纯libvirt，或节点/UUID metadata不闭合 | 修复legacy Vagrant metadata，确保仅有config声明节点、每节点单一libvirt provider和唯一合法UUID |
 | `UPMCTL_WORKSPACE_UNTRUSTED` | 3 | 工作区是 legacy read-only 或 Managed State 无效 | 检查 `context.data.trust/findings`；按受控流程迁移/修复 Managed Environment |
@@ -406,10 +459,10 @@ Preflight 的 `data.blockers` 不是顶层错误 envelope，但同样是稳定�
 - Config：`UPMCTL_CONFIG_DRIFT`、`UPMCTL_CONFIG_INVALID`、`UPMCTL_CONFIG_UNAVAILABLE`。
 - Managed State：`UPMCTL_MANAGED_STATE_DRIFT`、`UPMCTL_MANAGED_STATE_INVALID`、`UPMCTL_MANAGED_STATE_UNAVAILABLE`。
 - Observed State：`UPMCTL_OBSERVED_STATE_UNSAFE`、`UPMCTL_OBSERVED_STATE_DRIFT`、`UPMCTL_OBSERVED_STATE_INVALID`、`UPMCTL_OBSERVED_STATE_UNAVAILABLE`。
-- 生命周期范围：R3 `k8s-2`、`k8s-1`、非allowlist或其他不满足Phase 3a门槛的目标返回相应lifecycle blocker或`UPMCTL_PLAN_ONLY_CAPABILITY`；普通Worker `k8s-3..k8s-8`的R2 Plan可在Approval和fresh READY后执行。
+- 生命周期范围：R3 `k8s-2`、`k8s-1`、非 allowlist 或其他不满足 M1 门槛的目标返回相应 lifecycle blocker 或 `UPMCTL_PLAN_ONLY_CAPABILITY`；普通 Worker `k8s-3..k8s-8` 的 R2 Plan 可在 Approval 和 fresh READY 后执行。cluster/node 环境 Plan 还必须满足固定拓扑和尾部规则。
 - Approval：`UPMCTL_APPROVAL_MISSING`、`UPMCTL_APPROVAL_REVOKED`、`UPMCTL_APPROVAL_EXPIRED`、`UPMCTL_APPROVAL_INVALID`。
 
-`UPMCTL_PLAN_ONLY_CAPABILITY`不能通过修改环境消除：它明确表示目标不在当前Phase 3a lifecycle执行范围内，而不是普通Worker stop/restart能力整体未发布。对所有受支持Apply，环境锁和并发控制都是协议的一部分；若返回相关错误，应检查当前Operation和lock，而不是绕过CLI。`PARTIAL`/`INTERRUPTED` lifecycle Operation必须保留cordon和现场，且不支持resume。
+`UPMCTL_PLAN_ONLY_CAPABILITY`不能通过修改环境消除：它明确表示目标不在当前 M1 lifecycle 执行范围内，而不是普通 Worker stop/restart 能力整体未发布。对所有受支持 Apply，环境锁和并发控制都是协议的一部分；若返回相关错误，应检查当前 Operation 和 lock，而不是绕过 CLI。`PARTIAL`/`INTERRUPTED` Operation 必须保留现场，不能重放；lifecycle Operation 仍不支持 resume。
 
 ## 9. 支持包收集
 

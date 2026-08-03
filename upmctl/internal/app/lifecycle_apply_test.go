@@ -27,18 +27,19 @@ import (
 type lifecycleApplyRunner struct {
 	mu sync.Mutex
 
-	kubectlExecutable   string
-	vagrantExecutable   string
-	phase               lifecycleApplyPhase
-	commands            []runner.Command
-	responses           map[string]lifecycleMutationResponse
-	afterMutation       func(string)
-	drainEvidenceUnsafe bool
-	nodePayloadOverride string
-	blockMutation       string
-	blockEntered        chan<- struct{}
-	blockRelease        <-chan struct{}
-	blockOnce           sync.Once
+	kubectlExecutable                 string
+	vagrantExecutable                 string
+	phase                             lifecycleApplyPhase
+	commands                          []runner.Command
+	responses                         map[string]lifecycleMutationResponse
+	afterMutation                     func(string)
+	drainEvidenceUnsafe               bool
+	drainEvidenceStaticInfrastructure bool
+	nodePayloadOverride               string
+	blockMutation                     string
+	blockEntered                      chan<- struct{}
+	blockRelease                      <-chan struct{}
+	blockOnce                         sync.Once
 }
 
 type lifecycleApplyPhase string
@@ -106,6 +107,8 @@ func (r *lifecycleApplyRunner) queryResult(resource string) (runner.Result, erro
 	case "pods":
 		if r.phase == lifecyclePhaseDrained && r.drainEvidenceUnsafe {
 			payload = `{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"remaining-workload","namespace":"default","uid":"pod-remaining"},"spec":{"nodeName":"k8s-3"},"status":{"phase":"Running"}}]}`
+		} else if r.phase == lifecyclePhaseDrained && r.drainEvidenceStaticInfrastructure {
+			payload = `{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"nginx-proxy-k8s-3","namespace":"kube-system","uid":"pod-nginx-proxy","annotations":{"kubernetes.io/config.mirror":"x"},"ownerReferences":[{"kind":"Node","name":"k8s-3","controller":true}]},"spec":{"nodeName":"k8s-3"},"status":{"phase":"Running"}}]}`
 		} else {
 			payload = emptyKubernetesList("v1", "PodList")
 		}
@@ -516,6 +519,26 @@ func TestApplyLifecycleDrainWithoutFreshWorkloadRemovalEvidenceNeverHalts(t *tes
 	if receipt, found := lifecycleCommandReceipt(result, "lifecycle-drain"); !found || receipt.Outcome != "EXITED" || receipt.ExitCode == nil || *receipt.ExitCode != 0 {
 		t.Fatalf("drain receipt = %#v, found=%t", receipt, found)
 	}
+}
+
+func TestApplyLifecycleDrainAcceptsKnownStaticInfrastructurePod(t *testing.T) {
+	workspace, candidate, service, commandRunner := lifecycleApplyFixture(t, upmplan.ActionVMRestart)
+	commandRunner.drainEvidenceStaticInfrastructure = true
+	result, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-lifecycle-static-infrastructure", CLIVersion: "0.1.0-test"}, fixedClock(time.Date(2026, 7, 17, 8, 3, 0, 0, time.UTC)))
+	if appErr != nil || result.Operation.Status != "SUCCEEDED" {
+		t.Fatalf("ApplyPlan(restart with static infrastructure) = %#v, %#v", result, appErr)
+	}
+	assertLifecycleMutationActions(t, commandRunner.mutationCalls(), []string{"cordon", "drain", "halt", "up", "uncordon"})
+	for _, entry := range result.Operation.Journal.Entries {
+		if observation, ok := entry.Payload.(operation.ObservationRecorded); ok && observation.Phase == "POST_EXECUTION" && observation.Target.WorkloadsDrained != nil {
+			if !*observation.Target.WorkloadsDrained {
+				t.Fatalf("static infrastructure pod was not considered drained: %#v", observation.Target)
+			}
+			return
+		}
+	}
+	t.Fatal("drain postcondition observation was not recorded")
 }
 
 func TestLifecycleOperationResumeIsExplicitlyUnavailableAndNeverReplays(t *testing.T) {

@@ -2,12 +2,48 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRunVagrantSSHRejectsInvalidNodeBeforeOpeningTTY(t *testing.T) {
+	workspace := t.TempDir()
+	executable := filepath.Join(workspace, "vagrant")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := RunVagrantSSH(context.Background(), executable, workspace, "k8s-3;id", nil)
+	if err == nil || !strings.Contains(err.Error(), "unsupported VM name") {
+		t.Fatalf("RunVagrantSSH() error = %v, want invalid-node error", err)
+	}
+}
+
+func TestRunVagrantSSHHonorsCancellationBeforeOpeningTTY(t *testing.T) {
+	workspace := t.TempDir()
+	workspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(workspace, "vagrant")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	executable, err = filepath.EvalSymlinks(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = RunVagrantSSH(ctx, executable, workspace, "k8s-3", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunVagrantSSH() error = %v, want context.Canceled", err)
+	}
+}
 
 func TestReadReasonUsesInjectedTerminalWriter(t *testing.T) {
 	var ttyOutput bytes.Buffer

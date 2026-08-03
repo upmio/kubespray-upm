@@ -98,6 +98,27 @@ func TestCheckReportsMissingBootIDWithoutInventingIt(t *testing.T) {
 	}
 }
 
+func TestCheckAcceptsKubectlGenericListEnvelope(t *testing.T) {
+	kubectl, kubeconfig := fixturePaths(t)
+	responses := safeResponses("k8s-3")
+	for index, response := range responses {
+		responses[index] = strings.Replace(response, `"kind":"`+closedQueries[index].kind+`"`, `"kind":"List"`, 1)
+	}
+	checker, err := New(scriptedQueries(kubectl, kubeconfig, responses))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := checker.Check(context.Background(), validRequest(kubectl, kubeconfig, "k8s-3"))
+	if err != nil {
+		t.Fatalf("Check(generic List) error = %v", err)
+	}
+	if !result.Safe || result.Snapshot.TargetNode.Name != "k8s-3" {
+		t.Fatalf("generic List response was not safely decoded: %#v", result)
+	}
+	checkerRunner := checker.runner.(*testkit.ScriptedRunner)
+	checkerRunner.AssertDone(t)
+}
+
 func TestBootIDParticipatesInSnapshotDigestAndIsBounded(t *testing.T) {
 	kubectl, kubeconfig := fixturePaths(t)
 	beforeResponses := safeResponses("k8s-3")
@@ -153,6 +174,24 @@ func TestCheckBlocksStaticBareHostPathAndEmptyDirPods(t *testing.T) {
 	)
 	if len(got.Snapshot.TargetPods) != 4 {
 		t.Fatalf("target pod count = %d", len(got.Snapshot.TargetPods))
+	}
+}
+
+func TestCheckAllowsOnlyKnownKubesprayInfrastructureHostPathPods(t *testing.T) {
+	kubectl, kubeconfig := fixturePaths(t)
+	responses := safeResponses("k8s-3")
+	responses[1] = list("PodList", "v1", `
+      {"metadata":{"name":"cilium-abc","namespace":"kube-system","uid":"p1","ownerReferences":[{"kind":"DaemonSet","name":"cilium","controller":true}]},"spec":{"nodeName":"k8s-3","volumes":[{"name":"run","hostPath":{"path":"/var/run/cilium"}},{"name":"tmp","emptyDir":{}}]},"status":{"phase":"Running"}},
+      {"metadata":{"name":"cilium-envoy-abc","namespace":"kube-system","uid":"p2","ownerReferences":[{"kind":"DaemonSet","name":"cilium-envoy","controller":true}]},"spec":{"nodeName":"k8s-3","volumes":[{"name":"sock","hostPath":{"path":"/var/run/cilium/envoy/sockets"}}]},"status":{"phase":"Running"}},
+      {"metadata":{"name":"nginx-proxy-k8s-3","namespace":"kube-system","uid":"p3","ownerReferences":[{"kind":"Node","name":"k8s-3","controller":true}]},"spec":{"nodeName":"k8s-3","volumes":[{"name":"nginx","hostPath":{"path":"/etc/nginx"}}]},"status":{"phase":"Running"}}`)
+	checker, _ := New(scriptedQueries(kubectl, kubeconfig, responses))
+
+	got, err := checker.Check(context.Background(), validRequest(kubectl, kubeconfig, "k8s-3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Safe || len(got.Findings) != 0 {
+		t.Fatalf("known Kubespray infrastructure was blocked: %#v", got)
 	}
 }
 
@@ -214,6 +253,40 @@ func TestCheckFailsClosedWhenSchedulingCannotBeSimulated(t *testing.T) {
 	}
 	if got.Safe {
 		t.Fatal("unproven scheduling was reported safe")
+	}
+	assertFindingCodes(t, got.Findings, FindingPodSchedulingConstraints, FindingSchedulingUnproven)
+}
+
+func TestCheckProvesSimpleReschedulingWithCapacity(t *testing.T) {
+	kubectl, kubeconfig := fixturePaths(t)
+	responses := schedulingProofResponses("k8s-3")
+	responses[1] = list("PodList", "v1", `
+      {"metadata":{"name":"api","namespace":"default","uid":"pod-api","labels":{"app":"api"},"ownerReferences":[{"kind":"ReplicaSet","name":"api-rs","controller":true}]},"spec":{"nodeName":"k8s-3","containers":[{"name":"api","resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}],"volumes":[]},"status":{"phase":"Running"}}`)
+	checker, _ := New(scriptedQueries(kubectl, kubeconfig, responses))
+
+	got, err := checker.Check(context.Background(), validRequest(kubectl, kubeconfig, "k8s-3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Safe || !got.Snapshot.Complete {
+		t.Fatalf("simple movable workload was not proven safe: %#v", got)
+	}
+	assertFindingCodes(t, got.Findings)
+}
+
+func TestCheckKeepsNodeSelectorWithoutMatchingCapacityTargetBlocked(t *testing.T) {
+	kubectl, kubeconfig := fixturePaths(t)
+	responses := schedulingProofResponses("k8s-3")
+	responses[1] = list("PodList", "v1", `
+      {"metadata":{"name":"api","namespace":"default","uid":"pod-api","labels":{"app":"api"},"ownerReferences":[{"kind":"ReplicaSet","name":"api-rs","controller":true}]},"spec":{"nodeName":"k8s-3","nodeSelector":{"pool":"missing"},"containers":[{"name":"api","resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}],"volumes":[]},"status":{"phase":"Running"}}`)
+	checker, _ := New(scriptedQueries(kubectl, kubeconfig, responses))
+
+	got, err := checker.Check(context.Background(), validRequest(kubectl, kubeconfig, "k8s-3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Safe {
+		t.Fatalf("selector with no matching alternate node was reported safe: %#v", got)
 	}
 	assertFindingCodes(t, got.Findings, FindingPodSchedulingConstraints, FindingSchedulingUnproven)
 }
@@ -286,6 +359,20 @@ func TestCheckValidatesRequestBeforeRunningCommands(t *testing.T) {
 func safeResponses(node string) []string {
 	return []string{
 		list("NodeList", "v1", `{"metadata":{"name":"`+node+`","uid":"node-3","labels":{"node-role.kubernetes.io/worker":""}},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"bootID":"boot-before-3"}}}`),
+		list("PodList", "v1", ""),
+		list("PodDisruptionBudgetList", "policy/v1", ""),
+		list("PersistentVolumeList", "v1", ""),
+		list("PersistentVolumeClaimList", "v1", ""),
+		list("StorageClassList", "storage.k8s.io/v1", ""),
+		list("VolumeAttachmentList", "storage.k8s.io/v1", ""),
+	}
+}
+
+func schedulingProofResponses(node string) []string {
+	return []string{
+		list("NodeList", "v1", `
+      {"metadata":{"name":"k8s-3","uid":"node-3","labels":{"node-role.kubernetes.io/worker":"","kubernetes.io/os":"linux","kubernetes.io/hostname":"k8s-3"}},"spec":{"unschedulable":false,"taints":[]},"status":{"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"bootID":"boot-before-3"},"allocatable":{"cpu":"5400m","memory":"7Gi","ephemeral-storage":"50Gi","pods":"110"}}},
+      {"metadata":{"name":"k8s-4","uid":"node-4","labels":{"node-role.kubernetes.io/worker":"","kubernetes.io/os":"linux","kubernetes.io/hostname":"k8s-4"}},"spec":{"unschedulable":false,"taints":[]},"status":{"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"bootID":"boot-before-4"},"allocatable":{"cpu":"5400m","memory":"7Gi","ephemeral-storage":"50Gi","pods":"110"}}}`),
 		list("PodList", "v1", ""),
 		list("PodDisruptionBudgetList", "policy/v1", ""),
 		list("PersistentVolumeList", "v1", ""),

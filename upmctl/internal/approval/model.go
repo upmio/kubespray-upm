@@ -1,6 +1,9 @@
-// Package approval defines the immutable human-approval evidence bound to a
-// closed, action-required Plan. It deliberately contains no filesystem, CLI,
-// authentication, locking, or execution behavior.
+// Package approval defines immutable approval evidence bound to a closed,
+// action-required Plan. Human approvals and the explicitly isolated test
+// automation approval mode share the same immutable artifact and storage
+// binding, but carry distinct policy and presence labels for auditability.
+// This package deliberately contains no filesystem, CLI, authentication,
+// locking, or execution behavior.
 package approval
 
 import (
@@ -20,10 +23,17 @@ const (
 
 	DecisionApproved = "APPROVED"
 	PolicyVersion    = "human-approval-v1"
+	// TestAutoPolicyVersion is only emitted by the test-tagged CLI path after
+	// its explicit environment authorization checks. It must never be used to
+	// disguise an automated action as human presence.
+	TestAutoPolicyVersion = "test-auto-approval-v1"
 
 	SourceHumanCLI           = "human-cli"
 	AuthMethodInteractiveTTY = "interactive-tty"
 	PresenceMethodTyped      = "typed-challenge"
+	SourceTestAutomation     = "test-automation"
+	AuthMethodNonInteractive = "non-interactive-test"
+	PresenceMethodAutomated  = "automated-audit"
 
 	DefaultTTL = 10 * time.Minute
 )
@@ -45,9 +55,9 @@ type Actor struct {
 	Hostname string
 }
 
-// Presence is the synchronous, locally observed terminal challenge evidence
-// supplied to New. It does not establish an external identity. New records the
-// confirmation at the exact approval timestamp.
+// Presence is the synchronous challenge/audit evidence supplied to an approval
+// constructor. It does not establish an external identity. The constructor
+// records confirmation at the exact approval timestamp.
 type Presence struct {
 	Terminal        string
 	ChallengeDigest string
@@ -116,6 +126,17 @@ type semanticApproval struct {
 }
 
 func New(p plan.Plan, actor Actor, presence Presence, reason, requestID, cliVersion string, now time.Time) (Approval, error) {
+	return newWithPolicy(p, actor, presence, reason, requestID, cliVersion, now, PolicyVersion)
+}
+
+// NewTestAuto creates a test-only approval artifact with explicit automated
+// policy labels. Callers still need to enforce the build/environment gate at
+// the application boundary; this constructor only seals auditable semantics.
+func NewTestAuto(p plan.Plan, actor Actor, presence Presence, reason, requestID, cliVersion string, now time.Time) (Approval, error) {
+	return newWithPolicy(p, actor, presence, reason, requestID, cliVersion, now, TestAutoPolicyVersion)
+}
+
+func newWithPolicy(p plan.Plan, actor Actor, presence Presence, reason, requestID, cliVersion string, now time.Time, policyVersion string) (Approval, error) {
 	if now.IsZero() {
 		return Approval{}, fmt.Errorf("approval time is required")
 	}
@@ -141,6 +162,10 @@ func New(p plan.Plan, actor Actor, presence Presence, reason, requestID, cliVers
 	if err := validateText("cliVersion", cliVersion, 128); err != nil {
 		return Approval{}, err
 	}
+	source, authMethod, presenceMethod, err := policyLabels(policyVersion)
+	if err != nil {
+		return Approval{}, err
+	}
 
 	planExpiresAt, _ := time.Parse(time.RFC3339Nano, p.ExpiresAt)
 	expiresAt := approvedAt.Add(DefaultTTL)
@@ -152,15 +177,14 @@ func New(p plan.Plan, actor Actor, presence Presence, reason, requestID, cliVers
 		APIVersion: APIVersion, Kind: Kind, Decision: DecisionApproved,
 		PlanID: p.PlanID, PlanDigest: p.PlanDigest, EnvironmentID: p.EnvironmentID,
 		Action: p.Action, Target: p.Target, RiskLevel: p.RiskLevel,
-		ApprovalScope: p.ApprovalScope, Basis: p.Basis, PolicyVersion: PolicyVersion,
+		ApprovalScope: p.ApprovalScope, Basis: p.Basis, PolicyVersion: policyVersion,
 		ApprovedAt: approvedAtText, ExpiresAt: expiresAt.UTC().Format(time.RFC3339Nano),
 		Approver: Approver{
 			Subject: actor.Subject, UID: actor.UID, Username: actor.Username,
-			Hostname: actor.Hostname, Source: SourceHumanCLI,
-			AuthMethod: AuthMethodInteractiveTTY,
+			Hostname: actor.Hostname, Source: source, AuthMethod: authMethod,
 		},
 		HumanPresence: HumanPresence{
-			Method: PresenceMethodTyped, Terminal: presence.Terminal,
+			Method: presenceMethod, Terminal: presence.Terminal,
 			ChallengeDigest: presence.ChallengeDigest, ConfirmedAt: approvedAtText,
 		},
 		Reason: reason, RequestID: requestID, CLIVersion: cliVersion,
@@ -248,8 +272,12 @@ func ValidateIntegrity(a Approval) error {
 	if !planIDPattern.MatchString(a.PlanID) || !digestPattern.MatchString(a.PlanDigest) {
 		return fmt.Errorf("bound plan identity is invalid")
 	}
-	if a.Decision != DecisionApproved || a.PolicyVersion != PolicyVersion {
+	if a.Decision != DecisionApproved {
 		return fmt.Errorf("approval decision or policy is invalid")
+	}
+	expectedSource, expectedAuthMethod, expectedPresenceMethod, policyErr := policyLabels(a.PolicyVersion)
+	if policyErr != nil {
+		return policyErr
 	}
 	if err := validateText("environmentId", a.EnvironmentID, 128); err != nil {
 		return err
@@ -272,8 +300,10 @@ func ValidateIntegrity(a Approval) error {
 			return fmt.Errorf("%s is invalid", name)
 		}
 	}
-	if isClusterAction(a.Action) && !digestPattern.MatchString(a.Basis.InventoryDigest) {
-		return fmt.Errorf("cluster approval inventoryDigest is invalid")
+	if isClusterAction(a.Action) || isEnvironmentAction(a.Action) {
+		if !digestPattern.MatchString(a.Basis.InventoryDigest) {
+			return fmt.Errorf("cluster approval inventoryDigest is invalid")
+		}
 	}
 
 	approvedAt, err := parseCanonicalTime("approvedAt", a.ApprovedAt)
@@ -297,7 +327,10 @@ func ValidateIntegrity(a Approval) error {
 	if err := validateApprover(a.Approver); err != nil {
 		return err
 	}
-	if a.HumanPresence.Method != PresenceMethodTyped {
+	if a.Approver.Source != expectedSource || a.Approver.AuthMethod != expectedAuthMethod {
+		return fmt.Errorf("approver source or authentication method does not match policy")
+	}
+	if a.HumanPresence.Method != expectedPresenceMethod {
 		return fmt.Errorf("human presence method is invalid")
 	}
 	if err := validateText("terminal", a.HumanPresence.Terminal, 256); err != nil {
@@ -339,16 +372,26 @@ func ValidateIntegrity(a Approval) error {
 // be able to audit an immutable R3 lifecycle artifact without treating it as
 // executable.
 func supportedAction(action string) bool {
-	return action == plan.ActionVMStart || action == plan.ActionVMStop || action == plan.ActionVMRestart || isClusterAction(action)
+	return action == plan.ActionVMStart || action == plan.ActionVMStop || action == plan.ActionVMRestart || isClusterAction(action) || isEnvironmentAction(action)
 }
 
 func isClusterAction(action string) bool {
 	return action == plan.ActionClusterStart || action == plan.ActionClusterStop || action == plan.ActionClusterRestart
 }
 
+func isEnvironmentAction(action string) bool {
+	return action == plan.ActionClusterDeploy || action == plan.ActionClusterDestroy || action == plan.ActionNodeAdd || action == plan.ActionNodeRemove || action == plan.ActionNodeAddRecovery || action == plan.ActionNodeRemoveRecovery
+}
+
 func supportedApprovalTarget(action string, target plan.Target) bool {
 	if isClusterAction(action) {
 		return target.Kind == "Cluster" && target.Name == "cluster"
+	}
+	if action == plan.ActionClusterDeploy || action == plan.ActionClusterDestroy {
+		return target.Kind == "Cluster" && target.Name == "cluster"
+	}
+	if action == plan.ActionNodeAdd || action == plan.ActionNodeRemove || action == plan.ActionNodeAddRecovery || action == plan.ActionNodeRemoveRecovery {
+		return target.Kind == "Node" && regexp.MustCompile(`^k8s-[3-8]$`).MatchString(target.Name)
 	}
 	return (action == plan.ActionVMStart || action == plan.ActionVMStop || action == plan.ActionVMRestart) && target.Kind == "VirtualMachine" && nodePattern.MatchString(target.Name)
 }
@@ -402,10 +445,18 @@ func validateApprover(approver Approver) error {
 	}); err != nil {
 		return err
 	}
-	if approver.Source != SourceHumanCLI || approver.AuthMethod != AuthMethodInteractiveTTY {
-		return fmt.Errorf("approver source or authentication method is invalid")
-	}
 	return nil
+}
+
+func policyLabels(policyVersion string) (source, authMethod, presenceMethod string, err error) {
+	switch policyVersion {
+	case PolicyVersion:
+		return SourceHumanCLI, AuthMethodInteractiveTTY, PresenceMethodTyped, nil
+	case TestAutoPolicyVersion:
+		return SourceTestAutomation, AuthMethodNonInteractive, PresenceMethodAutomated, nil
+	default:
+		return "", "", "", fmt.Errorf("approval policy is invalid")
+	}
 }
 
 func validateText(name, value string, max int) error {

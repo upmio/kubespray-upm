@@ -16,8 +16,11 @@
   `cd-real-environment.sh`。它对 Vagrant/libvirt/Kubernetes 做只读观察，比较前后快照，并保存每个命令
   的 stdout/stderr、运行日志和证据摘要；不会执行 `environment adopt`、Approval grant/revoke、Apply、
   `vm start/stop/restart` 或任何底层变更。
-- 真实变更型 E2E 不接入非交互 CI。`upmctl` 的高风险操作仍要求人类直接控制 TTY，按审批和
-  维护窗口执行。
+- 真实变更型 E2E 默认不接入非交互 CI。若需要在一次性、隔离的测试窗口中运行变更型 E2E，必须另建
+  受保护的手动 Job，使用 `make build-linux-amd64-test` 生成带 `upmctl_test` 标签的候选制品，并只在
+  同时设置 `UPMCTL_TEST_AUTO_APPROVAL=1`、精确 `UPMCTL_TEST_ENVIRONMENT_ID` 和私有 `--log-file` 时调用
+  `approval grant --test-auto`。该 Job 必须保存 stdout、runtime.jsonl、Approval/Plan/Operation journal，
+  并将 `resource_group` 锁定到专用测试环境；生产和普通构建仍要求人类直接控制 TTY。
 
 ## 项目设置
 
@@ -45,6 +48,7 @@ GitLab 项目管理员应确认以下设置：
 | `delivery-fixtures` | 分支/MR | 测试验证脚本的 fixture 回归 |
 | `skill-static-contract` | 分支/MR | Skill 文件结构和 front matter 门禁 |
 | `build-linux-amd64` | 分支/MR | Linux amd64 可执行文件冒烟 |
+| `build-linux-amd64-test` | 仅隔离测试 Job | 带 `upmctl_test` 标签、不可用于生产的自动批准候选制品 |
 | `release-candidate` | 分支/MR/Tag | 可复现多平台候选制品和校验和 |
 | `deploy-test-artifact` | 默认分支/Tag，手动 | 部署并校验版本化 Linux amd64 候选制品，产生 dotenv 路径 |
 | `cd-real-environment` | 默认分支/Tag，手动 | 用候选制品执行真实测试主机只读验收，保存完整报告 |

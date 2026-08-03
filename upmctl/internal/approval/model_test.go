@@ -60,6 +60,29 @@ func TestNewBuildsPlanBoundHumanApproval(t *testing.T) {
 	}
 }
 
+func TestNewTestAutoBuildsDistinctAuditableApproval(t *testing.T) {
+	createdAt := time.Date(2026, 7, 17, 8, 0, 0, 123, time.UTC)
+	p := mustWorkerStartPlan(t, createdAt)
+	now := createdAt.Add(2 * time.Minute)
+
+	got, err := NewTestAuto(p, testActor, Presence{
+		Terminal:        "test-automation",
+		ChallengeDigest: testPresence.ChallengeDigest,
+	}, "authorized automated test approval", "req-auto-approval", "upmctl-test", now)
+	if err != nil {
+		t.Fatalf("NewTestAuto() error = %v", err)
+	}
+	if err := Validate(got, p); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if got.PolicyVersion != TestAutoPolicyVersion || got.Approver.Source != SourceTestAutomation || got.Approver.AuthMethod != AuthMethodNonInteractive || got.HumanPresence.Method != PresenceMethodAutomated {
+		t.Fatalf("automated policy labels = %#v", got)
+	}
+	if got.HumanPresence.ConfirmedAt != got.ApprovedAt {
+		t.Fatalf("automated confirmation timestamp = %q, want %q", got.HumanPresence.ConfirmedAt, got.ApprovedAt)
+	}
+}
+
 func TestNewCapsTTLAtPlanExpiry(t *testing.T) {
 	createdAt := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
 	p := mustWorkerStartPlan(t, createdAt)

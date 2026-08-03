@@ -30,7 +30,7 @@ func (c *CLI) runConfig(ctx context.Context, opts options, args []string) int {
 			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "config init --file cannot be combined with --workspace", Remediation: "run config init with only explicit --file and --from paths", ExitCode: 2})
 		}
 		if !parsed.nonInteractive {
-			return c.interactiveConfigInitUnavailable(opts)
+			return c.runInteractiveConfigInit(ctx, opts, parsed.file)
 		}
 		result, appErr := c.service.InitEnvironmentConfig(ctx, app.ConfigInitRequest{File: parsed.file, Source: parsed.source})
 		if appErr != nil {
@@ -166,15 +166,6 @@ func configInitUsageError(err error) *app.Error {
 
 func configValidateUsageError(err error) *app.Error {
 	return &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: "usage: upmctl config validate [--file FILE]", ExitCode: 2}
-}
-
-func (c *CLI) interactiveConfigInitUnavailable(opts options) int {
-	terminal, err := c.openTTY()
-	if err != nil {
-		return c.writeError(opts, &app.Error{Code: "UPMCTL_INTERACTIVE_REQUIRED", Message: "config init interactive mode requires the local controlling terminal", Remediation: "use config init --file FILE --from SOURCE --non-interactive, or rerun from a local human terminal once the wizard is available", ExitCode: 2})
-	}
-	_ = terminal.Close()
-	return c.writeError(opts, &app.Error{Code: "UPMCTL_NOT_IMPLEMENTED", Message: "config init interactive wizard is not available in the current Phase 3b slice", Remediation: "use config init --file FILE --from SOURCE --non-interactive", ExitCode: 3})
 }
 
 func textConfigInitResult(writer io.Writer, value any) error {

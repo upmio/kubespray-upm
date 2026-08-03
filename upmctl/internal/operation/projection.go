@@ -61,7 +61,7 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 		}
 		attemptAdvanced := entry.Attempt == currentAttempt+1
 		if attemptAdvanced {
-			if lifecycleWorkflow(operation) {
+			if nonResumableWorkflow(operation) {
 				return Inspection{}, fmt.Errorf("lifecycle workflow resume is unavailable")
 			}
 			observation, isObservation := entry.Payload.(ObservationRecorded)
@@ -117,15 +117,15 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			if !claimed {
 				return Inspection{}, fmt.Errorf("observation exists before claim")
 			}
-			if payload.Target.Name != operation.Target.Name {
-				return Inspection{}, fmt.Errorf("observation target does not match operation")
+			if !observationTargetMatches(operation, workflowIndex, payload.Target) {
+				return Inspection{}, fmt.Errorf("observation target does not match operation workflow")
 			}
 			switch payload.Phase {
 			case "PRE_EXECUTION":
 				if entry.Attempt != 1 || everStepStarted {
 					return Inspection{}, fmt.Errorf("PRE_EXECUTION observation exists after step start")
 				}
-				if workflowMode && !lifecyclePreExecutionPostcondition(operation, payload) {
+				if workflowMode && !workflowPreExecutionPostcondition(operation, payload) {
 					return Inspection{}, fmt.Errorf("lifecycle PRE_EXECUTION observation does not prove the initial schedulable target")
 				}
 				if workflowMode {
@@ -172,7 +172,7 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			result.SideEffectState = "MAY_HAVE_STARTED"
 			result.CurrentStep = payload.StepID
 			result.Recovery.CancelAvailable = false
-			result.Recovery.ResumeAvailable = !lifecycleWorkflow(operation)
+			result.Recovery.ResumeAvailable = !nonResumableWorkflow(operation)
 		case CommandCompleted:
 			if !attemptStepStarted || attemptCommandCompleted || result.CurrentStep != payload.StepID {
 				return Inspection{}, fmt.Errorf("COMMAND_COMPLETED is out of order or has the wrong stepId")
@@ -186,7 +186,7 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 				result.LastCompletedStep = payload.StepID
 			}
 			result.CurrentStep = ""
-			result.Recovery.ResumeAvailable = !lifecycleWorkflow(operation)
+			result.Recovery.ResumeAvailable = !nonResumableWorkflow(operation)
 			if payload.Outcome != "START_ERROR" {
 				result.SideEffectState = "STARTED"
 			}
@@ -208,7 +208,7 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			result.Phase = "VERIFYING"
 			result.CurrentStep = ""
 			result.LastCompletedStep = payload.StepID
-			result.Recovery.ResumeAvailable = !lifecycleWorkflow(operation)
+			result.Recovery.ResumeAvailable = !nonResumableWorkflow(operation)
 		case OperationTerminal:
 			if !claimed && (payload.Status != "BLOCKED" && payload.Status != "FAILED" && payload.Status != "CANCELLED") {
 				return Inspection{}, fmt.Errorf("unclaimed operation has an invalid terminal status")
@@ -241,7 +241,7 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			result.Phase = "TERMINAL"
 			result.SideEffectState = payload.SideEffectState
 			result.Terminal = &TerminalProjection{ReasonCode: payload.ReasonCode, Message: payload.Message, CompletedAt: payload.CompletedAt, Evidence: append([]string(nil), payload.Evidence...)}
-			result.Recovery.ResumeRequired = !lifecycleWorkflow(operation) && (payload.Status == "PARTIAL" || payload.Status == "INTERRUPTED")
+			result.Recovery.ResumeRequired = !nonResumableWorkflow(operation) && (payload.Status == "PARTIAL" || payload.Status == "INTERRUPTED")
 			result.Recovery.ResumeAvailable = result.Recovery.ResumeRequired
 			result.Recovery.CancelAvailable = false
 		default:
@@ -272,7 +272,16 @@ func workflowStepSucceeded(operation Operation, step WorkflowStep, command *Comm
 	if command == nil || observation == nil || !observation.ObservationComplete {
 		return false
 	}
-	return successfulCommand(command) && LifecycleStepPostcondition(operation, step, *observation)
+	if !successfulCommand(command) {
+		return false
+	}
+	if isClusterAction(operation.Action) {
+		return ClusterStepPostcondition(operation, step, *observation)
+	}
+	if isEnvironmentAction(operation.Action) {
+		return EnvironmentStepPostcondition(operation, step, *observation)
+	}
+	return LifecycleStepPostcondition(operation, step, *observation)
 }
 
 func successfulFinalCommand(command *CommandCompleted) bool {
@@ -280,6 +289,12 @@ func successfulFinalCommand(command *CommandCompleted) bool {
 }
 
 func successfulObservation(operation Operation, value *ObservationRecorded) bool {
+	if isClusterAction(operation.Action) {
+		return successfulClusterObservation(operation, value)
+	}
+	if isEnvironmentAction(operation.Action) {
+		return successfulEnvironmentObservation(operation, value)
+	}
 	if value == nil || !oneOf(value.Phase, "POST_EXECUTION", "RECOVERY") || !value.ObservationComplete || value.Target.LibvirtUUID == nil || *value.Target.LibvirtUUID != operation.Target.LibvirtUUID || value.Target.InternalIP == nil || *value.Target.InternalIP != operation.Target.InternalIP {
 		return false
 	}
@@ -293,6 +308,56 @@ func successfulObservation(operation Operation, value *ObservationRecorded) bool
 		return value.Target.Health == "RUNNING_HEALTHY" && value.Target.VagrantState == "running" && value.Target.LibvirtState == "running" && value.Target.SSHState == "reachable" && value.Target.KubernetesState == "ready" && value.Target.NodeReady != nil && *value.Target.NodeReady && value.Target.NodeUnschedulable != nil && !*value.Target.NodeUnschedulable && value.Target.BootID != nil && *value.Target.BootID != "" && *value.Target.BootID != operation.Target.InitialBootID && value.Target.CNIHealthy != nil && *value.Target.CNIHealthy && value.Target.CriticalDaemonSetsHealthy != nil && *value.Target.CriticalDaemonSetsHealthy
 	}
 	return value.Target.Health == "RUNNING_HEALTHY" && value.Target.VagrantState == "running" && value.Target.LibvirtState == "running" && value.Target.SSHState == "reachable" && value.Target.KubernetesState == "ready" && value.Target.NodeReady != nil && *value.Target.NodeReady && value.Target.CNIHealthy != nil && *value.Target.CNIHealthy && value.Target.CriticalDaemonSetsHealthy != nil && *value.Target.CriticalDaemonSetsHealthy
+}
+
+func successfulClusterObservation(operation Operation, value *ObservationRecorded) bool {
+	if value == nil || !oneOf(value.Phase, "POST_EXECUTION", "RECOVERY") || !value.ObservationComplete || value.Target.LibvirtUUID == nil || *value.Target.LibvirtUUID == "" {
+		return false
+	}
+	if operation.Action == ActionClusterStop {
+		return value.Target.Health == "STOPPED" && value.Target.VagrantState == "poweroff" && value.Target.LibvirtState == "shut off" && value.Target.SSHState == "unavailable"
+	}
+	return value.Target.Health == "RUNNING_HEALTHY" && value.Target.VagrantState == "running" && value.Target.LibvirtState == "running" && value.Target.SSHState == "reachable" && value.Target.KubernetesState == "ready" && boolIs(value.Target.NodeReady, true) && boolIs(value.Target.CNIHealthy, true) && boolIs(value.Target.CriticalDaemonSetsHealthy, true)
+}
+
+func workflowPreExecutionPostcondition(operation Operation, observation ObservationRecorded) bool {
+	if isClusterAction(operation.Action) {
+		return clusterPreExecutionPostcondition(operation, observation)
+	}
+	if isEnvironmentAction(operation.Action) {
+		return environmentPreExecutionPostcondition(operation, observation)
+	}
+	return lifecyclePreExecutionPostcondition(operation, observation)
+}
+
+func observationTargetMatches(operation Operation, workflowIndex int, target TargetObservation) bool {
+	if isClusterAction(operation.Action) {
+		if workflowIndex < 0 || workflowIndex >= len(operation.Workflow) {
+			return false
+		}
+		return target.Name == operation.Workflow[workflowIndex].Resource
+	}
+	if isEnvironmentAction(operation.Action) {
+		if workflowIndex < 0 || workflowIndex >= len(operation.Workflow) {
+			return false
+		}
+		return target.Name == operation.Workflow[workflowIndex].Resource
+	}
+	return target.Name == operation.Target.Name
+}
+
+func nonResumableWorkflow(operation Operation) bool {
+	return lifecycleWorkflow(operation) || isClusterAction(operation.Action) || isEnvironmentAction(operation.Action)
+}
+
+func successfulEnvironmentObservation(operation Operation, value *ObservationRecorded) bool {
+	if value == nil || !oneOf(value.Phase, "POST_EXECUTION", "RECOVERY") || !value.ObservationComplete {
+		return false
+	}
+	if len(operation.Workflow) == 0 {
+		return false
+	}
+	return EnvironmentStepPostcondition(operation, operation.Workflow[len(operation.Workflow)-1], *value)
 }
 
 func successfulStoppedObservation(value *ObservationRecorded) bool {

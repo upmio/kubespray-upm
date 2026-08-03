@@ -25,7 +25,7 @@ upmctl operation cancel OPERATION_ID
 upmctl operation resume OPERATION_ID
 ```
 
-Only a human in a local controlling terminal may run `approval grant` or `approval revoke`. The Skill must not invoke them.
+Only a human in a local controlling terminal may run the normal `approval grant` or `approval revoke`. The Skill must not simulate that boundary. An explicitly authorized disposable test job may invoke only the `upmctl_test`-tagged binary's `approval grant --test-auto` path when its exact environment ID and private `--log-file` gate are present; this creates distinct automated-audit evidence and is never valid for production.
 Only a human in a local controlling terminal may run `environment adopt`; the Skill must not invoke it, simulate its TTY, or write managed state directly.
 
 ## Current change boundary
@@ -56,7 +56,7 @@ upmctl apply --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json
 upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json
 ```
 
-Do not use these examples to bypass exact workspace discovery or substitute environment variables for Approval interaction. Approval reason and challenge are accepted only from the human controlling terminal.
+Do not use these examples to bypass exact workspace discovery or substitute environment variables for normal Approval interaction. Normal Approval reason and challenge are accepted only from the human controlling terminal. Test-auto variables are accepted only by the tagged test candidate and exact environment gate described above.
 
 ## Status handling
 

@@ -118,6 +118,43 @@ func TestRequiredCriticalDaemonSetsFollowClosedNetworkConfiguration(t *testing.T
 	}
 }
 
+func TestAllowedVMStartDeltaAllowsStoppedSSHEndpointToAppear(t *testing.T) {
+	before := vm.List{
+		Workspace: "/workspace",
+		Sources:   vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "observed"},
+		Machines: []vm.Machine{{
+			Name: "k8s-3", Index: 3, Expected: true, Managed: true, Role: "worker",
+			Identity:   vm.Identity{VagrantMachine: "k8s-3", LibvirtUUID: "11111111-1111-1111-1111-111111111111", KubernetesNode: "k8s-3", KubernetesNodeUID: "node-uid-3"},
+			Network:    vm.Network{InternalIP: "192.168.25.53"},
+			Kubernetes: vm.Kubernetes{UID: "node-uid-3", InternalIP: "192.168.25.53"},
+		}},
+	}
+	after := cloneVMList(before)
+	target, ok := machineByName(&after, "k8s-3")
+	if !ok {
+		t.Fatal("target machine missing")
+	}
+	target.Network.SSHHost, target.Network.SSHPort = "192.168.121.167", 22
+
+	if !allowedVMStartDelta(before, after, "k8s-3") {
+		t.Fatal("stopped VM with a newly observed SSH endpoint should be an allowed start delta")
+	}
+}
+
+func TestAllowedVMStartDeltaRejectsConfiguredSSHEndpointDrift(t *testing.T) {
+	before := vm.List{Machines: []vm.Machine{{Name: "k8s-3", Network: vm.Network{SSHHost: "192.168.121.167", SSHPort: 22}}}}
+	after := cloneVMList(before)
+	target, ok := machineByName(&after, "k8s-3")
+	if !ok {
+		t.Fatal("target machine missing")
+	}
+	target.Network.SSHHost = "192.168.121.168"
+
+	if allowedVMStartDelta(before, after, "k8s-3") {
+		t.Fatal("configured SSH endpoint drift must remain blocked")
+	}
+}
+
 func TestApplyPlanRejectsPlanningOnlyR3LifecycleBeforeRunner(t *testing.T) {
 	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
 	kubectlExecutable := lifecycleKubectlExecutable(t)
@@ -143,7 +180,7 @@ func TestApplyPlanRejectsPlanningOnlyR3LifecycleBeforeRunner(t *testing.T) {
 	}
 }
 
-func TestApplyPlanPersistsApprovedClusterAdmissionBeforeExecutorRelease(t *testing.T) {
+func TestApplyPlanFailsClosedWhenClusterMutationEnvironmentIsUnavailable(t *testing.T) {
 	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
 	now := time.Date(2026, 7, 22, 2, 0, 0, 0, time.UTC)
 	kubectlExecutable := lifecycleKubectlExecutable(t)
@@ -166,7 +203,7 @@ func TestApplyPlanPersistsApprovedClusterAdmissionBeforeExecutorRelease(t *testi
 	if appErr != nil {
 		t.Fatalf("ApplyPlan(cluster admission) error = %#v", appErr)
 	}
-	if result.Operation.Status != "BLOCKED" || result.Operation.SideEffectState != "NOT_STARTED" || result.Operation.Terminal == nil || result.Operation.Terminal.ReasonCode != "UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED" {
+	if result.Operation.Status != "FAILED" || result.Operation.SideEffectState != "NOT_STARTED" || result.Operation.Terminal == nil || result.Operation.Terminal.ReasonCode != "MUTATION_ENVIRONMENT_INVALID" {
 		t.Fatalf("cluster admission result = %#v", result)
 	}
 	if len(commandRunner.commands) == 0 {

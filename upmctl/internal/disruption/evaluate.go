@@ -91,6 +91,7 @@ func evaluate(target string, resources resourceSet) (Result, error) {
 	}
 
 	storageSeen := map[string]struct{}{}
+	placement := schedulingProof(target, targetPods, resources)
 	for _, item := range targetPods {
 		snapshot := podSnapshot(item)
 		e.result.Snapshot.TargetPods = append(e.result.Snapshot.TargetPods, snapshot)
@@ -98,16 +99,25 @@ func evaluate(target string, resources resourceSet) (Result, error) {
 			continue
 		}
 		resource := namespaced(item.Metadata.Namespace, item.Metadata.Name)
-		if snapshot.Static {
+		// Kubespray installs a small, closed set of node-local networking
+		// infrastructure. Those Pods deliberately use hostPath/emptyDir and
+		// are either ignored by `kubectl drain --ignore-daemonsets` or are
+		// mirror Pods (the generated nginx-proxy). Treating every such system
+		// Pod as a business-data blocker makes the fixed Worker remove/stop
+		// workflow unusable on a normal Kubespray node. Only explicitly
+		// recognised infrastructure identities are exempt; arbitrary
+		// kube-system addons remain fail-closed.
+		infrastructure := knownSystemInfrastructurePod(item)
+		if snapshot.Static && !infrastructure {
 			e.add(FindingStaticPod, resource, "A static Pod cannot be safely evicted by the ordinary Worker workflow")
 		}
 		if snapshot.Bare {
 			e.add(FindingBarePod, resource, "A bare Pod has no controller able to recreate it")
 		}
-		if snapshot.UsesHostPath {
+		if snapshot.UsesHostPath && !infrastructure {
 			e.add(FindingHostPath, resource, "A target Pod uses hostPath and its data semantics are not safely movable")
 		}
-		if snapshot.UsesEmptyDir {
+		if snapshot.UsesEmptyDir && !infrastructure {
 			e.add(FindingEmptyDir, resource, "A target Pod uses emptyDir and disruption may discard node-local ephemeral data")
 		}
 
@@ -160,10 +170,12 @@ func evaluate(target string, resources resourceSet) (Result, error) {
 		}
 
 		if !snapshot.DaemonSet && !snapshot.Static && !snapshot.Bare {
-			if hasSchedulingConstraints(item) {
-				e.add(FindingPodSchedulingConstraints, resource, "The Pod has scheduling constraints whose satisfiability was not proven")
+			if !placement[podKey(item)] {
+				if hasSchedulingConstraints(item) {
+					e.add(FindingPodSchedulingConstraints, resource, "The Pod has scheduling constraints whose satisfiability was not proven")
+				}
+				e.add(FindingSchedulingUnproven, resource, "Remaining-node capacity, affinity, taints, topology, and scheduler feasibility were not reliably simulated")
 			}
-			e.add(FindingSchedulingUnproven, resource, "Remaining-node capacity, affinity, taints, topology, and scheduler feasibility were not reliably simulated")
 		}
 	}
 
@@ -173,6 +185,32 @@ func evaluate(target string, resources resourceSet) (Result, error) {
 		return e.result, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
 	return e.finish()
+}
+
+// knownSystemInfrastructurePod is deliberately narrower than "anything in
+// kube-system". These are the Kubespray/CNI node-local agents whose
+// hostPath/emptyDir mounts are recreated by the node-level controller and are
+// explicitly covered by the fixed drain contract. An arbitrary addon, static
+// Pod, or kube-system workload is still a hard blocker.
+func knownSystemInfrastructurePod(value pod) bool {
+	if value.Metadata.Namespace != "kube-system" {
+		return false
+	}
+	for _, owner := range value.Metadata.OwnerReferences {
+		if strings.EqualFold(owner.Kind, "DaemonSet") {
+			switch strings.ToLower(owner.Name) {
+			case "cilium", "cilium-envoy", "calico-node", "kube-proxy":
+				return true
+			}
+		}
+		// Kubespray's nginx proxy is a generated mirror/static Pod owned by
+		// the Node object. It is skipped by kubectl drain and recreated by
+		// kubelet when the node returns.
+		if strings.EqualFold(owner.Kind, "Node") && strings.HasPrefix(value.Metadata.Name, "nginx-proxy-") {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *evaluator) evaluatePDBs(pods []pod, pdbs []podDisruptionBudget) error {

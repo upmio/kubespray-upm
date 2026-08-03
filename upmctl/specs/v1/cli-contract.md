@@ -43,7 +43,7 @@ upmctl help approval|plan|vm|environment|apply|operation
 upmctl version
 upmctl capabilities
 upmctl help
-upmctl help approval|apply|operation|plan|vm|environment
+upmctl help approval|apply|operation|plan|vm|node|environment|config|verify|report
 upmctl environment adopt --environment-id ENV_ID --workspace PATH
 upmctl context discover
 upmctl config init --file FILE --from SOURCE --non-interactive
@@ -80,7 +80,7 @@ upmctl report generate
 
 ## 当前阶段可用性
 
-Phase 3a在既有普通Worker `vm.start` Apply和安全cancel/观察式resume基础上，交付受控的普通Worker `vm.stop` / `vm.restart` 执行闭环。完整的生命周期边界以[Phase 3a Worker VM Lifecycle](phase-3a-worker-vm-lifecycle.md)为准。本阶段完整可用命令为：
+当前源代码在既有普通Worker `vm.start` Apply和安全cancel/观察式resume基础上，交付受控的普通Worker `vm.stop` / `vm.restart`、固定拓扑cluster lifecycle/deploy/destroy、尾部Worker node add/remove，以及只读verify/report执行闭环。完整的生命周期边界以[Phase 3a Worker VM Lifecycle](phase-3a-worker-vm-lifecycle.md)、[Phase 3c Cluster Lifecycle](phase-3c-cluster-lifecycle.md)及node-lifecycle.md为准。本阶段完整可用命令为：
 
 ```text
 help
@@ -98,6 +98,8 @@ vm status [NODE]
 vm inspect NODE
 plan vm start|stop|restart --node NODE
 plan cluster start|stop|restart
+plan cluster deploy|destroy
+plan node add|remove [--node NODE]
 plan get PLAN_ID
 plan validate PLAN_ID
 preflight --plan-id PLAN_ID
@@ -109,9 +111,11 @@ apply --plan-id PLAN_ID
 operation get OPERATION_ID
 operation cancel OPERATION_ID
 operation resume OPERATION_ID
+verify
+report generate
 ```
 
-可执行范围严格限定为受管libvirt普通Worker `k8s-3`至`k8s-8`。`vm.start`为R1；`vm.stop`和`vm.restart`为R2，必须先经过本地人类控制TTY的单次Approval。生命周期Plan本身仍是只读规划入口，只有通过fresh Preflight和Apply锁内Admission后才可改变目标环境。这不是任意Vagrant或kubectl入口；唯一允许的变更命令和顺序固定为：
+可执行范围严格限定为受管libvirt普通Worker `k8s-3`至`k8s-8`的R1/R2 lifecycle、固定M1拓扑的R3 cluster workflow，以及每次一个尾部普通Worker的R2 node workflow。所有变更必须先经过本地人类控制TTY的单次Approval、fresh Preflight和Apply锁内Admission；Plan本身仍是只读规划入口。这不是任意Vagrant或kubectl入口；唯一允许的变更命令和顺序由各动作的闭合Plan固定：
 
 ```text
 <absolute-vagrant-path> up NODE --provider=libvirt --no-provision
@@ -124,7 +128,7 @@ operation resume OPERATION_ID
 <absolute-kubectl-path> --kubeconfig BOUND uncordon NODE
 ```
 
-执行器必须以canonical workspace为`cwd`，使用最小清洁环境、绝对可执行文件路径和固定argv直接启动进程，不得使用shell、PATH解析、用户参数透传或自动运行provision。restart的`uncordon`只能在同一VM UUID、Node UID/InternalIP、新boot ID、Node Ready、CNI和关键DaemonSet健康的fresh observation已写入journal后执行；stop成功后目标保持cordoned。`k8s-1`始终拒绝生命周期变更；`k8s-2`为R3，只保留只读Plan，不能获批或执行。固定M1 topology的R3 cluster Plan可获本地human TTY Approval，但在cluster executor/Operation协议交付前不允许Apply。非Worker、非libvirt，以及node/addon、create/provision/destroy、force、`vagrant reload`、virsh电源变更和参数透传均不支持且不得产生外部变更。
+执行器必须以canonical workspace为`cwd`，使用最小清洁环境、绝对可执行文件路径和固定argv直接启动进程，不得使用shell、PATH解析、用户参数透传或自动运行provision。restart的`uncordon`只能在同一VM UUID、Node UID/InternalIP、新boot ID、Node Ready、CNI和关键DaemonSet健康的fresh observation已写入journal后执行；stop成功后目标保持cordoned。`k8s-1`始终拒绝单节点lifecycle变更；`k8s-2`为R3，只保留只读单节点Plan，不能获批或执行。固定M1 topology的R3 cluster Plan和固定环境/node Plan可获本地human TTY Approval，并在完整executor/Operation协议下Apply。非Worker、非libvirt、Addon、通用create/provision/destroy、force、`vagrant reload`、virsh电源变更和参数透传均不支持且不得产生外部变更。
 
 `plan vm stop --node NODE` 和 `plan vm restart --node NODE`在完整的只读inventory、角色、Pod/PDB/PV/PVC/StorageClass/VolumeAttachment和boot ID证据通过时写入不可变`ACTION_REQUIRED` Plan；Plan创建绝不执行kubectl/Vagrant变更。对于R2普通Worker `k8s-3`至`k8s-8`，它们可进入人类TTY Approval、fresh Preflight、Admission和Apply；对`k8s-1`和R3 `k8s-2`，不得进入Approval、Admission、Apply或Operation。生命周期Preflight在R2执行范围内通过时可返回：
 
@@ -148,34 +152,36 @@ executionAvailable=true
 
 成功时唯一持久变更是原子无覆盖创建`<workspace>/.upmctl/state.json`，目录/文件权限分别为`0700/0600`。状态绑定canonical workspace、Vagrantfile、config、所有存在的受支持kubeconfig、机器UUID，并记录`adoptedAt/actor/humanPresence/reason/requestId/cliVersion`。已有`state.json`或任意Plan、Approval、Admission、Operation、lock等控制状态时拒绝，绝不覆盖、合并或迁移。发布后严格readback失败时，只在文件仍是本次精确私有工件时安全回滚。
 
-`plan vm start|stop|restart --node NODE`和`plan cluster start|stop|restart`都是只读规划入口，本身不执行目标环境变更。可执行范围仅包括受管libvirt普通Worker `k8s-3`至`k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`；固定M1 topology的cluster Plan仅开放审批和审计：
+`plan vm start|stop|restart --node NODE`、`plan cluster deploy|start|stop|restart|destroy`和`plan node add|remove`都是只读规划入口，本身不执行目标环境变更。可执行范围包括受管libvirt普通Worker `k8s-3`至`k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`、固定M1 topology的R3 cluster workflow，以及每次一个尾部普通Worker的R2 node workflow：
 
 - `NOOP`：目标已满足该动作的目标状态，只返回包含 `planId/planDigest` 的审计结果。
 - `BLOCKED`：安全规划条件不满足，只返回包含 `planId/planDigest` 的拒绝结果。
 - `ACTION_REQUIRED`：返回规划结果，并将30分钟TTL的不可变Plan原子写入 `<workspace>/.upmctl/plans/<planId>.json`。
 
-只有 `ACTION_REQUIRED` 写Plan文件。该写入属于CLI控制面状态，不改变宿主机、VM、Guest或Kubernetes。普通Worker start标记R1，`k8s-1`/`k8s-2` start标记R2；普通Worker stop/restart标记R2，`k8s-2` lifecycle Plan标记R3。R2普通Worker lifecycle Plan可由本地人类控制TTY审批并执行；`k8s-1`始终拒绝，R3 `k8s-2`仍只能被读取、校验和预检，不能获批或执行。
+只有 `ACTION_REQUIRED` 写Plan文件。该写入属于CLI控制面状态，不改变宿主机、VM、Guest或Kubernetes。普通Worker start标记R1，`k8s-1`/`k8s-2` start标记R2；普通Worker stop/restart和node add/remove标记R2，cluster deploy/start/stop/restart/destroy标记R3。R2/R3固定workflow可由本地人类控制TTY审批并执行；`k8s-1`始终拒绝单节点lifecycle，R3 `k8s-2`仍只能被读取、校验和预检，不能获批或执行单节点动作。
 
 `plan get PLAN_ID`安全读取并完整校验已持久化Plan，返回`PlanInspection`。`expired`表示检查时Plan是否已经到期；`executionAvailable=false`表示这一离线读取结果本身不构成执行授权，不代表当前二进制缺少Apply能力。该命令不执行任何外部命令，也不写控制面状态。
 
 `plan validate PLAN_ID`返回`PlanValidation`，检查Plan工件、严格30分钟TTL、当前时间、Environment、Config和Managed State绑定。它不重新观察目标环境，因此`observedStateBinding`固定为`NOT_CHECKED`且`executionAvailable=false`；真正执行资格只由fresh Preflight和Apply锁内Admission决定。篡改的Plan不返回部分校验结果，而是稳定错误。
 
-`preflight --plan-id PLAN_ID`返回`PreflightResult`并重新执行只读现场观察。它比较Config、Managed State和Observed State的expected/current摘要，输出固定十项检查和稳定排序blockers。受支持的普通Worker R1 `vm.start`及R2 `vm.stop`/`vm.restart`在全部检查通过、Approval状态为`APPROVED`且Admission槽为空时，才可返回：
+`preflight --plan-id PLAN_ID`返回`PreflightResult`并重新执行只读现场观察。它比较Config、Managed State和Observed State的expected/current摘要，输出固定十项检查和稳定排序blockers。受支持的普通Worker R1 `vm.start`、R2 `vm.stop`/`vm.restart`、固定cluster workflow和尾部node workflow在全部检查通过、Approval状态为`APPROVED`且Admission槽为空时，才可返回：
 
 ```text
 applyDecision=READY
 executionAvailable=true
 ```
 
-其他结果固定为`applyDecision=BLOCKED`；不受支持的执行范围固定`executionAvailable=false`。R2 lifecycle Preflight还必须重新验证锁定inventory、disruption evidence、Node UID/InternalIP、boot ID和初始可调度状态；任一漂移、未知或不安全结果均阻断。R3 cluster Preflight还必须重新验证固定inventory topology、完整VM identity和与动作相符的统一初始电源状态；其审批前或审批后可为`PASSED`，但始终包含`UPMCTL_PLAN_ONLY_CAPABILITY`、不能返回`READY`或`RETURN_EXISTING`。`k8s-1`和R3 `k8s-2` lifecycle Plan不得以`PASSED`作为Approval前置基线，也不能返回`READY`或`RETURN_EXISTING`。`approvalStatus`为`MISSING|APPROVED|REVOKED|EXPIRED|INVALID|CLAIMED`。Preflight保持只读，不得创建或修改Approval、Admission、Operation、journal、lock、Claim或Plan，也不得执行任何变更命令。`READY`只是一次可失效的只读判断；`apply`仍必须在锁内重新读取、重新观察并重新校验，调用方不得把Preflight结果当作执行授权或锁。
+其他结果固定为`applyDecision=BLOCKED`；不受支持的执行范围固定`executionAvailable=false`。R2 lifecycle Preflight还必须重新验证锁定inventory、disruption evidence、Node UID/InternalIP、boot ID和初始可调度状态；任一漂移、未知或不安全结果均阻断。R3 cluster/environment Preflight还必须重新验证固定inventory topology、完整VM identity和与动作相符的统一初始电源/拓扑状态；满足Approval及其他门槛时可以返回`READY`/`executionAvailable=true`，否则阻断并给出稳定finding。`k8s-1`和R3 `k8s-2` lifecycle Plan不得以`PASSED`作为单节点Apply前置基线，也不能返回`READY`或`RETURN_EXISTING`。`approvalStatus`为`MISSING|APPROVED|REVOKED|EXPIRED|INVALID|CLAIMED`。Preflight保持只读，不得创建或修改Approval、Admission、Operation、journal、lock、Claim或Plan，也不得执行任何变更命令。`READY`只是一次可失效的只读判断；`apply`仍必须在锁内重新读取、重新观察并重新校验，调用方不得把Preflight结果当作执行授权或锁。
 
 ## Approval命令契约
 
 `approval grant`和`approval revoke`是仅限本地人类控制TTY的控制面写操作。`grant`唯一的命令参数是`--plan-id PLAN_ID`，`revoke`唯一的业务参数是位置参数`APPROVAL_ID`；两者不得接受`--subject`、`--reason`、actor或其他身份参数。全局参数仍按全局契约处理。
 
+开发/测试流水线可使用单独的`approval grant --plan-id PLAN_ID --test-auto`入口，但它不是普通发布能力：只有`upmctl_test`编译标签的候选制品、`UPMCTL_TEST_AUTO_APPROVAL=1`、与Managed Environment完全相等的`UPMCTL_TEST_ENVIRONMENT_ID`以及显式`--log-file`同时满足时才允许。该入口不读取或伪造TTY，不接受reason/actor参数，由应用服务生成固定测试reason和确定性审计challenge digest，并将Approval标记为`test-auto-approval-v1`、`test-automation`、`non-interactive-test`和`automated-audit`。普通构建必须返回`UPMCTL_TEST_AUTO_APPROVAL_DISABLED`，环境或日志门槛不满足必须在写入Approval前拒绝。
+
 CLI必须通过控制TTY展示Plan/Approval摘要，从控制TTY读取非空reason和typed challenge，并从操作系统观察UID、用户名、主机名及终端。Approval记录`approver.source=human-cli`、`approver.authMethod=interactive-tty`和`humanPresence.method=typed-challenge`；Revocation记录同等的actor与humanPresence证据。上述证据用于审计，但不是独立强认证，text和JSON输出不得将其描述为现实身份的密码学证明。
 
-`approval grant`要求工作区为`MANAGED_VALID`，Plan完整、属于当前Environment、未过期，并且属于当前可审批的`ACTION_REQUIRED`能力集：普通Worker `k8s-3`至`k8s-8`的R1 `vm.start`或R2 `vm.stop`/`vm.restart`，以及固定M1 topology的R3 `cluster.start`/`cluster.stop`/`cluster.restart`。cluster grant前的fresh Preflight必须重新证明固定拓扑、全体VM identity和统一初始电源状态；其Approval只记录人工意图，不释放集群步骤 executor，cluster Apply最多进入 admission-only 的 durable Operation/Claim 边界。`k8s-1`、R3 `k8s-2`及其他未开放动作必须在读取TTY之前以相应能力错误拒绝，不得创建Approval。对允许的Plan，命令原子创建唯一Approval，TTL为10分钟但不得超过Plan的`expiresAt`。如果`<workspace>/.upmctl/approvals/by-plan/<planId>.json`已经存在，命令必须拒绝，不能覆盖、续期或重新批准。
+`approval grant`要求工作区为`MANAGED_VALID`，Plan完整、属于当前Environment、未过期，并且属于当前可审批的`ACTION_REQUIRED`能力集：普通Worker `k8s-3`至`k8s-8`的R1 `vm.start`或R2 `vm.stop`/`vm.restart`、固定M1 topology的R3 `cluster.deploy|start|stop|restart|destroy`，以及尾部普通Worker的R2 `node.add|remove`。cluster/environment grant前的fresh Preflight必须重新证明固定拓扑、全体VM identity和统一初始电源/拓扑状态；Approval记录人工意图，Apply再以同一锁和一次性Claim释放对应固定executor。`k8s-1`、R3 `k8s-2`单节点动作及其他未开放动作必须在读取TTY之前以相应能力错误拒绝，不得创建Approval。对允许的Plan，命令原子创建唯一Approval，TTL为10分钟但不得超过Plan的`expiresAt`。如果`<workspace>/.upmctl/approvals/by-plan/<planId>.json`已经存在，命令必须拒绝，不能覆盖、续期或重新批准。
 
 `approval revoke APPROVAL_ID`必须先安全解析并验证对应Approval及Plan。它不修改Approval，而是在`<workspace>/.upmctl/admissions/<planId>.json`原子创建Revocation。如果Admission槽已存在，命令必须拒绝，不能覆盖。Apply可在同一槽原子创建`PlanClaim`；Claim与Revocation只能有一个成功。Claim成功后Approval被永久单次消费，不得撤销、复用或重新批准。
 
@@ -185,7 +191,7 @@ CLI必须通过控制TTY展示Plan/Approval摘要，从控制TTY读取非空reas
 
 `apply --plan-id PLAN_ID`只接受一个`--plan-id`，不得接受node、provider、force、provision、额外Vagrant参数、reason或challenge。它是同步入口，但Operation是durable事实来源。执行前必须依次完成：获取单Environment互斥锁；严格读取Plan、Approval和Admission；检查本阶段能力边界；重新观察现场并校验Plan中的Config、Managed State、Observed State三个basis；先持久化immutable Operation intent；再把`PlanClaim`原子写入Admission槽；持久化`STEP_RUNNING`后，才允许执行固定命令。任何外部副作用发生前，durable Operation和Claim必须同时可安全读取并通过完整性校验。
 
-R2 lifecycle Apply只接受普通Worker `k8s-3`至`k8s-8`的`vm.stop`或`vm.restart`。stop的唯一工作流是`cordon -> drain -> halt`；restart必须在stop三步全部完成后追加`start -> health/new boot ID verification -> uncordon`。每一步均须先持久化`STEP_RUNNING`、再保存有界命令回执、再做fresh postcondition observation；只有零退出且后置条件满足时才能写`STEP_COMPLETED`。stop成功必须保留cordon；restart只能在同VM UUID、同Node UID/InternalIP、新boot ID、Node Ready、CNI和关键DaemonSet健康均得到fresh证据后uncordon。`k8s-1`和R3 `k8s-2`生命周期Plan绝不可创建Operation或触发外部变更。
+R2 lifecycle Apply只接受普通Worker `k8s-3`至`k8s-8`的`vm.stop`或`vm.restart`；固定R3 cluster deploy/start/stop/restart/destroy和R2尾部Worker node add/remove分别消费各自闭合Plan与专用executor。stop的唯一工作流是`cordon -> drain -> halt`；restart必须在stop三步全部完成后追加`start -> health/new boot ID verification -> uncordon`。每一步均须先持久化`STEP_RUNNING`、再保存有界命令回执、再做fresh postcondition observation；只有零退出且后置条件满足时才能写`STEP_COMPLETED`。stop成功必须保留cordon；restart只能在同VM UUID、同Node UID/InternalIP、新boot ID、Node Ready、CNI和关键DaemonSet健康均得到fresh证据后uncordon。`k8s-1`和R3 `k8s-2`单节点生命周期Plan绝不可创建Operation或触发外部变更；Addon和任意未闭合动作同样拒绝。
 
 Plan和Approval必须在Claim原子提交时仍有效。Claim成功后，Plan或Approval TTL到期不终止该Operation，也不允许产生第二个Operation。锁只提供Environment级互斥，不能替代Admission的单次消费语义。
 
@@ -221,8 +227,6 @@ Plan和Approval必须在Claim原子提交时仍有效。Claim成功后，Plan或
 下列命令仍必须返回 `UPMCTL_NOT_IMPLEMENTED`：
 
 ```text
-plan cluster deploy|destroy
-plan node add|remove
 plan addon install
 ```
 
@@ -303,17 +307,17 @@ upmctl operation resume OPERATION_ID
 | `UPMCTL_PLAN_EXPIRED` | 3 | Claim提交前Plan已过期 |
 | `UPMCTL_PLAN_NOT_ACTIONABLE` | 3 | Plan不是ACTION_REQUIRED |
 | `UPMCTL_PLAN_ONLY_CAPABILITY` | 3 | 普通VM生命周期Plan目标位于Phase 3a执行范围外（包括R3 `k8s-2`）；cluster Apply 不使用该错误码 |
-| `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` | 3 | 已获批且 fresh admission 通过的 R3 cluster Apply 已持久化 Operation/Claim，但集群步骤 executor/full verify 尚未释放；目标环境未发生变更 |
 | `UPMCTL_APPROVAL_MISSING` | 3 | 缺少当前Plan的Approval |
 | `UPMCTL_APPROVAL_INVALID` | 3 | Approval格式、摘要、绑定或文件身份无效 |
 | `UPMCTL_APPROVAL_EXPIRED` | 3 | Claim提交前Approval已过期 |
 | `UPMCTL_APPROVAL_REVOKED` | 3 | Admission槽包含合法Revocation |
-| `UPMCTL_APPLY_UNSUPPORTED_ACTION` | 3 | action不属于当前受支持的vm.start/vm.stop/vm.restart能力集 |
-| `UPMCTL_APPLY_UNSUPPORTED_TARGET` | 3 | 目标不是k8s-3至k8s-8普通Worker |
-| `UPMCTL_APPLY_UNSUPPORTED_RISK` | 3 | riskLevel不是R1 vm.start或R2普通Worker lifecycle |
+| `UPMCTL_APPLY_UNSUPPORTED_ACTION` | 3 | action不属于当前受支持的固定VM、cluster或node workflow能力集 |
+| `UPMCTL_APPLY_UNSUPPORTED_TARGET` | 3 | 目标不符合固定cluster或尾部普通Worker拓扑边界 |
+| `UPMCTL_APPLY_UNSUPPORTED_RISK` | 3 | riskLevel与固定VM、cluster或node workflow不匹配 |
 | `UPMCTL_APPLY_UNSUPPORTED_PROVIDER` | 3 | provider不是libvirt |
 | `UPMCTL_APPLY_BASIS_DRIFT` | 3 | Config、Managed State或Observed State与Plan不一致 |
 | `UPMCTL_ENVIRONMENT_BUSY` | 3 | 当前Environment锁由另一个有效执行持有 |
+| `UPMCTL_VAGRANT_BUSY` | 3 | 同一workspace上的另一个upmctl Vagrant访问尚未完成；等待后重试，或使用`--timeout`显式限制等待 |
 | `UPMCTL_OPERATION_NOT_FOUND` | 3 | 指定Operation不存在 |
 | `UPMCTL_OPERATION_INVALID` | 70 | Operation、Claim或journal损坏、缺失或相互不一致 |
 | `UPMCTL_NOT_IMPLEMENTED` | 3 | 命令已保留但本阶段不可用 |

@@ -12,6 +12,16 @@
 - VM列表及指定或自动选中节点的Inspection；
 - 可选的不可执行 `vm.start` Plan、Plan读取、Plan校验和Preflight。
 
+### 最近一次真实 M1 验收
+
+`192.168.21.95` 的最新真实记录见
+[`doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md`](../doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md)。
+本次 `cluster.destroy` 恢复清理和 `cluster.deploy` 的 Operation 均为 `SUCCEEDED/TERMINAL`，随后 `status`、`vm list`
+和 `node list` 观察到 7/7 健康；第一次 `verify` 因 CNI/辅助 Pod 仍处于镜像拉取
+阶段返回结构化 `BLOCKED`（exit 3），只读等待后最终 `verify=VERIFIED`、
+`report generate.complete=true`。这类异步收敛不能被脚本或人工改写为成功，交付判定
+必须使用最终成功的 `verify/report` 证据。
+
 默认验收完全只读。显式传入 `--include-plan` 后，唯一允许的写入是由 `plan vm start` 在测试工作区 `.upmctl/plans/` 发布不可变、不可执行Plan。脚本绝不调用：
 
 - `approval grant` 或 `approval revoke`；

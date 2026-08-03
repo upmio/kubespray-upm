@@ -26,8 +26,10 @@ plan -> read-only preflight -> local human approval -> apply
 - 对可执行的普通 Worker lifecycle Plan，Preflight 重新读取 inventory、Kubernetes
   disruption evidence、Node UID、InternalIP、boot ID 和 schedulability，并把其
   digest/安全结果展示为结构化检查；任一漂移、未知或不安全结果均阻断。
-- `approval grant` 仅可从人类本地控制 TTY 为上述 R2 Plan 创建单次 Approval；
-  仍拒绝自动化、Skill、MCP、reason/challenge 参数和非 TTY 调用。
+- 正常`approval grant`仅可从人类本地控制 TTY 为上述 R2 Plan 创建单次 Approval；
+  仍拒绝自动化、Skill、MCP、reason/challenge 参数和非 TTY 调用。隔离开发/测试可使用带
+  `upmctl_test`标签、精确环境ID和私有日志的`--test-auto`入口，生成明确的自动化审计Approval，
+  但该入口不能进入生产或普通构建。
 - `apply` 在 Environment lock 内再次验证 Plan、Approval、Config、Managed State、
   VM 观察、inventory 与 disruption evidence；在第一个外部命令前持久化 Operation
   intent、Claim、Claim receipt、pre-execution observation 和每个步骤的 `STEP_RUNNING`。

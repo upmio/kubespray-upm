@@ -72,10 +72,10 @@
       },
       "additionalProperties": false
     },
-    "action": { "enum": ["vm.start", "vm.stop", "vm.restart", "cluster.start", "cluster.stop", "cluster.restart"] },
+    "action": { "enum": ["vm.start", "vm.stop", "vm.restart", "cluster.start", "cluster.stop", "cluster.restart", "cluster.deploy", "cluster.destroy", "node.add", "node.remove", "node.add.recover", "node.remove.recover"] },
     "riskLevel": { "enum": ["R1", "R2", "R3"] },
-    "scope": { "type": "string", "pattern": "^(?:vm\\.(?:start|stop|restart):k8s-[2-8]|cluster\\.(?:start|stop|restart):cluster)$" },
-    "target": { "oneOf": [{ "$ref": "#/$defs/vmTarget" }, { "$ref": "#/$defs/clusterTarget" }] },
+    "scope": { "type": "string", "pattern": "^(?:vm\\.(?:start|stop|restart):k8s-[2-8]|cluster\\.(?:start|stop|restart|deploy|destroy):cluster|node\\.(?:add|remove|add\\.recover|remove\\.recover):k8s-[3-8])$" },
+    "target": { "oneOf": [{ "$ref": "#/$defs/vmTarget" }, { "$ref": "#/$defs/clusterTarget" }, { "$ref": "#/$defs/environmentNodeTarget" }] },
     "basis": { "$ref": "#/$defs/basis" },
     "baseline": { "$ref": "#/$defs/baseline" },
     "fencing": { "$ref": "#/$defs/fencing" },
@@ -83,7 +83,8 @@
       "oneOf": [
         { "$ref": "#/$defs/vmStartExecutor" },
         { "$ref": "#/$defs/lifecycleWorkflowExecutor" },
-        { "$ref": "#/$defs/clusterWorkflowExecutor" }
+        { "$ref": "#/$defs/clusterWorkflowExecutor" },
+        { "$ref": "#/$defs/environmentWorkflowExecutor" }
       ]
     },
     "workflow": {
@@ -243,6 +244,36 @@
           "recoveryPolicy": { "properties": { "resumeRequiredStatuses": { "maxItems": 0 } } }
         }
       }
+    },
+    {
+      "if": { "properties": { "action": { "enum": ["cluster.deploy", "cluster.destroy", "node.add", "node.remove", "node.add.recover", "node.remove.recover"] } }, "required": ["action"] },
+      "then": {
+        "required": ["workflow"],
+        "properties": {
+          "basis": { "required": ["inventoryDigest"] },
+          "executor": { "$ref": "#/$defs/environmentWorkflowExecutor" },
+          "recoveryPolicy": { "properties": { "resumeRequiredStatuses": { "maxItems": 0 } } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "enum": ["cluster.deploy", "cluster.destroy"] } }, "required": ["action"] },
+      "then": {
+        "properties": {
+          "riskLevel": { "const": "R3" },
+          "scope": { "pattern": "^cluster\\.(?:deploy|destroy):cluster$" },
+          "target": { "$ref": "#/$defs/clusterTarget" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "enum": ["node.add", "node.remove", "node.add.recover", "node.remove.recover"] } }, "required": ["action"] },
+      "then": {
+        "properties": {
+          "riskLevel": { "const": "R2" },
+          "target": { "$ref": "#/$defs/environmentNodeTarget" }
+        }
+      }
     }
   ],
   "$defs": {
@@ -264,6 +295,14 @@
       "properties": {
         "kind": { "const": "Cluster" }, "name": { "const": "cluster" }, "role": { "const": "cluster" }, "vagrantMachine": { "const": "" }, "libvirtUUID": { "const": "" },
         "kubernetesNodeName": { "type": "null" }, "kubernetesNodeUID": { "type": "null" }, "internalIP": { "const": "" }, "initialHealth": { "const": "" }, "initialBootId": false
+      }, "additionalProperties": false
+    },
+    "environmentNodeTarget": {
+      "type": "object",
+      "required": ["kind", "name", "role", "vagrantMachine", "libvirtUUID", "kubernetesNodeName", "kubernetesNodeUID", "internalIP", "initialHealth"],
+      "properties": {
+        "kind": { "const": "Node" }, "name": { "type": "string", "pattern": "^k8s-[3-8]$" }, "role": { "const": "worker" }, "vagrantMachine": { "type": "string", "pattern": "^k8s-[3-8]$" },
+        "libvirtUUID": { "const": "" }, "kubernetesNodeName": { "type": "null" }, "kubernetesNodeUID": { "type": "null" }, "internalIP": { "const": "" }, "initialHealth": { "const": "" }, "initialBootId": false
       }, "additionalProperties": false
     },
     "vmStartExecutor": {
@@ -298,6 +337,12 @@
       "type": "object",
       "required": ["kind", "clusterBinding"],
       "properties": { "kind": { "const": "VAGRANT_LIBVIRT_VM_WORKFLOW" }, "clusterBinding": { "$ref": "#/$defs/clusterExecutionBinding" } },
+      "additionalProperties": false
+    },
+    "environmentWorkflowExecutor": {
+      "type": "object",
+      "required": ["kind", "environmentBinding"],
+      "properties": { "kind": { "const": "VAGRANT_LIBVIRT_VM_WORKFLOW" }, "environmentBinding": { "$ref": "#/$defs/environmentExecutionBinding" } },
       "additionalProperties": false
     },
     "clusterExecutionBinding": {
@@ -369,6 +414,24 @@
       },
       "additionalProperties": false
     },
+    "environmentExecutionBinding": {
+      "type": "object",
+      "required": ["vagrantExecutablePathDigest", "workspaceDigest", "repositoryDigest", "environmentPolicy", "provisionExecutionTimeoutSeconds", "commandExecutionTimeoutSeconds", "postconditionTimeoutSeconds"],
+      "properties": {
+        "vagrantExecutablePathDigest": { "$ref": "#/$defs/digest" },
+        "ansibleExecutablePathDigest": { "$ref": "#/$defs/digest" },
+        "kubectlExecutablePathDigest": { "$ref": "#/$defs/digest" },
+        "workspaceDigest": { "$ref": "#/$defs/digest" },
+        "repositoryDigest": { "$ref": "#/$defs/digest" },
+        "inventoryPathDigest": { "$ref": "#/$defs/digest" },
+        "kubeconfigPathDigest": { "$ref": "#/$defs/digest" },
+        "environmentPolicy": { "const": "CLEAN_ALLOWLIST_ENVIRONMENT_V1" },
+        "provisionExecutionTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "commandExecutionTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "postconditionTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      },
+      "additionalProperties": false
+    },
     "baselineVM": {
       "type": "object",
       "required": ["name", "libvirtUUID", "health", "vagrantState", "libvirtState", "kubernetesNodeName", "kubernetesNodeUID", "internalIP", "cordoned", "disksDigest", "machineDigest", "vmStartStaticDigest", "vmLifecycleStaticDigest"],
@@ -378,6 +441,8 @@
         "health": { "enum": ["RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN"] },
         "vagrantState": { "type": "string", "minLength": 1, "maxLength": 128 },
         "libvirtState": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sshHost": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "sshPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "kubernetesNodeName": { "$ref": "#/$defs/nonEmptyStringOrNull" },
         "kubernetesNodeUID": { "$ref": "#/$defs/nonEmptyStringOrNull" },
         "internalIP": {
@@ -420,9 +485,9 @@
       "required": ["stepId", "stepCode", "commandKind", "requiredReceipt"],
       "properties": {
         "stepId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,127}$" },
-        "stepCode": { "enum": ["NODE_CORDON", "NODE_DRAIN", "VM_STOP_GRACEFUL", "VM_START_NO_PROVISION", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION"] },
-        "commandKind": { "enum": ["KUBERNETES_NODE_CORDON", "KUBERNETES_NODE_DRAIN", "VAGRANT_LIBVIRT_VM_STOP", "VAGRANT_LIBVIRT_VM_START", "KUBERNETES_NODE_UNCORDON"] },
-        "resource": { "type": "string", "pattern": "^k8s-[1-8]$" },
+        "stepCode": { "enum": ["NODE_CORDON", "NODE_DRAIN", "VM_STOP_GRACEFUL", "VM_START_NO_PROVISION", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION", "CLUSTER_PROVISION", "CLUSTER_DESTROY", "NODE_ADD_VM", "NODE_ADD_FACTS", "NODE_ADD_SCALE", "NODE_REMOVE_KUBESPRAY", "NODE_REMOVE_VM", "NODE_ADD_RECOVERY_VM", "NODE_REMOVE_RECOVERY_TOPOLOGY", "ENVIRONMENT_VERIFY"] },
+        "commandKind": { "enum": ["KUBERNETES_NODE_CORDON", "KUBERNETES_NODE_DRAIN", "VAGRANT_LIBVIRT_VM_STOP", "VAGRANT_LIBVIRT_VM_START", "KUBERNETES_NODE_UNCORDON", "VAGRANT_LIBVIRT_CLUSTER_PROVISION", "VAGRANT_LIBVIRT_CLUSTER_DESTROY", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "KUBESPRAY_REMOVE_NODE", "VAGRANT_LIBVIRT_VM_DESTROY", "UPMCTL_STATE_TOPOLOGY_RECONCILE", "UPMCTL_ENVIRONMENT_VERIFY"] },
+        "resource": { "type": "string", "pattern": "^(?:cluster|k8s-[1-8])$" },
         "requiredReceipt": { "const": "COMMAND_COMPLETED" }
       },
       "additionalProperties": false

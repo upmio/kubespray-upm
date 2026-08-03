@@ -27,19 +27,29 @@ type ownerReference struct {
 type node struct {
 	Metadata objectMeta `json:"metadata"`
 	Spec     struct {
-		Unschedulable bool `json:"unschedulable"`
+		Unschedulable bool    `json:"unschedulable"`
+		Taints        []taint `json:"taints"`
 	} `json:"spec"`
 	Status struct {
 		Conditions []condition `json:"conditions"`
 		NodeInfo   struct {
 			BootID string `json:"bootID"`
 		} `json:"nodeInfo"`
+		// Kubernetes serializes resource quantities as strings. The evaluator
+		// uses this bounded projection only for a read-only rescheduling proof.
+		Allocatable map[string]string `json:"allocatable"`
 	} `json:"status"`
 }
 
 type condition struct {
 	Type   string `json:"type"`
 	Status string `json:"status"`
+}
+
+type taint struct {
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Effect string `json:"effect"`
 }
 
 type pod struct {
@@ -49,7 +59,9 @@ type pod struct {
 		NodeSelector              map[string]string `json:"nodeSelector"`
 		Affinity                  json.RawMessage   `json:"affinity"`
 		TopologySpreadConstraints []json.RawMessage `json:"topologySpreadConstraints"`
+		Tolerations               []toleration      `json:"tolerations"`
 		Containers                []container       `json:"containers"`
+		InitContainers            []container       `json:"initContainers"`
 		Volumes                   []volume          `json:"volumes"`
 	} `json:"spec"`
 	Status struct {
@@ -62,6 +74,13 @@ type container struct {
 	Resources struct {
 		Requests map[string]json.RawMessage `json:"requests"`
 	} `json:"resources"`
+}
+
+type toleration struct {
+	Key      string `json:"key"`
+	Operator string `json:"operator"`
+	Value    string `json:"value"`
+	Effect   string `json:"effect"`
 }
 
 type volume struct {
@@ -204,8 +223,14 @@ func decodeList[T any](raw, wantKind string) ([]T, error) {
 		}
 		return nil, err
 	}
-	if envelope.Kind != wantKind || envelope.APIVersion == "" || envelope.Items == nil {
-		return nil, fmt.Errorf("expected non-null %s with apiVersion", wantKind)
+	// kubectl commonly serializes a resource collection as the generic
+	// Kubernetes `List` kind (the live Rocky/libvirt fixture does this), while
+	// fixtures and some API servers return the resource-specific List kind.
+	// The query itself is closed and each item is decoded into the resource
+	// specific type below, so accepting the generic envelope does not widen the
+	// command or resource surface.
+	if (envelope.Kind != wantKind && envelope.Kind != "List") || envelope.APIVersion == "" || envelope.Items == nil {
+		return nil, fmt.Errorf("expected non-null %s or List with apiVersion", wantKind)
 	}
 	if len(envelope.Items) > MaxItems {
 		return nil, fmt.Errorf("%s contains more than %d items", wantKind, MaxItems)

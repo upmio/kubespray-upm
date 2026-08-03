@@ -15,10 +15,9 @@ import (
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 )
 
-// applyClusterPlan performs the cluster admission protocol up to the
-// executor-release boundary. It durably records the exact intent and Claim,
-// then classifies the operation BLOCKED because cluster step execution and
-// full postcondition verification are still deliberately unreleased.
+// applyClusterPlan performs the complete cluster admission and execution
+// protocol. It durably records the exact intent and Claim before delegating to
+// the fixed per-node Vagrant workflow and full postcondition verification.
 func (s *Service) applyClusterPlan(ctx context.Context, cwd, workspace, planID string, request ApplyRequest, clock func() time.Time) (ApplyResult, *Error) {
 	if clock == nil {
 		clock = time.Now
@@ -173,7 +172,7 @@ func (s *Service) applyClusterPlan(ctx context.Context, cwd, workspace, planID s
 	if _, err := opStore.Save(intent); err != nil {
 		return ApplyResult{}, applyError("UPMCTL_OPERATION_STORE_FAILED", err.Error(), "inspect the private cluster Operation store before retrying", 4)
 	}
-	return s.continueClusterApply(request, requestedAt, deployment.Workspace, candidate, approved, claim, intent, opStore, admissionStore, lease, clock)
+	return s.continueClusterApply(ctx, cwd, request, requestedAt, deployment, candidate, approved, claim, intent, opStore, admissionStore, lease, clock)
 }
 
 func validateClusterApplyCapability(candidate upmplan.Plan) *Error {
@@ -189,7 +188,7 @@ func validateClusterApplyCapability(candidate upmplan.Plan) *Error {
 	return nil
 }
 
-func (s *Service) continueClusterApply(request ApplyRequest, requestedAt time.Time, workspace string, candidate upmplan.Plan, approved approval.Approval, claim admission.PlanClaim, intent operation.Operation, store *operation.Store, admissionStore *admission.Store, lease *envlock.Lease, clock func() time.Time) (ApplyResult, *Error) {
+func (s *Service) continueClusterApply(ctx context.Context, cwd string, request ApplyRequest, requestedAt time.Time, deployment upmcontext.Deployment, candidate upmplan.Plan, approved approval.Approval, claim admission.PlanClaim, intent operation.Operation, store *operation.Store, admissionStore *admission.Store, lease *envlock.Lease, clock func() time.Time) (ApplyResult, *Error) {
 	if _, err := admissionStore.Save(admission.ClaimArtifact(claim)); err != nil {
 		return s.terminalAfterIntent(request, requestedAt, store, intent, nil, "BLOCKED", "NOT_STARTED", "ADMISSION_CLAIM_FAILED", "Cluster Plan Claim could not be published; no Vagrant command was run", []string{"admission claim publication failed"}, clock)
 	}
@@ -202,7 +201,7 @@ func (s *Service) continueClusterApply(request ApplyRequest, requestedAt time.Ti
 		return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
 	}
 	if err := lease.Validate(); err != nil {
-		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "BLOCKED", "NOT_STARTED", "ENVIRONMENT_LEASE_INVALID", "The environment lock identity changed before the unreleased cluster executor boundary", []string{"no Vagrant command was run"}, clock)
+		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "BLOCKED", "NOT_STARTED", "ENVIRONMENT_LEASE_INVALID", "The environment lock identity changed before cluster execution", []string{"no Vagrant command was run"}, clock)
 	}
-	return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "BLOCKED", "NOT_STARTED", "UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED", "Cluster Operation admission is durable, but step execution and full verification are not released", []string{"inspect the Operation and Claim", "no Vagrant or Kubernetes mutation was run"}, clock)
+	return s.executeClusterWorkflow(ctx, cwd, deployment, candidate, claim, intent, request, requestedAt, store, lease, clock)
 }

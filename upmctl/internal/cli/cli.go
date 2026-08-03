@@ -187,6 +187,8 @@ func (c *CLI) Run(args []string) (exitCode int) {
 		return c.writeSuccess(opts, "EnvironmentStatus", status, textStatus)
 	case "vm":
 		return c.runVM(ctx, opts, remaining[1:])
+	case "node":
+		return c.runNode(ctx, opts, remaining[1:])
 	case "plan":
 		return c.runPlan(ctx, opts, remaining[1:])
 	case "preflight":
@@ -224,6 +226,36 @@ func (c *CLI) Run(args []string) (exitCode int) {
 		return applyExitCode(result)
 	case "operation":
 		return c.runOperation(ctx, opts, remaining[1:])
+	case "verify":
+		if len(remaining) != 1 {
+			return c.writeError(opts, noArgumentCommandUsage("verify", remaining[1:]))
+		}
+		result, appErr := c.service.Verify(ctx, c.cwd, opts.workspace, c.now())
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		if code := c.writeSuccess(opts, "VerificationResult", result, textVerification); code != 0 {
+			return code
+		}
+		if result.Complete {
+			return 0
+		}
+		return 3
+	case "report":
+		if len(remaining) != 2 || remaining[1] != "generate" {
+			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "usage: upmctl report generate", ExitCode: 2})
+		}
+		report, appErr := c.service.GenerateReport(ctx, c.cwd, opts.workspace, c.now())
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		if code := c.writeSuccess(opts, "Report", report, textReport); code != 0 {
+			return code
+		}
+		if report.Complete {
+			return 0
+		}
+		return 3
 	}
 
 	if strings.HasPrefix(remaining[0], "-") {
@@ -398,9 +430,9 @@ func (c *CLI) runApproval(ctx context.Context, opts options, args []string) int 
 	}
 	switch args[0] {
 	case "grant":
-		planID, err := parsePlanIDOption(args[1:])
+		planID, testAuto, err := parseApprovalGrantOptions(args[1:])
 		if err != nil {
-			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: "usage: upmctl approval grant --plan-id PLAN_ID", ExitCode: 2})
+			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: "usage: upmctl approval grant --plan-id PLAN_ID [--test-auto]", ExitCode: 2})
 		}
 		// Validate that the immutable artifact exists before asking a human to
 		// interact.  Lifecycle eligibility is intentionally not decided here:
@@ -408,6 +440,16 @@ func (c *CLI) runApproval(ctx context.Context, opts options, args []string) int 
 		// and executor-capability checks.
 		if _, serviceErr := c.service.GetPlan(c.cwd, opts.workspace, planID, c.now()); serviceErr != nil {
 			return c.writeError(opts, serviceErr)
+		}
+		if testAuto {
+			if opts.logFile == "" {
+				return c.writeError(opts, &app.Error{Code: "UPMCTL_TEST_AUTO_APPROVAL_LOG_REQUIRED", Message: "automatic test approval requires an explicit --log-file for audit", Remediation: "rerun with --log-file PATH pointing to a private 0600 JSONL log", ExitCode: 2})
+			}
+			created, serviceErr := c.service.GrantTestApproval(ctx, c.cwd, opts.workspace, planID, opts.requestID, c.service.Version().Version, c.now)
+			if serviceErr != nil {
+				return c.writeError(opts, serviceErr)
+			}
+			return c.writeSuccess(opts, "Approval", created, textApproval)
 		}
 		humanTTY, appErr := c.requireHumanTTY(opts)
 		if appErr != nil {
@@ -626,11 +668,88 @@ func (c *CLI) runPlan(ctx context.Context, opts options, args []string) int {
 			}
 			return c.writeSuccess(opts, "Plan", created, textPlan)
 		}
+		if action == "deploy" || action == "destroy" {
+			if len(args) != 2 {
+				return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: fmt.Sprintf("usage: upmctl plan cluster %s", action), ExitCode: 2})
+			}
+			created, appErr := c.service.PlanEnvironmentMutation(ctx, c.cwd, opts.workspace, "cluster."+action, "", c.now())
+			if appErr != nil {
+				return c.writeError(opts, appErr)
+			}
+			return c.writeSuccess(opts, "Plan", created, textPlan)
+		}
+	}
+	if len(args) >= 2 && args[0] == "node" {
+		action := args[1]
+		if action == "add" || action == "remove" {
+			node, err := parseOptionalNodeOption(args[2:])
+			if err != nil {
+				return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: fmt.Sprintf("usage: upmctl plan node %s [--node k8s-N]", action), ExitCode: 2})
+			}
+			created, appErr := c.service.PlanEnvironmentMutation(ctx, c.cwd, opts.workspace, "node."+action, node, c.now())
+			if appErr != nil {
+				return c.writeError(opts, appErr)
+			}
+			return c.writeSuccess(opts, "Plan", created, textPlan)
+		}
+		if action == "recover-add" || action == "recover" {
+			node, operationID, err := parseNodeRecoveryOptions(args[2:])
+			if err != nil {
+				return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: "usage: upmctl plan node recover-add --operation-id OPERATION_ID [--node k8s-N]", ExitCode: 2})
+			}
+			created, appErr := c.service.PlanNodeAddRecovery(ctx, c.cwd, opts.workspace, node, operationID, c.now())
+			if appErr != nil {
+				return c.writeError(opts, appErr)
+			}
+			return c.writeSuccess(opts, "Plan", created, textPlan)
+		}
+		if action == "recover-remove" || action == "remove-recover" {
+			node, operationID, err := parseNodeRecoveryOptions(args[2:])
+			if err != nil {
+				return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: err.Error(), Remediation: "usage: upmctl plan node recover-remove --operation-id OPERATION_ID [--node k8s-N]", ExitCode: 2})
+			}
+			created, appErr := c.service.PlanNodeRemoveRecovery(ctx, c.cwd, opts.workspace, node, operationID, c.now())
+			if appErr != nil {
+				return c.writeError(opts, appErr)
+			}
+			return c.writeSuccess(opts, "Plan", created, textPlan)
+		}
 	}
 	return c.writeError(opts, &app.Error{
-		Code: "UPMCTL_NOT_IMPLEMENTED", Message: fmt.Sprintf("plan command %q is not implemented in the current Phase 2b2b2 release", strings.Join(args, " ")),
-		Remediation: "available Plan commands are: vm start|stop|restart --node NODE; cluster start|stop|restart", ExitCode: 3,
+		Code: "UPMCTL_NOT_IMPLEMENTED", Message: fmt.Sprintf("plan command %q is not implemented in the current release", strings.Join(args, " ")),
+		Remediation: "available Plan commands are: vm start|stop|restart --node NODE; cluster deploy|start|stop|restart|destroy; node add|remove|recover-add|recover-remove", ExitCode: 3,
 	})
+}
+
+func parseApprovalGrantOptions(args []string) (string, bool, error) {
+	var planID string
+	testAuto := false
+	for index := 0; index < len(args); index++ {
+		switch {
+		case args[index] == "--test-auto":
+			if testAuto {
+				return "", false, fmt.Errorf("--test-auto may be specified only once")
+			}
+			testAuto = true
+		case args[index] == "--plan-id":
+			index++
+			if index >= len(args) || planID != "" {
+				return "", false, fmt.Errorf("--plan-id requires exactly one value")
+			}
+			planID = args[index]
+		case strings.HasPrefix(args[index], "--plan-id="):
+			if planID != "" {
+				return "", false, fmt.Errorf("--plan-id may be specified only once")
+			}
+			planID = strings.TrimPrefix(args[index], "--plan-id=")
+		default:
+			return "", false, fmt.Errorf("unexpected approval grant argument %q", args[index])
+		}
+	}
+	if !planIdentifierPattern.MatchString(planID) {
+		return "", false, fmt.Errorf("--plan-id must match plan-<64 lowercase hex>")
+	}
+	return planID, testAuto, nil
 }
 
 func parsePlanIDOption(args []string) (string, error) {
@@ -683,6 +802,52 @@ func parseNodeOption(args []string) (string, error) {
 	return node, nil
 }
 
+func parseOptionalNodeOption(args []string) (string, error) {
+	if len(args) == 0 {
+		return "", nil
+	}
+	return parseNodeOption(args)
+}
+
+func parseNodeRecoveryOptions(args []string) (string, string, error) {
+	var node, operationID string
+	for index := 0; index < len(args); index++ {
+		switch {
+		case args[index] == "--node":
+			index++
+			if index >= len(args) || node != "" {
+				return "", "", fmt.Errorf("--node requires exactly one value")
+			}
+			node = args[index]
+		case strings.HasPrefix(args[index], "--node="):
+			if node != "" {
+				return "", "", fmt.Errorf("--node may be specified only once")
+			}
+			node = strings.TrimPrefix(args[index], "--node=")
+		case args[index] == "--operation-id":
+			index++
+			if index >= len(args) || operationID != "" {
+				return "", "", fmt.Errorf("--operation-id requires exactly one value")
+			}
+			operationID = args[index]
+		case strings.HasPrefix(args[index], "--operation-id="):
+			if operationID != "" {
+				return "", "", fmt.Errorf("--operation-id may be specified only once")
+			}
+			operationID = strings.TrimPrefix(args[index], "--operation-id=")
+		default:
+			return "", "", fmt.Errorf("unexpected plan argument %q", args[index])
+		}
+	}
+	if operationID == "" || !operationIdentifierPattern.MatchString(operationID) {
+		return "", "", fmt.Errorf("--operation-id must match operation-<64 lowercase hex>")
+	}
+	if node != "" && !planNodePattern.MatchString(node) {
+		return "", "", fmt.Errorf("--node must be one of k8s-1 through k8s-8")
+	}
+	return node, operationID, nil
+}
+
 func (c *CLI) runVM(ctx context.Context, opts options, args []string) int {
 	if len(args) == 0 {
 		return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "vm subcommand is required", ExitCode: 2})
@@ -722,13 +887,60 @@ func (c *CLI) runVM(ctx context.Context, opts options, args []string) int {
 			return c.writeError(opts, appErr)
 		}
 		return c.writeSuccess(opts, "VMInspection", machine, textVM)
+	case "ssh":
+		if len(args) != 2 {
+			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "usage: upmctl vm ssh NODE", Remediation: "vm ssh accepts only a managed node and must run from a local controlling TTY", ExitCode: 2})
+		}
+		if opts.format != output.Text {
+			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "vm ssh requires text output because it attaches the real controlling TTY", Remediation: "omit --output json/jsonl and run from a local human terminal", ExitCode: 2})
+		}
+		humanTTY, ttyErr := c.requireHumanTTY(opts)
+		if ttyErr != nil {
+			return c.writeError(opts, ttyErr)
+		}
+		_ = humanTTY.Close()
+		if appErr := c.service.SSHVM(ctx, c.cwd, opts.workspace, args[1]); appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		_, _ = fmt.Fprintf(c.stdout, "SSH session for %s closed.\n", args[1])
+		return 0
 	default:
-		return c.writeError(opts, &app.Error{
-			Code:        "UPMCTL_NOT_IMPLEMENTED",
-			Message:     fmt.Sprintf("vm subcommand %q is not implemented in the read-only phase", args[0]),
-			Remediation: "available VM commands are list, status and inspect",
-			ExitCode:    3,
-		})
+		return c.writeError(opts, &app.Error{Code: "UPMCTL_NOT_IMPLEMENTED", Message: fmt.Sprintf("vm subcommand %q is not implemented", args[0]), Remediation: "available VM commands are list, status, inspect and ssh", ExitCode: 3})
+	}
+}
+
+func (c *CLI) runNode(ctx context.Context, opts options, args []string) int {
+	if len(args) == 0 {
+		return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "node subcommand is required", Remediation: "use node list or node status [NODE]", ExitCode: 2})
+	}
+	switch args[0] {
+	case "list":
+		if len(args) != 1 {
+			return c.writeError(opts, noArgumentCommandUsage("node list", args[1:]))
+		}
+		result, appErr := c.service.ListNodes(ctx, c.cwd, opts.workspace, c.now())
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		return c.writeSuccess(opts, "NodeList", result, textNodeList)
+	case "status":
+		if len(args) == 1 {
+			result, appErr := c.service.ListNodes(ctx, c.cwd, opts.workspace, c.now())
+			if appErr != nil {
+				return c.writeError(opts, appErr)
+			}
+			return c.writeSuccess(opts, "NodeList", result, textNodeList)
+		}
+		if len(args) != 2 {
+			return c.writeError(opts, &app.Error{Code: "UPMCTL_USAGE", Message: "usage: upmctl node status [NODE]", ExitCode: 2})
+		}
+		result, appErr := c.service.NodeStatus(ctx, c.cwd, opts.workspace, args[1], c.now())
+		if appErr != nil {
+			return c.writeError(opts, appErr)
+		}
+		return c.writeSuccess(opts, "NodeStatus", result, textNode)
+	default:
+		return c.writeError(opts, &app.Error{Code: "UPMCTL_NOT_IMPLEMENTED", Message: fmt.Sprintf("node subcommand %q is not implemented", args[0]), Remediation: "available node commands are list and status", ExitCode: 3})
 	}
 }
 
@@ -977,7 +1189,14 @@ func canonicalCommand(args []string) string {
 	case "approval":
 		if len(args) > 1 {
 			switch args[1] {
-			case "grant", "get", "list", "revoke":
+			case "grant":
+				for _, argument := range args[2:] {
+					if argument == "--test-auto" {
+						return "approval grant test-auto"
+					}
+				}
+				return "approval grant"
+			case "get", "list", "revoke":
 				return "approval " + args[1]
 			}
 		}
@@ -1003,7 +1222,7 @@ func knownPlanAction(group, action string) bool {
 	case "cluster":
 		return action == "deploy" || action == "start" || action == "stop" || action == "restart" || action == "destroy"
 	case "node":
-		return action == "add" || action == "remove"
+		return action == "add" || action == "remove" || action == "recover-add" || action == "recover-remove"
 	case "addon":
 		return action == "install"
 	default:
@@ -1113,6 +1332,59 @@ func textVM(writer io.Writer, value any) error {
 	return nil
 }
 
+func textNodeList(writer io.Writer, value any) error {
+	result := value.(app.NodeListResult)
+	if _, err := fmt.Fprintf(writer, "Environment: %s\nChecked:    %s\nComplete:   %t\n", result.EnvironmentID, result.CheckedAt, result.Complete); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(writer, "NAME\tROLE\tHEALTH\tREADY\tUNSCHEDULABLE\tINTERNAL-IP\tKUBERNETES"); err != nil {
+		return err
+	}
+	for _, node := range result.Nodes {
+		if _, err := fmt.Fprintf(writer, "%s\t%s\t%s\t%t\t%t\t%s\t%s\n", node.Name, node.Role, node.Health, node.Ready, node.Unschedulable, node.InternalIP, node.Kubernetes); err != nil {
+			return err
+		}
+	}
+	for _, finding := range result.Findings {
+		if _, err := fmt.Fprintf(writer, "Finding [%s]: %s\n", finding.Code, finding.Message); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func textNode(writer io.Writer, value any) error {
+	node := value.(app.NodeView)
+	_, err := fmt.Fprintf(writer, "Name: %s\nIndex: %d\nRole: %s\nHealth: %s\nReady: %t\nUnschedulable: %t\nVagrant: %s\nLibvirt: %s (%s)\nKubernetes: %s\nNode UID: %s\nInternal IP: %s\nSSH: %s\n", node.Name, node.Index, node.Role, node.Health, node.Ready, node.Unschedulable, node.VagrantState, node.LibvirtState, node.LibvirtUUID, node.Kubernetes, node.NodeUID, node.InternalIP, node.SSHState)
+	return err
+}
+
+func textVerification(writer io.Writer, value any) error {
+	result := value.(app.VerificationResult)
+	if _, err := fmt.Fprintf(writer, "Environment: %s\nChecked: %s\nStatus: %s\nComplete: %t\nNodes: %d\nCNI: %t\nCritical DaemonSets: %t\nDNS: %t\n", result.EnvironmentID, result.CheckedAt, result.Status, result.Complete, len(result.Nodes), result.ClusterHealth.CNIHealthy, result.ClusterHealth.CriticalDaemonSetsHealthy, result.ClusterHealth.DNSHealthy); err != nil {
+		return err
+	}
+	for _, finding := range result.Findings {
+		if _, err := fmt.Fprintf(writer, "Finding [%s]: %s\n", finding.Code, finding.Message); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func textReport(writer io.Writer, value any) error {
+	report := value.(app.Report)
+	if _, err := fmt.Fprintf(writer, "Report: %s\nGenerated: %s\nEnvironment: %s\nStatus: %s\nComplete: %t\n", report.ReportVersion, report.GeneratedAt, report.EnvironmentID, report.Verification.Status, report.Complete); err != nil {
+		return err
+	}
+	for _, note := range report.Notes {
+		if _, err := fmt.Fprintf(writer, "Note: %s\n", note); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func textPlan(writer io.Writer, value any) error {
 	created := value.(upmplan.Plan)
 	persisted := created.Disposition == upmplan.DispositionActionRequired
@@ -1200,10 +1472,30 @@ func textOperationInspection(writer io.Writer, value any) error {
 			return err
 		}
 	}
+	if summary := latestCommandFailureSummary(inspection); summary != nil {
+		if _, err := fmt.Fprintf(writer, "Command error: %s\nDiagnostic:    %s\n", summary.Code, summary.Message); err != nil {
+			return err
+		}
+	}
 	if inspection.Terminal != nil {
 		if _, err := fmt.Fprintf(writer, "Result code:  %s\nMessage:      %s\n", inspection.Terminal.ReasonCode, inspection.Terminal.Message); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// latestCommandFailureSummary reads only the validated immutable journal
+// projection. The journal model guarantees this is a bounded redacted
+// diagnostic rather than command output or a credential-bearing argv.
+func latestCommandFailureSummary(inspection operation.Inspection) *operation.FailureSummary {
+	for index := len(inspection.Journal.Entries) - 1; index >= 0; index-- {
+		receipt, ok := inspection.Journal.Entries[index].Payload.(operation.CommandCompleted)
+		if !ok || receipt.FailureSummary == nil {
+			continue
+		}
+		copy := *receipt.FailureSummary
+		return &copy
 	}
 	return nil
 }

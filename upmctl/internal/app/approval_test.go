@@ -121,7 +121,32 @@ func TestApprovalApplicationLifecycleBecomesReadyForSupportedWorker(t *testing.T
 	}
 }
 
-func TestClusterApprovalRecordsHumanIntentButNeverEnablesApply(t *testing.T) {
+func TestGrantTestApprovalUsesExplicitBuildAndEnvironmentGates(t *testing.T) {
+	workspace, kubeconfig := managedPlanWorkspace(t)
+	createdAt := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	created, appErr := New(newPlanFixtureRunner(kubeconfig)).PlanVMStart(context.Background(), workspace, workspace, "k8s-3", createdAt)
+	if appErr != nil {
+		t.Fatalf("PlanVMStart() error = %#v", appErr)
+	}
+	t.Setenv("UPMCTL_TEST_AUTO_APPROVAL", "1")
+	t.Setenv("UPMCTL_TEST_ENVIRONMENT_ID", created.EnvironmentID)
+
+	granted, appErr := New(newPlanFixtureRunner(kubeconfig)).GrantTestApproval(context.Background(), workspace, workspace, created.PlanID, "request-auto-test", "0.1.0-test", fixedClock(createdAt.Add(time.Minute)))
+	if !approval.TestAutoApprovalBuildEnabled {
+		if appErr == nil || appErr.Code != "UPMCTL_TEST_AUTO_APPROVAL_DISABLED" {
+			t.Fatalf("normal build GrantTestApproval() = %#v, want disabled", appErr)
+		}
+		return
+	}
+	if appErr != nil {
+		t.Fatalf("tagged build GrantTestApproval() error = %#v", appErr)
+	}
+	if granted.PolicyVersion != approval.TestAutoPolicyVersion || granted.Approver.Source != approval.SourceTestAutomation || granted.HumanPresence.Method != approval.PresenceMethodAutomated {
+		t.Fatalf("automated Approval labels = %#v", granted)
+	}
+}
+
+func TestClusterApprovalEnablesFreshApplyReadiness(t *testing.T) {
 	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
 	now := time.Date(2026, 7, 22, 1, 2, 3, 0, time.UTC)
 	kubectlExecutable := lifecycleKubectlExecutable(t)
@@ -141,8 +166,8 @@ func TestClusterApprovalRecordsHumanIntentButNeverEnablesApply(t *testing.T) {
 	if prepared.Preflight.PreflightStatus != readiness.PreflightPassed || prepared.Preflight.ApprovalStatus != readiness.ApprovalMissing || prepared.Preflight.ApplyDecision != readiness.ApplyDecisionBlocked || prepared.Preflight.ExecutionAvailable || prepared.Preflight.Cluster == nil || prepared.Preflight.Cluster.PowerState != "RUNNING" {
 		t.Fatalf("cluster approval preparation = %#v", prepared)
 	}
-	if !hasPreflightBlocker(prepared.Preflight.Blockers, readiness.CodePlanOnlyCapability) {
-		t.Fatalf("cluster preflight blockers = %#v, want executor capability boundary", prepared.Preflight.Blockers)
+	if hasPreflightBlocker(prepared.Preflight.Blockers, readiness.CodePlanOnlyCapability) {
+		t.Fatalf("cluster preflight unexpectedly planning-only: %#v", prepared.Preflight.Blockers)
 	}
 	assertReadOnlyCommands(t, preparedRunner.commands)
 
@@ -161,7 +186,7 @@ func TestClusterApprovalRecordsHumanIntentButNeverEnablesApply(t *testing.T) {
 	if appErr != nil {
 		t.Fatalf("PreflightPlan(cluster approval) error = %#v", appErr)
 	}
-	if approved.PreflightStatus != readiness.PreflightPassed || approved.ApprovalStatus != readiness.ApprovalApproved || approved.ApplyDecision != readiness.ApplyDecisionBlocked || approved.ExecutionAvailable {
+	if approved.PreflightStatus != readiness.PreflightPassed || approved.ApprovalStatus != readiness.ApprovalApproved || approved.ApplyDecision != readiness.ApplyDecisionReady || !approved.ExecutionAvailable {
 		t.Fatalf("approved cluster preflight = %#v", approved)
 	}
 	assertReadOnlyCommands(t, approvedRunner.commands)

@@ -322,18 +322,18 @@ func TestBuildPreflightRendersFreshLifecycleEvidenceSeparately(t *testing.T) {
 	}
 }
 
-func TestBuildPreflightAllowsApprovedClusterIntentButKeepsApplyBlocked(t *testing.T) {
+func TestBuildPreflightReturnsReadyForApprovedClusterIntent(t *testing.T) {
 	candidate := validClusterLifecyclePlan(t, plan.ActionClusterStop)
 	got := BuildPreflight(PreflightInput{
 		Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate),
-		ApprovalStatus: ApprovalApproved, ConcurrencyAvailable: true,
+		ApprovalStatus: ApprovalApproved, ExecutorAvailable: true, ConcurrencyAvailable: true,
 		Cluster: &ClusterCurrentState{InventoryDigest: candidate.Basis.InventoryDigest, InventoryStatus: StateValid, TopologySafe: true, PowerState: "RUNNING", PowerStateSafe: true},
 	})
-	if got.PreflightStatus != PreflightPassed || got.ApplyDecision != ApplyDecisionBlocked || got.ExecutionAvailable || got.Cluster == nil || got.Cluster.Inventory.Status != BasisMatch {
-		t.Fatalf("cluster approval-only preflight = %#v", got)
+	if got.PreflightStatus != PreflightPassed || got.ApplyDecision != ApplyDecisionReady || !got.ExecutionAvailable || got.Cluster == nil || got.Cluster.Inventory.Status != BasisMatch {
+		t.Fatalf("cluster executable preflight = %#v", got)
 	}
-	if !slices.Contains(got.Blockers, CodePlanOnlyCapability) {
-		t.Fatalf("cluster executor boundary missing from blockers: %#v", got.Blockers)
+	if slices.Contains(got.Blockers, CodePlanOnlyCapability) || len(got.Blockers) != 0 {
+		t.Fatalf("cluster executor blockers = %#v", got.Blockers)
 	}
 	for _, id := range []string{CheckClusterTopology, CheckClusterPowerState} {
 		found := false

@@ -48,7 +48,8 @@
 | UPMCTL-VAGR-008 | MUST | stop 只允许固定 `vagrant halt NODE`，restart 只允许受控 halt 后执行固定 `vagrant up NODE --provider=libvirt --no-provision`；禁止 reload、force、provision、virsh power mutation 和参数透传 |
 | UPMCTL-VAGR-009 | MUST | 单节点 restart 必须证明 boot ID 变化且全部节点健康后，才可恢复 Apply 前的 schedulable 状态；失败不得自动 power-on、power-off 或 uncordon |
 | UPMCTL-VAGR-010 | MUST | cluster stop 的成功以全部受管 domain 安全停机且身份不变为准，不依赖已不可用的 Kubernetes API；cluster start/restart 的成功必须完成全集群 verify |
-| UPMCTL-VAGR-011 | MUST | 在 stop/restart 的完整 mutation workflow 未交付前，M1 lifecycle Plan 只能产生不可变安全证据；Preflight必须以 `UPMCTL_PLAN_ONLY_CAPABILITY` 阻断，且不得进入Approval、Admission、Apply、Operation或目标环境变更 |
+| UPMCTL-VAGR-011 | MUST | lifecycle resume 不得猜测、重放或补偿已开始的 stop/restart/cluster 步骤；当前已交付的固定 lifecycle workflow 仍必须通过 fresh Preflight、TTY Approval、一次性 Claim 和 durable Operation 后才可执行 |
+| UPMCTL-VAGR-012 | MUST | 同一 canonical workspace 中由 upmctl 发起的 Vagrant 观察、受控变更和交互 SSH 必须跨进程串行化；只读观察不得因并发 Vagrant 暂态失败伪造 VM 降级，也不得写入 Plan、Approval、Operation 或 workspace 控制状态 |
 
 ## Worker增减
 

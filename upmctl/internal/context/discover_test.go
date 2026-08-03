@@ -78,6 +78,42 @@ func TestDiscoverInvalidManagedStateFailsClosed(t *testing.T) {
 	}
 }
 
+func TestDiscoverAllowsKubesprayGeneratedKubeconfigDigestDrift(t *testing.T) {
+	workspace := t.TempDir()
+	mustWrite(t, filepath.Join(workspace, "Vagrantfile"))
+	mustWrite(t, filepath.Join(workspace, "vagrant", "config.rb"))
+	kubeconfig := filepath.Join(workspace, "inventory", "sample", "artifacts", "admin.conf")
+	mustWrite(t, kubeconfig)
+	mustManagedState(t, workspace)
+	path := filepath.Join(workspace, ".upmctl", "state.json")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(contents, &state); err != nil {
+		t.Fatal(err)
+	}
+	files := state["files"].(map[string]any)
+	// Keep the fixture digest syntactically valid while deliberately making it
+	// different from the generated file's current bytes.
+	files["inventory/sample/artifacts/admin.conf"] = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	contents, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := Discover(workspace, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deployment.Managed || deployment.Trust != TrustManagedValid {
+		t.Fatalf("deployment = %#v, want managed valid despite generated digest drift", deployment)
+	}
+}
+
 func TestDiscoverRejectsUnknownManagedStateField(t *testing.T) {
 	workspace := t.TempDir()
 	mustWrite(t, filepath.Join(workspace, "Vagrantfile"))
@@ -156,7 +192,12 @@ func mustManagedState(t *testing.T, workspace string) {
 		"environmentId": "env-test",
 		"workspace":     workspace,
 		"files":         files,
-		"adoption":      testAdoptionEvidence(),
+		"machines": map[string]string{
+			"k8s-1": "11111111-1111-4111-8111-111111111111",
+			"k8s-2": "22222222-2222-4222-8222-222222222222",
+			"k8s-3": "33333333-3333-4333-8333-333333333333",
+		},
+		"adoption": testAdoptionEvidence(),
 	}
 	contents, err := json.Marshal(state)
 	if err != nil {

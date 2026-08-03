@@ -3,6 +3,7 @@ package managedenv
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -71,8 +72,18 @@ func TestPrepareBindsEveryPresentSupportedKubeconfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if deployment.Trust != upmcontext.TrustManagedValid {
+		t.Fatalf("Trust = %s, want MANAGED_VALID after generated kubeconfig refresh", deployment.Trust)
+	}
+	// Kubespray may recreate admin.conf during an admitted deployment. Source
+	// identity/configuration remains strict and must still invalidate the state.
+	writeFixture(t, filepath.Join(workspace, "Vagrantfile"), "source-drift\n", 0o644)
+	deployment, err = upmcontext.Discover(workspace, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if deployment.Trust != upmcontext.TrustInvalid {
-		t.Fatalf("Trust = %s, want INVALID after bound kubeconfig drift", deployment.Trust)
+		t.Fatalf("Trust = %s, want INVALID after Vagrantfile drift", deployment.Trust)
 	}
 }
 
@@ -243,6 +254,74 @@ func TestRollbackRemovesOnlyTheExactPublishedState(t *testing.T) {
 	contents, err := os.ReadFile(path)
 	if err != nil || string(contents) != "replacement\n" {
 		t.Fatalf("rollback removed or changed replacement: %q err=%v", contents, err)
+	}
+}
+
+func TestReplaceAcceptsLegacyStateEncodingAndDefaultStatus(t *testing.T) {
+	workspace := legacyWorkspace(t)
+	prepared, err := Prepare(workspace, "env-replace-legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := adoptedState(t, prepared)
+	store := NewStore(workspace)
+	if _, err := store.Save(state); err != nil {
+		t.Fatal(err)
+	}
+
+	// Older adoption artifacts were valid JSON but could be compact and omit
+	// the default ACTIVE status. Replace must compare the managed document's
+	// meaning, not the historical whitespace/default-field encoding.
+	path := filepath.Join(workspace, ".upmctl", "state.json")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy State
+	if err := json.Unmarshal(contents, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Status = ""
+	contents, err = json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	expected, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := expected
+	next.Status = "ACTIVE"
+	if _, err := store.Replace(expected, next); err != nil {
+		t.Fatalf("Replace() rejected semantically equivalent legacy state: %v", err)
+	}
+	updated, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != "ACTIVE" {
+		t.Fatalf("updated status = %q, want ACTIVE", updated.Status)
+	}
+}
+
+func TestManagedStateMachineCardinalityDependsOnStatus(t *testing.T) {
+	workspace := legacyWorkspace(t)
+	prepared, err := Prepare(workspace, "env-status-cardinality")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := adoptedState(t, prepared)
+	state.Machines = map[string]string{}
+	if err := state.Validate(); err == nil {
+		t.Fatal("ACTIVE managed state without machine identities unexpectedly validated")
+	}
+	state.Status = "DESTROYED"
+	if err := state.Validate(); err != nil {
+		t.Fatalf("DESTROYED managed state without machine identities rejected: %v", err)
 	}
 }
 

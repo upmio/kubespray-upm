@@ -1,8 +1,8 @@
 # upmctl 使用手册
 
-本文面向在测试环境中使用 `upmctl` 的平台工程师、Kubernetes 工程师和运维工程师，说明 Phase 3a/3b 以及 Phase 3c 当前已交付的 Plan/Approval/read-only Preflight 能力。
+本文面向在测试环境中使用 `upmctl` 的平台工程师、Kubernetes 工程师和运维工程师，说明 M1 当前已交付的观察、规划、审批、执行、验证和报告能力。
 
-> **重要边界**：当前版本提供legacy工作区安全接管、工作区发现、legacy配置校验，以及新环境声明式配置的安全非交互初始化/静态校验；后者不创建workspace、虚拟机或集群。VM/集群只读观察、Plan、Preflight、人工 Approval，以及受限普通 Worker 的 `vm.start` / `vm.stop` / `vm.restart` Apply/Operation 闭环也已提供。lifecycle执行只支持受管libvirt普通Worker `k8s-3..k8s-8`：`vm.stop` / `vm.restart` 为R2，必须由人类在本机控制TTY完成Approval，并严格执行固定工作流。`k8s-1`始终拒绝，R3 `k8s-2`只能生成/读取/校验只读Plan，不能获批或执行；lifecycle Operation不支持resume。当前也不会增减 Kubernetes 节点、执行集群生命周期或执行 Addon 管理。Plan 和 Approval 本身仍是控制面工件，不代表目标环境已经发生变更。
+> **重要边界**：当前版本提供 legacy 工作区安全接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期，以及 verify/report。cluster deploy/destroy、node add/remove 和 cluster start/stop/restart 均通过固定执行器串联 Vagrant、Kubespray 和 kubectl；每一步都必须重新观察并写入 Operation journal。`vm.stop` / `vm.restart` 仍只允许受管 libvirt 普通 Worker `k8s-3..k8s-8`，`k8s-1` 和 R3 `k8s-2` 的生命周期严格拒绝。所有变更必须由人类在本机控制 TTY 完成 Approval，再由用户明确请求 Apply；lifecycle Operation 不支持 resume。Addon、MCP、任意参数透传和通用 VM create/destroy 仍不支持。Plan 和 Approval 本身仍是控制面工件，不代表目标环境已经发生变更。
 
 ## 1. 开始之前
 
@@ -39,7 +39,7 @@ upmctl capabilities --output json
 - 使用工作区 kubeconfig 执行 Kubernetes API 只读查询；
 - 读取工作区中的 `Vagrantfile`、`vagrant/config.rb`、`.vagrant/`、kubeconfig 和 `.upmctl/state.json`。
 
-`environment adopt`及Approval的`grant/revoke`要求人类直接使用本机控制终端；管道、后台任务、CI、Skill、MCP或伪造TTY均不能完成这些信任/审批写操作。
+`environment adopt`及正常Approval的`grant/revoke`要求人类直接使用本机控制终端；管道、后台任务、CI、Skill、MCP或伪造TTY均不能完成这些信任/审批写操作。开发/测试专用的`upmctl_test`候选制品可在精确环境授权、`UPMCTL_TEST_AUTO_APPROVAL=1`和私有`--log-file`同时满足时使用`approval grant --test-auto`，但该Approval会明确标注为自动化审计证据，不适用于生产或普通release binary。
 
 ## 2. 核心概念
 
@@ -141,6 +141,9 @@ upmctl config validate --file "$CONFIG_FILE" --output json \
 vm.start -> VirtualMachine/k8s-1 ... k8s-8
 vm.stop -> VirtualMachine/k8s-1 ... k8s-8 (R2 only for eligible ordinary Workers)
 vm.restart -> VirtualMachine/k8s-1 ... k8s-8 (R2 only for eligible ordinary Workers)
+cluster deploy|destroy -> fixed Cluster (R3)
+cluster start|stop|restart -> fixed Cluster (R3)
+node add|remove -> one contiguous tail Worker (R2)
 ```
 
 `plan vm start` 生成三种 disposition：
@@ -171,13 +174,13 @@ applyDecision=READY
 executionAvailable=true
 ```
 
-这仍只是可失效的只读判断；Apply 会在环境锁内重新读取和重新观察。lifecycle Preflight还会重新验证inventory、disruption evidence、Node UID/InternalIP、boot ID和初始可调度状态。`k8s-1`以及R3 `k8s-2` lifecycle Plan不能作为Approval基线或返回`READY`；其中`k8s-2`保持 `BLOCKED` / `applyDecision=BLOCKED` / `executionAvailable=false`。
+这仍只是可失效的只读判断；Apply 会在环境锁内重新读取和重新观察。lifecycle Preflight还会重新验证inventory、disruption evidence、Node UID/InternalIP、boot ID和初始可调度状态；cluster/environment/node Preflight还会重新验证固定拓扑、身份、目标电源/拓扑条件。满足Approval及其他门槛的固定workflow可以返回`READY`；`k8s-1`单节点lifecycle以及R3 `k8s-2`单节点lifecycle仍保持 `BLOCKED` / `applyDecision=BLOCKED` / `executionAvailable=false`。
 
 ### 2.7 Approval
 
 Approval 是对某个不可变 Plan 的本机人工意图证据。它绑定 Plan 摘要、Environment、action、target、risk、basis、reason、OS actor 观察和 typed challenge。
 
-- 可申请人工审批的范围是普通 Worker R1 `vm.start`、普通 Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`，以及固定M1 topology的R3 `cluster.start` / `cluster.stop` / `cluster.restart`；
+- 可申请人工审批的范围是普通 Worker R1 `vm.start`、普通 Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`，固定 topology 的 R3 cluster deploy/destroy/start/stop/restart，以及 R2 tail-worker node add/remove；
 - 每个 Plan 最多一个 Approval，不能覆盖、续期或重复批准；
 - Approval 有效期最长 10 分钟，且不会超过 Plan 的过期时间；
 - Revocation 不修改原 Approval，而是创建独立 Admission 工件；
@@ -186,7 +189,7 @@ Approval 是对某个不可变 Plan 的本机人工意图证据。它绑定 Plan
 
 ## 3. 当前命令树
 
-Phase 3a 已实现：
+M1 已实现：
 
 ```text
 upmctl version
@@ -200,8 +203,12 @@ upmctl status
 upmctl vm list
 upmctl vm status [NODE]
 upmctl vm inspect NODE
+upmctl vm ssh NODE
+upmctl node list
+upmctl node status [NODE]
 upmctl plan vm start|stop|restart --node NODE
-upmctl plan cluster start|stop|restart
+upmctl plan cluster deploy|destroy|start|stop|restart
+upmctl plan node add|remove [--node NODE]
 upmctl plan get PLAN_ID
 upmctl plan validate PLAN_ID
 upmctl preflight --plan-id PLAN_ID
@@ -213,6 +220,8 @@ upmctl apply --plan-id PLAN_ID
 upmctl operation get OPERATION_ID
 upmctl operation cancel OPERATION_ID
 upmctl operation resume OPERATION_ID
+upmctl verify
+upmctl report generate
 ```
 
 全局参数：
@@ -332,12 +341,16 @@ operation.get
 operation.manage
 executor.vm.start
 vm.mutate
+cluster.deploy
+node.scale
+verify
+report.generate
 ```
 
 同时确认以下能力仍为 `false`：
 
 ```text
-node.scale
+addon.manage
 mcp.server
 ```
 
@@ -778,7 +791,9 @@ capabilities -> context discover -> config validate/status
 -> capability-gated apply -> verify -> report
 ```
 
-Phase 3a不把Skill本身作为lifecycle执行授权者。Skill不得自动grant/revoke、cancel/resume或模拟TTY；人类必须先在本机控制TTY中完成Approval。之后只有用户明确请求执行、fresh Preflight为`READY`且目标是受支持普通Worker `k8s-3..k8s-8`时，Skill才可通过`upmctl apply --plan-id`调用已开放的受控工作流，并立即读取Operation证据。对`k8s-1`/R3 `k8s-2`、范围外、漂移或不安全lifecycle Plan，Skill只解释拒绝/Plan-only边界并报告没有发生目标环境变更。
+Skill不把自己作为lifecycle执行授权者。Skill不得自动grant/revoke、cancel/resume或模拟TTY；人类必须先在本机控制TTY中完成Approval。之后只有用户明确请求执行、fresh Preflight为`READY`且目标属于受支持普通Worker、固定cluster或尾部node workflow时，Skill才可通过`upmctl apply --plan-id`调用已开放的受控工作流，并立即读取Operation证据。对`k8s-1`/R3 `k8s-2`单节点、范围外、漂移或不安全Plan，Skill只解释拒绝/Plan-only边界并报告没有发生目标环境变更；真实破坏性E2E仍须由维护窗口和人类工程师负责。
+
+在明确授权的隔离开发/测试窗口内，Skill可以使用带`-tags upmctl_test`的候选制品执行上述`approval grant --test-auto`例外；必须保存JSON输出、runtime日志和不可变Approval工件，且不能把该例外带入生产或普通构建。
 
 Agent 可以执行：
 
@@ -852,15 +867,13 @@ Phase 3a 会使用以下本地控制状态：
 
 ## 10. 当前不支持的范围
 
-以下能力在 Phase 3a 未实现，调用时应返回稳定的 `UPMCTL_NOT_IMPLEMENTED` 或 capability unavailable：
+以下能力在 M1 明确不支持，调用时应返回稳定的 `UPMCTL_NOT_IMPLEMENTED` 或 capability unavailable：
 
-- 直接 VM start、stop、restart 和 `vm ssh`；
-- cluster deploy、destroy，以及cluster start/stop/restart的实际 VM/Kubernetes executor、逐步 postcondition 和 full verify；已获批 cluster Apply 仅完成 admission、durable Operation/Claim/journal 并以 `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` 返回 `BLOCKED`，不会改变目标环境；
-- Kubernetes node list/status 的完整管理契约，以及 node add/remove；
+- 直接 VM start、stop、restart；受控 VM 进入/退出通过 Plan + Approval + Apply，`vm ssh` 仅为人类 TTY 观察入口；
 - Addon install/upgrade/uninstall；
 - `k8s-1`和R3 `k8s-2`的vm.stop/vm.restart执行，以及任何lifecycle Operation resume；
-- `verify` 和 `report generate`；
 - MCP Server 和 MCP 写操作；
+- 通用 VM create/destroy、任意 Vagrant/Ansible/kubectl 参数透传，以及超出固定尾部规则的 node scale；
 - 回退执行 `libvirt_kubespray_setup.sh`、`upm_setup.sh` 或其他 legacy 脚本。
 
 当命令不受支持时，正确行为是报告边界并停止。不得为了“完成任务”改用直接基础设施命令或 legacy 脚本。

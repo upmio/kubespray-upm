@@ -25,13 +25,18 @@ var (
 // workspace is adopted. It contains only declarations and content digests;
 // adoption does not execute or mutate Vagrant, libvirt, or Kubernetes.
 type State struct {
-	APIVersion    string            `json:"apiVersion"`
-	Kind          string            `json:"kind"`
-	EnvironmentID string            `json:"environmentId"`
-	Workspace     string            `json:"workspace"`
-	Files         map[string]string `json:"files"`
-	Machines      map[string]string `json:"machines"`
-	Adoption      Adoption          `json:"adoption"`
+	APIVersion    string `json:"apiVersion"`
+	Kind          string `json:"kind"`
+	EnvironmentID string `json:"environmentId"`
+	Workspace     string `json:"workspace"`
+	// Status is ACTIVE for an adopted/managed environment and DESTROYED after
+	// a successful cluster.destroy.  The field is optional for backwards
+	// compatibility with states written before destructive lifecycle support;
+	// an empty value is treated as ACTIVE.
+	Status   string            `json:"status,omitempty"`
+	Files    map[string]string `json:"files"`
+	Machines map[string]string `json:"machines"`
+	Adoption Adoption          `json:"adoption"`
 }
 
 type Actor struct {
@@ -127,8 +132,14 @@ func (s State) validateSnapshot() error {
 			return fmt.Errorf("unsupported or invalid managed file identity: %s", path)
 		}
 	}
-	if len(s.Machines) == 0 {
-		return fmt.Errorf("at least one machine identity is required")
+	if s.Status == "" {
+		s.Status = "ACTIVE"
+	}
+	if s.Status != "ACTIVE" && s.Status != "DESTROYED" {
+		return fmt.Errorf("managed environment status is invalid")
+	}
+	if s.Status == "ACTIVE" && len(s.Machines) < 3 {
+		return fmt.Errorf("active managed environment must contain at least three machine identities")
 	}
 	seen := map[string]string{}
 	for name, uuid := range s.Machines {

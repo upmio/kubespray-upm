@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,6 +36,7 @@ type Deployment struct {
 	Kubeconfig     string            `json:"kubeconfig,omitempty"`
 	StateFile      string            `json:"stateFile,omitempty"`
 	EnvironmentID  string            `json:"environmentId,omitempty"`
+	Status         string            `json:"status,omitempty"`
 	MachineIDs     map[string]string `json:"machineIds,omitempty"`
 	Managed        bool              `json:"managed"`
 	Trust          Trust             `json:"trust"`
@@ -130,6 +132,7 @@ func describe(repository, workspace, source string) Deployment {
 		deployment.Managed = true
 		deployment.Trust = TrustManagedValid
 		deployment.EnvironmentID = state.EnvironmentID
+		deployment.Status = state.Status
 		deployment.MachineIDs = state.Machines
 	} else if fileExists(deployment.StateFile) {
 		deployment.Trust = TrustInvalid
@@ -146,6 +149,7 @@ type managedState struct {
 	Kind          string            `json:"kind"`
 	EnvironmentID string            `json:"environmentId"`
 	Workspace     string            `json:"workspace"`
+	Status        string            `json:"status,omitempty"`
 	Files         map[string]string `json:"files"`
 	Machines      map[string]string `json:"machines,omitempty"`
 	Adoption      managedAdoption   `json:"adoption"`
@@ -211,6 +215,15 @@ func validateManagedState(workspace, stateFile string) (managedState, bool, stri
 	if state.APIVersion != managedAPIVersion || state.Kind != "ManagedEnvironment" || !managedEnvironmentID.MatchString(state.EnvironmentID) {
 		return managedState{}, false, "managed state identity or API version is invalid"
 	}
+	if state.Status == "" {
+		state.Status = "ACTIVE"
+	}
+	if state.Status != "ACTIVE" && state.Status != "DESTROYED" {
+		return managedState{}, false, "managed state status is invalid"
+	}
+	if state.Status == "ACTIVE" && len(state.Machines) < 3 {
+		return managedState{}, false, "active managed state must contain at least three machine identities"
+	}
 	if _, err := time.Parse(time.RFC3339Nano, state.Adoption.AdoptedAt); err != nil || state.Adoption.AdoptedAt != state.Adoption.HumanPresence.ConfirmedAt ||
 		state.Adoption.Actor.Source != "human-cli" || state.Adoption.Actor.AuthMethod != "interactive-tty" || state.Adoption.HumanPresence.Method != "typed-challenge" ||
 		!managedDigestPattern.MatchString(state.Adoption.HumanPresence.ChallengeDigest) || strings.TrimSpace(state.Adoption.Actor.Subject) == "" ||
@@ -264,14 +277,36 @@ func validateManagedState(workspace, stateFile string) (managedState, bool, stri
 		}
 		absolute := filepath.Join(workspace, filepath.FromSlash(path))
 		if !safeRegularFile(workspace, absolute, 16<<20) {
+			// Kubespray owns the optional admin.conf artifacts and may remove or
+			// recreate them as part of an admitted cluster workflow. Their exact
+			// digest is reconciled only after a durable command receipt; a missing
+			// generated artifact is therefore not an identity failure here. All
+			// required source/config files remain strict below.
+			if generatedManagedFile(path) {
+				if _, statErr := os.Lstat(absolute); errors.Is(statErr, os.ErrNotExist) {
+					continue
+				}
+			}
 			return managedState{}, false, fmt.Sprintf("managed file is not a safe regular file: %s", path)
 		}
 		actual, err := fileSHA256(absolute)
-		if err != nil || state.Files[path] != "sha256:"+actual {
+		if err != nil {
+			return managedState{}, false, fmt.Sprintf("managed file digest does not match: %s", path)
+		}
+		if state.Files[path] != "sha256:"+actual && !generatedManagedFile(path) {
 			return managedState{}, false, fmt.Sprintf("managed file digest does not match: %s", path)
 		}
 	}
 	return state, true, ""
+}
+
+func generatedManagedFile(path string) bool {
+	switch path {
+	case "inventory/sample/artifacts/admin.conf", "artifacts/admin.conf":
+		return true
+	default:
+		return false
+	}
 }
 
 func rejectDuplicateJSONKeys(contents []byte) error {

@@ -1,14 +1,12 @@
 # upmctl CLI 功能与测试覆盖审计
 
+> 发布前的全局功能分类和机器可读测试案例已集中到
+> [`../doc/README.md`](../doc/README.md)。本文保留能力审计和历史边界说明；
+> 新的发布判定必须使用 `doc/release-test-catalog.yaml` 与最新执行记录。
+
 ## 当前结论
 
-当前代码基线是 `phase-3c-cluster-lifecycle-in-progress`：`upmctl` 已公开受限的
-`vm.start` Apply和Operation查询/恢复接口，并已实现普通WorkerR2
-`vm.stop`与`vm.restart`的受控执行闭环；固定拓扑 cluster Plan、TTY Approval、
-fresh Preflight及admission-only Apply也已实现。它仍不能被称为“完整的管理员日常
-运维 CLI”：cluster step executor/full verify、节点、Addon、verify/report和MCP
-仍未实现，且普通Worker lifecycle与cluster admission尚无授权真实E2E证据，不能误写成
-测试环境已验证能力。
+当前代码基线是 `phase-m1-environment-lifecycle`：`upmctl` 已公开受管环境接管、配置、VM/节点观察、Plan、Preflight、TTY Approval、Operation，以及 VM、cluster 和 node 的固定执行闭环；verify/report 是只读结果面。Addon、MCP、通用 VM create/destroy 和任意参数透传仍未开放。源码和 fixture 测试通过不等于远端真实破坏性 E2E 已完成，真实目标变更必须单独记录授权和证据。
 
 机器可读的命令、风险和用例清单见
 [cli-coverage-matrix.yaml](cli-coverage-matrix.yaml)。该矩阵区分“命令路径可用”
@@ -18,12 +16,15 @@ fresh Preflight及admission-only Apply也已实现。它仍不能被称为“完
 | --- | --- | --- |
 | `plan vm start` | 已实现 | 无；仅 `ACTION_REQUIRED` 写不可变 Plan |
 | `config init --non-interactive` / `config validate --file` | 已实现（静态配置切片） | 只创建指定的此前不存在0600配置文件；不访问workspace、不创建控制状态、不调用外部工具 |
-| `apply` | 已实现但严格受限 | 批准后的R1 `vm.start`，以及受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart` |
+| `apply` | 已实现但严格受限 | 批准后的 R1 `vm.start`、R2 Worker `vm.stop`/`vm.restart`、R3 cluster deploy/destroy/start/stop/restart，以及 R2 tail-worker node add/remove |
 | `operation get/cancel/resume` | 已实现但严格受限 | get无副作用；cancel仅在步骤开始前写终态；resume只重新观察且仅支持`vm.start`，lifecycle不支持resume |
 | `plan vm stop/restart` | 已实现，目标环境只读规划入口 | `ACTION_REQUIRED`本身不变更目标；仅eligible R2 Plan可在后续Approval、fresh READY和Apply后进入固定lifecycle workflow |
-| 直接 `vm start/stop/restart/ssh` | 未开放 | `UPMCTL_NOT_IMPLEMENTED` |
-| `plan cluster start/stop/restart` + cluster Approval | 已实现，R3 只读/TTY/admission 边界 | 不执行目标变更；已获批 Apply 持久化 Operation/Claim/journal 后以 `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED` 返回 `BLOCKED` |
-| cluster step executor/full verify、node/addon/verify/report | 未开放 | `UPMCTL_NOT_IMPLEMENTED` 或 capability unavailable |
+| 直接 `vm start/stop/restart` | 未开放 | `UPMCTL_NOT_IMPLEMENTED`；必须走 Plan/Approval/Apply |
+| `vm ssh` | 已实现，人类 TTY only | 只打开观察式 SSH，会校验受管运行中 VM；不接受机器输出或自动化 TTY |
+| `plan cluster deploy/destroy/start/stop/restart` + cluster Approval | 已实现，R3 固定执行闭环 | 仅固定 Vagrant workflow，逐步 postcondition 和 full verify 后才成功 |
+| `plan node add/remove` + Approval | 已实现，R2 固定尾 Worker 闭环 | 仅允许下一个或最高编号普通 Worker，串联 Vagrant/Kubespray/kubectl |
+| `node list/status`, `verify`, `report generate` | 已实现，只读 | 观察失败时返回结构化 findings 和 exit 3，不伪造成功 |
+| Addon、MCP、通用 VM create/destroy | 未开放 | `UPMCTL_NOT_IMPLEMENTED` 或 capability unavailable |
 
 `vm.stop`/`vm.restart`的lifecycle Plan达到`ACTION_REQUIRED`只表示不可变证据已固定，
 不代表已经停机或重启。受管libvirt普通Worker `k8s-3..k8s-8`的R2 Plan可在本地人类TTY
@@ -82,15 +83,38 @@ Approval、Preflight、Operation、前后 VM/libvirt/Kubernetes 身份摘要以�
 `UPMCTL_PLAN_ONLY_CAPABILITY`和零目标副作用。真实停止/重启只能在明确授权维护窗口的
 可恢复Worker上执行；在该证据存在前，不得声称测试环境E2E通过。
 
+### Kubernetes Worker node.add/node.remove
+
+`node.add` 和 `node.remove` 已在 `192.168.21.95` 对尾部 Worker `k8s-8` 完成独立
+真实 E2E，包含 Kubespray facts/scale/remove、drain、Vagrant/libvirt、Managed State
+和 Kubernetes Node 的前后证据；详见
+[`doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md`](../doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md)。
+当前支持边界仍是一次一台、连续下一个或最高编号普通 Worker；控制面、服务节点、
+任意节点名和不安全存储场景继续阻断。
+
+真实运行期间观察到一次只读 `operation get` 与 immutable control-state publication
+并发时的瞬时 `UPMCTL_OPERATION_INVALID`，随后重试成功；本地已增加 bounded retry
+和回归测试，修复制品的远端并发回归仍是发布前待办。
+
 ## 仍需完成的交付门禁
+
+固定拓扑 `cluster.destroy` 和 `cluster.deploy` 已在 192.168.21.95 完成真实清理、重建
+和最终健康验收，详见
+[`doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md`](../doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md)。
+部署完成瞬间的 `verify=BLOCKED`、Vagrant 探测不可用和后续顺序重试均已原样记录；只读
+等待不改变环境，最终交付仍以一致的 `status/vm list/node list/verify/report` 为准。
 
 1. 在专用测试环境完成R2 `vm.stop`和`vm.restart`的授权Apply、Operation查询、前后
    UUID/UID/InternalIP/boot ID/cordon/健康证据及失败边界验证；host-safe测试不能替代它。
 2. 保持R1 `vm.start`的授权Apply、Operation查询、失败恢复和
    前后身份/健康证据；host-safe 测试不能替代它。
-3. 继续保持direct VM、cluster executor/full verify、node、addon和任意参数透传的fail-closed测试；cluster admission需验证 Claim/Operation 持久化和 `sideEffectState=NOT_STARTED`。
-4. 使用disposable workspace或快照进行重复验收；`upmctl`没有reset/unadopt，
+3. 继续保持 direct VM、Addon、MCP 和任意参数透传的 fail-closed 测试；对尚未完成的 cluster
+   start/restart 验证 Claim、Operation、逐步 receipt、postcondition 和最终 Managed State
+   更新；`cluster.start` 已有 `PARTIAL` 证据，不得覆盖结论。
+4. 将 control-state 并发读写修复制品部署到测试主机，完成一次真实写入期间的
+   `operation get` 回归，并把结果追加到新的 test-run 记录；在此之前不把瞬时错误修复
+   宣称为远端发布证据。
+5. 使用disposable workspace或快照进行重复验收；`upmctl`没有reset/unadopt，
    不得在生产工作区直接删除 `.upmctl` 伪造初始状态。
 
-在上述门禁完成前，正确发布表述是“Phase 3a普通Worker lifecycle源代码实现、真实E2E待授权”，
-而不是“全部管理员运维能力已交付”或“真实停机/重启已验证”。
+正确发布表述应区分：本地代码/fixture 已通过；远端只读串联已通过；破坏性 cluster/node/VM E2E 是否执行必须按授权窗口和证据单独声明。

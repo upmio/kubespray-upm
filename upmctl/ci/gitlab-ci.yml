@@ -58,7 +58,12 @@ cli-contract:
 delivery-fixtures:
   stage: verify
   script:
-    - make test-delivery-validation test-cd-scripts
+    - make test-delivery-validation test-cd-scripts test-release-gate-docs
+
+release-gate-status:
+  stage: verify
+  script:
+    - make release-gate-status
 
 skill-static-contract:
   stage: verify

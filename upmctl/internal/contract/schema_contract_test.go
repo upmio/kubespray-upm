@@ -216,6 +216,15 @@ func TestPhase2b2aApprovalArtifactsConformToSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	validateDocument(t, "approval.schema.json", value)
+	autoValue, err := approval.NewTestAuto(candidate, approval.Actor{
+		Subject: "os-user:501", UID: "501", Username: "runner", Hostname: "test-runner",
+	}, approval.Presence{
+		Terminal: "test-automation", ChallengeDigest: "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+	}, "authorized automated test approval", "req-auto-contract", "0.1.0-test", approvedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "approval.schema.json", autoValue)
 
 	revokedAt := approvedAt.Add(time.Minute)
 	revocation, err := admission.NewApprovalRevocation(value, candidate, approval.Actor{
@@ -316,6 +325,41 @@ func TestPhase2b2b1OperationArtifactsConformToSchemas(t *testing.T) {
 	})
 }
 
+func TestEnvironmentOperationArtifactsConformToSchemas(t *testing.T) {
+	base := representativeOperation(t)
+	digest := contractDigest("a")
+	scope := "cluster.deploy:cluster"
+	operationID, err := admission.DeriveOperationID(base.PlanBinding.PlanID, base.ApprovalBinding.ApprovalID, base.EnvironmentBinding.EnvironmentID, upmoperation.ActionClusterDeploy, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := upmoperation.NewIntent(upmoperation.Operation{
+		OperationID: operationID, CreatedAt: operationContractTime.Format(time.RFC3339Nano), RequestID: "req-environment-operation-contract", CLIVersion: "0.1.0-test",
+		PlanBinding: base.PlanBinding, ApprovalBinding: base.ApprovalBinding, ClaimBinding: base.ClaimBinding, EnvironmentBinding: base.EnvironmentBinding,
+		Action: upmoperation.ActionClusterDeploy, Scope: scope,
+		Target: upmoperation.Target{Kind: "Cluster", Name: "cluster", Role: "cluster", VagrantMachine: "", LibvirtUUID: "", KubernetesNodeName: nil, KubernetesNodeUID: nil, InternalIP: "", InitialHealth: ""},
+		Basis:  upmplan.Basis{ConfigDigest: digest, ManagedStateDigest: digest, ObservedStateDigest: digest, InventoryDigest: digest}, Baseline: base.Baseline,
+		Fencing: base.Fencing,
+		Executor: upmoperation.Executor{EnvironmentBinding: &upmoperation.EnvironmentExecutionBinding{
+			VagrantExecutablePathDigest: digest, WorkspaceDigest: digest, RepositoryDigest: digest, EnvironmentPolicy: "CLEAN_ALLOWLIST_ENVIRONMENT_V1",
+			ProvisionExecutionTimeoutSec: 3600, CommandExecutionTimeoutSec: 1800, PostconditionTimeoutSec: 600,
+		}},
+		Workflow: []upmoperation.WorkflowStep{
+			{StepID: "environment-01", StepCode: upmoperation.StepCodeClusterProvision, CommandKind: upmoperation.CommandVagrantProvision, Resource: "cluster", RequiredReceipt: upmoperation.ReceiptCommand},
+			{StepID: "environment-02", StepCode: upmoperation.StepCodeEnvironmentVerify, CommandKind: upmoperation.CommandEnvironmentVerify, Resource: "cluster", RequiredReceipt: upmoperation.ReceiptCommand},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation.schema.json", value)
+	entry, err := upmoperation.NewJournalEntry(value, 1, 1, nil, operationContractTime.Add(time.Second), upmoperation.StepRunning{Type: upmoperation.PayloadStepRunning, StepID: "environment-02", StepCode: upmoperation.StepCodeEnvironmentVerify, StartedAt: operationContractTime.Add(time.Second).Format(time.RFC3339Nano)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation-journal-entry.schema.json", entry)
+}
+
 func TestPhase2b2b1SchemasRejectInvalidCombinations(t *testing.T) {
 	t.Run("operation rejects unknown fields and malformed identities", func(t *testing.T) {
 		for _, test := range []struct {
@@ -377,6 +421,21 @@ func TestPhase2b2b1SchemasRejectInvalidCombinations(t *testing.T) {
 			payload := value["payload"].(map[string]any)
 			payload["outcome"] = "TIMED_OUT"
 			assertSchemaRejects(t, "operation-journal-entry.schema.json", value)
+		})
+		t.Run("failed command summary is typed and absent for success", func(t *testing.T) {
+			failed := representativeCommandCompletedEntry(t)
+			payload := failed["payload"].(map[string]any)
+			payload["exitCode"] = float64(17)
+			payload["failureSummary"] = map[string]any{
+				"code": "COMMAND_EXIT_NONZERO", "message": "unable to connect to libvirt daemon",
+			}
+			validateDocument(t, "operation-journal-entry.schema.json", failed)
+
+			success := representativeCommandCompletedEntry(t)
+			success["payload"].(map[string]any)["failureSummary"] = map[string]any{
+				"code": "COMMAND_EXIT_NONZERO", "message": "the fixed command exited with a non-zero status",
+			}
+			assertSchemaRejects(t, "operation-journal-entry.schema.json", success)
 		})
 	})
 

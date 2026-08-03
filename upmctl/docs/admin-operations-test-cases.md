@@ -42,7 +42,7 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 | E. Plan | TC-PLAN-001..012 | NOOP、ACTION_REQUIRED、BLOCKED、持久化、读取、校验、漂移 |
 | F. Preflight/Approval | TC-APR-001..012 | 固定阻塞、人工审批、查询、撤销、五态、非TTY拒绝 |
 | G. 日志/安全/故障 | TC-OPS-001..014 | JSONL、权限、symlink、超时、依赖、支持包、恢复 |
-| H. 未实现能力 | TC-FUT-001..010 | Apply、VM变更、节点、集群、Addon、Operation、MCP |
+| H. 范围拒绝与未实现能力 | TC-FUT-001..010 | 直接 VM、Addon、MCP、越界 lifecycle 和任意参数透传 |
 
 ## 3. A — Release、安装、升级、回滚和卸载
 
@@ -124,8 +124,8 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 | --- | --- | --- | --- |
 | TC-CLI-001 | OPS-01 / `CURRENT_IMPLEMENTED` / P0 | 在无工作区目录运行 `help`、`--help`、`-h` 和四个帮助主题 | 全部纯文本 stdout、exit 0；不发现环境、不创建 `.upmctl`、默认不写日志。保存 stdout 和目录差异 |
 | TC-CLI-002 | OPS-01 / `CURRENT_REFUSAL_CONTRACT` / P1 | 运行未知 help topic | `UPMCTL_USAGE`、exit 2、stderr Error；不访问环境 |
-| TC-CLI-003 | OPS-01 / `CURRENT_IMPLEMENTED` / P0 | 在无环境目录运行 version/capabilities，分别使用 text/json/jsonl | exit 0；JSON envelope kind 分别为 Version/Capabilities；phase 为 `phase-2b2a-human-approval` |
-| TC-CLI-004 | OPS-01 / `CURRENT_IMPLEMENTED` / P0 | 检查 capabilities 全列表 | environment adopt、观察、Plan、Preflight、Approval、受限 Apply/Executor/VM mutate、cluster lifecycle admission 和 operation 为 available；cluster step executor/full verify、node scale、addon、MCP 为 false |
+| TC-CLI-003 | OPS-01 / `CURRENT_IMPLEMENTED` / P0 | 在无环境目录运行 version/capabilities，分别使用 text/json/jsonl | exit 0；JSON envelope kind 分别为 Version/Capabilities；phase 为 `phase-m1-environment-lifecycle` |
+| TC-CLI-004 | OPS-01 / `CURRENT_IMPLEMENTED` / P0 | 检查 capabilities 全列表 | environment、VM/node 观察、Plan/Preflight/Approval、VM/cluster/node Apply/Executor、verify/report 和 operation 为 available；Addon、MCP 为 false |
 | TC-CLI-005 | OPS-09 / `CURRENT_IMPLEMENTED` / P0 | 显式 requestId 运行成功命令 | stdout requestId 精确匹配；日志同 requestId 有 start/complete；stderr 为空 |
 | TC-CLI-006 | OPS-09 / `CURRENT_IMPLEMENTED` / P0 | 显式 requestId 运行错误命令 | stderr Error requestId 精确匹配；日志为 start/error，errorCode 与 envelope 一致；stdout 为空 |
 | TC-CLI-007 | OPS-10 / `CURRENT_REFUSAL_CONTRACT` / P0 | 测试未知 output、非正 timeout、缺参数、重复业务参数、非法 Node/Plan/Approval ID | `UPMCTL_USAGE`、exit 2；不得创建控制状态或调用外部命令 |
@@ -345,7 +345,7 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 
 - Story/Class/Priority/Level：OPS-12/13/14 / `CURRENT_REFUSAL_CONTRACT` + `V1_FUTURE_NOT_IMPLEMENTED` / P0 / E2E refusal
 - Steps：对`k8s-1`及R3 `k8s-2`执行plan vm stop/restart；执行plan cluster全部动作、plan node add/remove、plan addon install。
-- Expected：lifecycle前四条返回`kind=Plan`、`BLOCKED`、exit 0、无Plan/Operation/lock/Claim/目标环境变更；其余命令返回`UPMCTL_NOT_IMPLEMENTED`、exit 3。该用例不替代eligible `k8s-3..k8s-8`的R2 lifecycle正向E2E。
+- Expected：lifecycle越界目标返回`kind=Plan`、`BLOCKED`、exit 0、无Plan/Operation/lock/Claim/目标环境变更；Addon/直接 VM 等命令返回`UPMCTL_NOT_IMPLEMENTED`、exit 3。该用例不替代合法 VM/cluster/node 正向 E2E。
 - Evidence：每条 Error、运行日志、目录和现场差异。
 - Recovery：无；业务状态记 `NOT_APPLICABLE_CURRENT_PHASE`。
 
@@ -474,25 +474,25 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 | TC-OPS-013 | OPS-10 / `CURRENT_IMPLEMENTED` / P0 | 对经授权 vm.start Apply 后重新观察 | VM running、Node Ready、UUID/UID 不变；结果与 Operation 后置条件一致 |
 | TC-OPS-014 | OPS-09 / `CURRENT_IMPLEMENTED` / P0 | 运行 `validate-test-environment.sh` 的只读模式和可用时 include-plan 模式 | 返回 0 PASS、3 BLOCKED、1 FAIL、2 脚本错误契约正确；报告目录全新、权限安全、evidence hash 可验证 |
 
-## 10. H — V1 Future 未实现能力的拒绝测试
+## 10. H — M1 范围拒绝与未实现能力的测试
 
 以下用例的拒绝契约可以 PASS，但对应业务功能结果必须记录为 `NOT_APPLICABLE_CURRENT_PHASE`。
 
 | ID | Story | Command/Interface | Expected refusal and zero-side-effect proof |
 | --- | --- | --- | --- |
 | TC-FUT-001 | OPS-12 | 对`k8s-1`、R3 `k8s-2`或范围外vm.stop/vm.restart Plan调用`apply --plan-id ID` | 相应lifecycle capability/safety blocker、exit 3；无Claim/lock/Operation，VM不变 |
-| TC-FUT-002 | OPS-12 | `vm ssh`、任何直接 vm start/stop/restart 命令 | `UPMCTL_NOT_IMPLEMENTED`、exit 3；无 SSH、Vagrant/virsh 变更调用 |
+| TC-FUT-002 | OPS-12 | 任何直接 vm start/stop/restart 命令 | `UPMCTL_NOT_IMPLEMENTED`、exit 3；无 Vagrant/virsh 变更调用；`vm ssh` 另按人类 TTY 正向用例验证 |
 | TC-FUT-003 | OPS-12 | 范围外`plan vm stop/restart`的Approval/执行尝试 | Plan可生成但Preflight BLOCKED；grant/apply为相应lifecycle blocker、exit 3；无目标变更 |
-| TC-FUT-004 | OPS-14 | `plan cluster deploy/destroy` | `UPMCTL_NOT_IMPLEMENTED`、exit 3；集群和 VM 不变 |
-| TC-FUT-004A | OPS-14 | `plan cluster start/stop/restart`、TTY Approval、admission-only Apply | Plan/Approval/Preflight 可用；已获批 Apply 返回 `UPMCTL_CLUSTER_EXECUTOR_NOT_RELEASED`、exit 3，持久化 Operation/Claim/journal 但 `sideEffectState=NOT_STARTED`，集群和 VM 不变 |
-| TC-FUT-005 | OPS-13 | `node list/status` | `UPMCTL_NOT_IMPLEMENTED`、exit 3；不得冒充 kubectl Node 管理 |
-| TC-FUT-006 | OPS-13 | `plan node add/remove` | `UPMCTL_NOT_IMPLEMENTED`、exit 3；无 Vagrant/Kubespray/kubectl 调用，无节点变化 |
+| TC-FUT-004 | OPS-14 | `plan cluster deploy/destroy`、TTY Approval、Apply | 固定 R3 Plan/Approval/Preflight/Apply workflow；每一步必须有 Vagrant receipt 和 postcondition；当前为源代码已实现、真实破坏性E2E待授权，未获授权时记 BLOCKED/PENDING |
+| TC-FUT-004A | OPS-14 | `plan cluster start/stop/restart`、TTY Approval、Apply | 固定 R3 cluster workflow；逐节点 Operation journal 和 full verify；当前为源代码已实现、真实破坏性E2E待授权，未获授权时记 BLOCKED/PENDING |
+| TC-FUT-005 | OPS-13 | `node list/status` | kind NodeList/NodeStatus；只读观察和 findings 正确；不写状态 |
+| TC-FUT-006 | OPS-13 | `plan node add/remove`、TTY Approval、Apply | 固定 R2 尾 Worker workflow；Vagrant/Kubespray/kubectl receipt、postcondition 和 config/Managed State 更新；越界目标必须 BLOCKED |
 | TC-FUT-007 | OPS-14 | `plan addon install` | `UPMCTL_NOT_IMPLEMENTED`、exit 3；无 Helm/kubectl/legacy Shell 调用 |
 | TC-FUT-008 | OPS-14 | 未知 Operation ID、或不允许的 operation 参数 | 稳定 not-found/usage 拒绝；不得创建 operations 目录或 journal |
-| TC-FUT-009 | OPS-14 | `verify`、`report generate` | `UPMCTL_NOT_IMPLEMENTED`、exit 3；不伪造验证或报告成功 |
+| TC-FUT-009 | OPS-14 | `verify`、`report generate` | kind VerificationResult/Report；健康未知时结构化 BLOCKED + exit 3，不伪造成功 |
 | TC-FUT-010 | OPS-14 | MCP Server/接口探测 | capabilities 中 `mcp.server=false`；没有监听端口、daemon 或审批绕过接口 |
 
-每条用例都必须保存：命令、requestId、stdout/stderr、退出码、runtime JSONL、执行前后 `.upmctl` 树、Vagrant/libvirt/Kubernetes 快照。若任一未实现命令调用 legacy 脚本或底层变更工具，直接判定 P0 FAIL。
+每条用例都必须保存：命令、requestId、stdout/stderr、退出码、runtime JSONL、执行前后 `.upmctl` 树、Vagrant/libvirt/Kubernetes 快照。若任一未实现命令调用 legacy 脚本或底层变更工具，直接判定 P0 FAIL；破坏性正向用例必须保存授权记录和前后现场证据。
 
 ## 11. 管理员主流程验收场景
 
@@ -507,12 +507,12 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 7. 变更发起人执行 get/validate/preflight，确认 MISSING 且不会执行。
 8. 人类审批人 grant；其他操作者 get/list；再次 Preflight 确认 APPROVED / READY。
 9. 在明确变更授权下执行 vm.start Apply、operation get 和后置验证；或将本故事标记为 BLOCKED，不得代以底层命令。
-10. 在明确维护窗口授权时，以eligible普通Worker `k8s-3..k8s-8`验证R2 vm.stop/restart的Plan、Approval、READY、Apply、Operation与前后证据；未获授权时记为PENDING，不得改用底层命令。另以范围外lifecycle故事验证拒绝；节点、集群和Addon继续安全拒绝。
+10. 在明确维护窗口授权时，分别验证 eligible 普通 Worker `k8s-3..k8s-8` 的 R2 vm.stop/restart、固定 cluster workflow 和尾 Worker node add/remove 的 Plan、Approval、READY、Apply、Operation 与前后证据；未获授权时记为 PENDING，不得改用底层命令。另以越界 lifecycle、Addon 和 MCP 故事验证拒绝。
 11. 人类审批人 revoke 一个未 Claim 的独立 Plan；确认 REVOKED 且不可覆盖。
 12. 重新确认全部 VM/Node 基线，并收集 Operation、日志和报告证据。
-12. 收集支持包、验证 evidence SHA-256、卸载和重装 CLI，确认环境和审计状态保留。
+13. 收集支持包、验证 evidence SHA-256、卸载和重装 CLI，确认环境和审计状态保留。
 
-该主流程只有在1—12全部完成、无未知差异且所有人工步骤真实发生于本机控制TTY时，才可标记为Phase 3a受限管理员运维链路PASS。若R2 lifecycle E2E尚未获授权，只能报告其为PENDING；它仍不代表集群生命周期或节点扩缩可用。
+该主流程只有在1—12全部完成、无未知差异且所有人工步骤真实发生于本机控制 TTY 时，才可标记为 M1 管理员运维链路 PASS。任何未获授权的破坏性 E2E 只能报告为 PENDING；本地测试或只读串联不能替代该证据。
 
 ## 12. 缺陷严重度和复测
 

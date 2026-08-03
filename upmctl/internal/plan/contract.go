@@ -23,9 +23,77 @@ func ValidateActionContract(p Plan) error {
 		return validateVMLifecycleContract(p)
 	case ActionClusterStart, ActionClusterStop, ActionClusterRestart:
 		return validateClusterLifecycleContract(p)
+	case ActionClusterDeploy, ActionClusterDestroy, ActionNodeAdd, ActionNodeRemove, ActionNodeAddRecovery, ActionNodeRemoveRecovery:
+		return validateEnvironmentMutationContract(p)
 	default:
 		return fmt.Errorf("action %q with disposition %q is not supported by the current action contract", p.Action, p.Disposition)
 	}
+}
+
+// validateEnvironmentMutationContract is the closed M1 contract for cluster
+// provisioning/destruction and tail-worker scaling.  It intentionally keeps
+// the command sequence in the Plan model; the executor may only consume this
+// exact sequence and cannot accept caller supplied argv.
+func validateEnvironmentMutationContract(p Plan) error {
+	if p.Disposition != DispositionActionRequired || !digestPattern.MatchString(p.Basis.InventoryDigest) || p.Basis.DisruptionDigest != "" || p.Maintenance != nil {
+		return fmt.Errorf("environment mutation Plan has no closed target or evidence contract")
+	}
+	if (p.Action == ActionClusterDeploy || p.Action == ActionClusterDestroy) && (p.Target.Kind != "Cluster" || p.Target.Name != "cluster" || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster") {
+		return fmt.Errorf("cluster mutation target contract is invalid")
+	}
+	if (p.Action == ActionNodeAdd || p.Action == ActionNodeRemove || p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || p.RiskLevel != "R2" || p.ApprovalScope != p.Action+":"+p.Target.Name) {
+		return fmt.Errorf("node mutation target contract is invalid")
+	}
+	if (p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && !operationIDPattern.MatchString(p.RecoveryOfOperationID) {
+		return fmt.Errorf("node recovery must bind the interrupted Operation")
+	}
+	if len(p.Steps) == 0 || len(p.Steps) > 8 || p.Steps[0].Resource == "" {
+		return fmt.Errorf("environment mutation Plan has invalid steps")
+	}
+	wantCodes := map[string][][]string{
+		ActionClusterDeploy:      {{"VAGRANT_UP_PROVISION", "VERIFY_CLUSTER"}},
+		ActionClusterDestroy:     {{"VAGRANT_DESTROY_CLUSTER", "VERIFY_CLUSTER_ABSENT"}},
+		ActionNodeAdd:            {{"VAGRANT_UP_NO_PROVISION", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "VERIFY_NODE_ADD"}},
+		ActionNodeRemove:         {{"KUBECTL_DRAIN_NODE", "KUBESPRAY_REMOVE_NODE", "VAGRANT_DESTROY_NODE", "VERIFY_NODE_REMOVE"}},
+		ActionNodeAddRecovery:    {{"VAGRANT_DESTROY_NODE_RECOVERY", "VERIFY_NODE_ADD_RECOVERY"}},
+		ActionNodeRemoveRecovery: {{"RECONCILE_NODE_REMOVE_TOPOLOGY", "VERIFY_NODE_REMOVE_RECOVERY"}},
+	}
+	if p.Action == ActionNodeAddRecovery {
+		wantCodes[p.Action] = nil
+		if len(p.Steps) == 2 {
+			wantCodes[p.Action] = [][]string{{"VAGRANT_DESTROY_NODE_RECOVERY", "VERIFY_NODE_ADD_RECOVERY"}}
+		} else if len(p.Steps) == 3 {
+			wantCodes[p.Action] = [][]string{{"KUBESPRAY_REMOVE_NODE", "VAGRANT_DESTROY_NODE_RECOVERY", "VERIFY_NODE_ADD_RECOVERY"}}
+		}
+	}
+	variants, ok := wantCodes[p.Action]
+	if !ok {
+		return fmt.Errorf("environment mutation Plan step count is invalid")
+	}
+	var want []string
+	for _, candidate := range variants {
+		if len(candidate) == len(p.Steps) {
+			want = candidate
+			break
+		}
+	}
+	if len(want) == 0 {
+		return fmt.Errorf("environment mutation Plan step count is invalid")
+	}
+	for index, code := range want {
+		step := p.Steps[index]
+		if step.ID != fmt.Sprintf("%s-%02d", p.Action, index+1) || step.Code != code || len(step.Postconditions) == 0 || len(step.AcceptanceRefs) == 0 {
+			return fmt.Errorf("environment mutation Plan step %d is invalid", index+1)
+		}
+		if p.Action == ActionClusterDeploy || p.Action == ActionClusterDestroy {
+			if step.Resource != "cluster" {
+				return fmt.Errorf("cluster mutation step resource is invalid")
+			}
+		} else if step.Resource != p.Target.Name {
+			return fmt.Errorf("node mutation step resource does not match target")
+		}
+	}
+	return nil
 }
 
 func validateClusterLifecycleContract(p Plan) error {

@@ -16,11 +16,13 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/admission"
 	upmapproval "github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	"github.com/upmio/kubespray-upm/upmctl/internal/buildinfo"
+	"github.com/upmio/kubespray-upm/upmctl/internal/clusterhealth"
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
 	upmdigest "github.com/upmio/kubespray-upm/upmctl/internal/digest"
 	upmdisruption "github.com/upmio/kubespray-upm/upmctl/internal/disruption"
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/clustervagrant"
+	getenvironment "github.com/upmio/kubespray-upm/upmctl/internal/executor/environment"
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/kubectlmaintenance"
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/vmstart"
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/vmstop"
@@ -32,7 +34,9 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
 	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
 	upmstatus "github.com/upmio/kubespray-upm/upmctl/internal/status"
+	"github.com/upmio/kubespray-upm/upmctl/internal/terminal"
 	upmtopology "github.com/upmio/kubespray-upm/upmctl/internal/topology"
+	"github.com/upmio/kubespray-upm/upmctl/internal/vagrantlock"
 	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
 )
 
@@ -63,9 +67,11 @@ type Service struct {
 	vmStart               *vmstart.Executor
 	vmStop                *vmstop.Executor
 	clusterVagrant        *clustervagrant.Executor
+	environmentExecutor   *getenvironment.Executor
 	kubectlMaintenance    *kubectlmaintenance.Executor
 	vagrantExecutable     string
 	kubectlExecutable     string
+	ansibleExecutable     string
 	disruptionChecker     *upmdisruption.Checker
 	observe               func(context.Context, upmcontext.Deployment, upmconfig.Config) (vm.List, error)
 	postcondition         func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.Machine) postconditionEvidence
@@ -74,6 +80,15 @@ type Service struct {
 	postconditionTimeout  time.Duration
 	postconditionInterval time.Duration
 	mutationEnv           func() (vmstart.Environment, error)
+	clusterNodeHealth     func(context.Context, upmcontext.Deployment, upmconfig.Config, string) postconditionEvidence
+	clusterVerify         func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence
+	// environmentVerify is the final read-only health boundary for the
+	// environment workflows.  VM/Node identity is observed by the normal
+	// environment runtime; this callback adds the cluster-wide CNI and
+	// critical-DaemonSet proof required before a deploy/add/remove Operation
+	// can be marked successful.
+	environmentVerify func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.List) postconditionEvidence
+	interactiveSSH    func(context.Context, string, string, string, []string) error
 }
 
 type ConfigValidation struct {
@@ -83,23 +98,102 @@ type ConfigValidation struct {
 }
 
 func New(commandRunner runner.Runner) *Service {
-	vmService := vm.NewService(commandRunner)
-	executor, _ := vmstart.New(commandRunner)
-	stopExecutor, _ := vmstop.New(commandRunner)
-	clusterExecutor, _ := clustervagrant.New(commandRunner)
-	maintenanceExecutor, _ := kubectlmaintenance.New(commandRunner)
+	return newService(commandRunner, false)
+}
+
+// NewProduction is the CLI constructor.  In addition to the mutation
+// executors' absolute paths, it binds the read-only VM observer to canonical
+// Vagrant, virsh, and kubectl paths so a service launched by ssh/systemd/CI
+// cannot silently observe a different PATH (or fail only during preflight).
+func NewProduction(commandRunner runner.Runner) *Service {
+	return newService(commandRunner, true)
+}
+
+func newService(commandRunner runner.Runner, production bool) *Service {
 	vagrantExecutable, _ := resolveExecutable("vagrant")
 	kubectlExecutable, _ := resolveExecutable("kubectl")
+	ansibleExecutable, _ := resolveExecutable("ansible-playbook")
+	virshExecutable, _ := resolveExecutable("virsh")
+	// Vagrant/libvirt does not reliably support concurrent entry into one
+	// workspace. The same wrapper is used by every mutation executor; VM
+	// observation holds a larger coherent window through the same context.
+	vagrantRunner := vagrantlock.NewSerializingRunner(commandRunner)
+	var vmService *vm.Service
+	if production {
+		vmService = vm.NewServiceWithExecutables(vagrantRunner, vagrantExecutable, virshExecutable, kubectlExecutable)
+	} else {
+		vmService = vm.NewService(vagrantRunner)
+	}
+	executor, _ := vmstart.New(vagrantRunner)
+	stopExecutor, _ := vmstop.New(vagrantRunner)
+	clusterExecutor, _ := clustervagrant.New(vagrantRunner)
+	environmentExecutor, _ := getenvironment.New(vagrantRunner)
+	maintenanceExecutor, _ := kubectlmaintenance.New(commandRunner)
 	disruptionChecker, _ := upmdisruption.New(commandRunner)
+	interactiveVagrantSSH := func(ctx context.Context, executable, workspace, node string, environment []string) error {
+		return vagrantlock.WithWorkspace(ctx, workspace, func(lockedContext context.Context) error {
+			return terminal.RunVagrantSSH(lockedContext, executable, workspace, node, environment)
+		})
+	}
 	service := &Service{
-		vm: vmService, commandRunner: commandRunner, vmStart: executor, vmStop: stopExecutor, clusterVagrant: clusterExecutor, kubectlMaintenance: maintenanceExecutor,
-		vagrantExecutable: vagrantExecutable, kubectlExecutable: kubectlExecutable, disruptionChecker: disruptionChecker,
-		mutationEnv:      hostMutationEnvironment,
+		vm: vmService, commandRunner: commandRunner, vmStart: executor, vmStop: stopExecutor, clusterVagrant: clusterExecutor, environmentExecutor: environmentExecutor, kubectlMaintenance: maintenanceExecutor,
+		vagrantExecutable: vagrantExecutable, kubectlExecutable: kubectlExecutable, ansibleExecutable: ansibleExecutable, disruptionChecker: disruptionChecker,
+		mutationEnv: hostMutationEnvironment, interactiveSSH: interactiveVagrantSSH,
 		postconditionNow: time.Now, postconditionWait: waitContext,
 		postconditionTimeout: defaultVerifyTimeout, postconditionInterval: 5 * time.Second,
 	}
 	service.observe = vmService.List
 	service.postcondition = unavailablePostconditionEvidence
+	if checker, err := clusterhealth.New(commandRunner); err == nil && kubectlExecutable != "" {
+		service.clusterNodeHealth = func(ctx context.Context, deployment upmcontext.Deployment, config upmconfig.Config, node string) postconditionEvidence {
+			result, checkErr := checker.CheckNode(ctx, clusterhealth.NodeRequest{KubectlExecutable: kubectlExecutable, Kubeconfig: deployment.Kubeconfig, Node: node, CriticalDaemonSets: requiredCriticalDaemonSets(config), Timeout: 30 * time.Second})
+			codes := make([]string, 0, len(result.Findings)+1)
+			for _, finding := range result.Findings {
+				codes = append(codes, finding.Code)
+			}
+			if checkErr != nil && len(codes) == 0 {
+				codes = append(codes, "UPMCTL_CLUSTER_NODE_HEALTH_OBSERVATION_FAILED")
+			}
+			cni, daemons := result.CNIHealthy, result.CriticalDaemonSetsHealthy
+			return postconditionEvidence{CNIHealthy: &cni, CriticalDaemonSetsHealthy: &daemons, Complete: checkErr == nil && result.Complete, Codes: codes}
+		}
+		service.clusterVerify = func(ctx context.Context, runtime clusterRuntime, intent operation.Operation) clusterVerifyEvidence {
+			result, checkErr := checker.CheckCluster(ctx, clusterhealth.ClusterRequest{KubectlExecutable: kubectlExecutable, Kubeconfig: runtime.Deployment.Kubeconfig, Nodes: managedClusterNodes(runtime.Observed), CriticalDaemonSets: requiredCriticalDaemonSets(runtime.Config), Timeout: 2 * time.Minute})
+			return clusterVerifyEvidence{Complete: checkErr == nil && result.Complete, Codes: clusterHealthFindingCodes(result.Findings)}
+		}
+		service.environmentVerify = func(ctx context.Context, deployment upmcontext.Deployment, config upmconfig.Config, observed vm.List) postconditionEvidence {
+			// The environment workflow can reach its final verify step before
+			// Managed State is rebound (cluster.deploy).  Use the immutable
+			// configured topology rather than the transient managed flag so the
+			// health query still covers every expected Node.
+			nodes := make([]string, 0, len(config.ExpectedNodes()))
+			for _, node := range config.ExpectedNodes() {
+				nodes = append(nodes, node.Name)
+			}
+			result, checkErr := checker.CheckCluster(ctx, clusterhealth.ClusterRequest{KubectlExecutable: kubectlExecutable, Kubeconfig: deployment.Kubeconfig, Nodes: nodes, CriticalDaemonSets: requiredCriticalDaemonSets(config), Timeout: 2 * time.Minute})
+			codes := clusterHealthFindingCodes(result.Findings)
+			if checkErr != nil && len(codes) == 0 {
+				codes = append(codes, "UPMCTL_ENVIRONMENT_HEALTH_OBSERVATION_FAILED")
+			}
+			cni, daemons := result.CNIHealthy, result.CriticalDaemonSetsHealthy
+			return postconditionEvidence{CNIHealthy: &cni, CriticalDaemonSetsHealthy: &daemons, Complete: checkErr == nil && result.Complete, Codes: codes}
+		}
+	}
+	if service.clusterNodeHealth == nil {
+		service.clusterNodeHealth = func(context.Context, upmcontext.Deployment, upmconfig.Config, string) postconditionEvidence {
+			return postconditionEvidence{Complete: false, Codes: []string{"UPMCTL_CLUSTER_NODE_HEALTH_UNAVAILABLE"}}
+		}
+	}
+	if service.clusterVerify == nil {
+		service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+			return clusterVerifyEvidence{Complete: false, Codes: []string{"UPMCTL_CLUSTER_FULL_VERIFY_UNAVAILABLE"}}
+		}
+	}
+	if service.environmentVerify == nil {
+		service.environmentVerify = func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.List) postconditionEvidence {
+			return postconditionEvidence{Complete: false, Codes: []string{"UPMCTL_ENVIRONMENT_HEALTH_OBSERVATION_UNAVAILABLE"}}
+		}
+	}
 	if checker, err := nodehealth.New(commandRunner); err == nil {
 		if kubectlExecutable != "" {
 			service.postcondition = func(ctx context.Context, deployment upmcontext.Deployment, config upmconfig.Config, machine vm.Machine) postconditionEvidence {
@@ -167,30 +261,40 @@ func (s *Service) Version() buildinfo.Info {
 
 func (s *Service) Capabilities() Capabilities {
 	return Capabilities{
-		Phase: "phase-3c-cluster-lifecycle-in-progress",
+		Phase: "phase-m1-environment-lifecycle",
 		Capabilities: []Capability{
 			{Name: "environment.adopt", Available: true, Description: "safely adopt an existing legacy libvirt Vagrant workspace without executing it"},
 			{Name: "context.discover", Available: true, Description: "discover repository and deployment workspace"},
+			{Name: "config.init", Available: true, Description: "interactively create a validated digest-bound environment configuration"},
 			{Name: "config.validate", Available: true, Description: "parse and validate the supported config.rb subset without executing Ruby"},
 			{Name: "status", Available: true, Description: "aggregate context, config and managed VM observed state"},
 			{Name: "vm.observe.basic", Available: true, Description: "list and query VM state for digest-bound managed workspaces"},
 			{Name: "vm.observe.full", Available: true, Description: "correlate topology, identity, IP, resources, disks and SSH endpoint metadata"},
 			{Name: "vm.inspect", Available: true, Description: "return the complete Phase 1b read-only VM inspection"},
+			{Name: "vm.ssh", Available: true, Description: "open a human-only interactive SSH session to an observed managed running VM"},
+			{Name: "node.observe", Available: true, Description: "list and inspect Kubernetes node projections correlated with VM observations"},
 			{Name: "plan.vm.start", Available: true, Description: "create an immutable VM start plan for later admission"},
 			{Name: "plan.vm.stop", Available: true, Description: "create an immutable Phase 3a ordinary-Worker VM stop Plan with inventory and disruption evidence"},
 			{Name: "plan.vm.restart", Available: true, Description: "create an immutable Phase 3a ordinary-Worker VM restart Plan with inventory, disruption and boot-ID evidence"},
-			{Name: "plan.cluster.lifecycle", Available: true, Description: "create immutable fixed-topology R3 cluster start, stop, or restart Plans; human Approval, read-only Preflight, and admission-only Apply are available; VM/Kubernetes execution is not released"},
+			{Name: "plan.cluster.lifecycle", Available: true, Description: "create immutable fixed-topology R3 cluster start, stop, or restart Plans"},
+			{Name: "plan.cluster.deploy-destroy", Available: true, Description: "create immutable R3 cluster deploy or destroy Plans"},
+			{Name: "plan.node.add-remove", Available: true, Description: "create immutable R2 tail-worker add or remove Plans, one node per Plan"},
+			{Name: "plan.node.recover-add", Available: true, Description: "create a new audited cleanup Plan for a terminal partial/interrupted node.add Operation"},
+			{Name: "plan.node.recover-remove", Available: true, Description: "create an audited topology repair Plan for a terminal partial/interrupted node.remove Operation"},
 			{Name: "plan.get", Available: true, Description: "read and inspect an immutable persisted Plan"},
 			{Name: "plan.validate", Available: true, Description: "validate Plan integrity, expiry and local workspace bindings"},
 			{Name: "preflight.plan", Available: true, Description: "re-observe read-only state and report current Apply readiness"},
-			{Name: "plan.apply", Available: true, Description: "apply an approved ordinary-Worker vm.start, vm.stop, or vm.restart Plan through fixed executors"},
-			{Name: "approval.manage", Available: true, Description: "prepare, grant, inspect, list and revoke immutable local human approval evidence; R3 cluster Approval is audit-only until its executor is delivered"},
+			{Name: "plan.apply", Available: true, Description: "apply an approved Plan through fixed Vagrant/Kubespray/Kubernetes executors"},
+			{Name: "approval.manage", Available: true, Description: "prepare, grant, inspect, list and revoke immutable approval evidence; normal grant is human-TTY and tagged test candidates may use the explicit audited test-auto path"},
+			{Name: "approval.test-auto", Available: upmapproval.TestAutoApprovalBuildEnabled, Description: "test-only non-interactive Approval path; requires the upmctl_test build tag, exact environment authorization, and a private runtime log"},
 			{Name: "operation.get", Available: true, Description: "strictly rebuild and inspect an immutable Operation journal"},
 			{Name: "operation.manage", Available: true, Description: "cancel before step start; observation-resume is limited to vm.start and lifecycle workflows never replay"},
 			{Name: "executor.vm.start", Available: true, Description: "start an existing stopped ordinary Worker without provisioning"},
 			{Name: "vm.mutate", Available: true, Description: "limited to approved ordinary-Worker vm.start and Phase 3a vm.stop/vm.restart workflows"},
-			{Name: "cluster.deploy", Available: false, Description: "planned for a later phase"},
-			{Name: "node.scale", Available: false, Description: "planned for a later phase"},
+			{Name: "cluster.deploy", Available: true, Description: "provision or destroy the fixed libvirt cluster through Vagrant and postcondition verification"},
+			{Name: "node.scale", Available: true, Description: "add the next or remove the highest ordinary Worker through Vagrant and Kubespray"},
+			{Name: "verify", Available: true, Description: "run bounded read-only VM and Kubernetes cluster health verification"},
+			{Name: "report.generate", Available: true, Description: "generate a current-state operational report from verification evidence"},
 			{Name: "addon.manage", Available: false, Description: "planned for a later phase"},
 			{Name: "mcp.server", Available: false, Description: "V1 reserves the adapter contract only"},
 		},
@@ -331,8 +435,32 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 	if deployment.ConfigFile != "" {
 		validation = upmconfig.ParseFile(deployment.ConfigFile)
 	}
-	if deployment.Managed && deployment.Trust == upmcontext.TrustManagedValid && validation.Safe && validation.Valid && validation.Complete {
-		observed, err := s.vm.List(ctx, deployment, validation.Config)
+	// node.remove.recover is the one deliberately narrow exception to the
+	// normal Managed Environment discovery gate.  Its admitted boundary is
+	// precisely a terminal node.remove VM destroy where the source config has
+	// moved to the lower topology while Managed State still contains the old
+	// tail identity.  context.Discover therefore (correctly) reports
+	// INVALID_MANAGED until the recovery Plan publishes the allowlisted
+	// inventory/config/state repair.  Read only preflight may still use the
+	// structurally valid state snapshot and the Plan environment ID; no other
+	// action is allowed to enter this path.
+	recoveryRuntime, recoveryPreflightErr := environmentRuntime{}, (*Error)(nil)
+	isNodeRemoveRecovery := candidate.Action == upmplan.ActionNodeRemoveRecovery
+	if isNodeRemoveRecovery {
+		recoveryRuntime, recoveryPreflightErr = s.nodeRemoveRecoveryRuntimeObservation(ctx, deployment, candidate, false)
+		if recoveryPreflightErr != nil {
+			return readiness.PreflightResult{}, recoveryPreflightErr
+		}
+		current = nodeRemoveRecoveryCurrentState(recoveryRuntime)
+		current.ObservedStateDigest = recoveryRuntime.Digest
+		current.ObservedStateStatus = readiness.StateValid
+		current.ObservedStateSafe = nodeRemoveRecoveryObservationSafe(recoveryRuntime, candidate)
+		clusterState = clusterPreflightState(recoveryRuntime.Deployment.Workspace, recoveryRuntime.Config, candidate, recoveryRuntime.Observed)
+	} else if deployment.Managed && deployment.Trust == upmcontext.TrustManagedValid && validation.Safe && validation.Valid && validation.Complete {
+		// Use the Application Service observation seam. Production initializes it
+		// to vm.Service.List, while tests can supply a deterministic read-only
+		// observation without changing the preflight contract.
+		observed, err := s.observe(ctx, deployment, validation.Config)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return readiness.PreflightResult{}, &Error{Code: "UPMCTL_INTERRUPTED", Message: err.Error(), Remediation: "rerun preflight with a longer --timeout", ExitCode: 6}
@@ -346,6 +474,36 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 		current.ObservedStateDigest = observedDigest
 		current.ObservedStateStatus = readiness.StateValid
 		current.ObservedStateSafe = observedStateSafe(observed)
+		if candidate.Action == upmplan.ActionClusterDestroy && failedDeployResidualDestroySafe(environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed}) {
+			// See failedDeployResidualDestroySafe: a complete live
+			// Vagrant/libvirt identity proof is sufficient for the one fixed
+			// cleanup workflow when Kubernetes never became available during a
+			// failed deploy. Approval must see the same narrow exception as Apply;
+			// otherwise an administrator cannot enter the audited recovery path.
+			current.ObservedStateSafe = true
+		}
+		// A fully stopped cluster is the intentional boundary for
+		// cluster.start.  Its Kubernetes API and per-node Kubernetes
+		// observations are necessarily unavailable, so the generic running
+		// cluster safety predicate would reject the very baseline that the
+		// start Plan is meant to restore.  Keep the exception narrow: the
+		// aggregate cluster preflight must first prove a uniform STOPPED state
+		// and the dedicated cluster predicate must accept the Vagrant/libvirt
+		// identities and negative probes.  All other actions remain fail-closed
+		// on the generic observed-state predicate above.
+		if candidate.Action == upmplan.ActionClusterStart {
+			clusterState = clusterPreflightState(deployment.Workspace, validation.Config, candidate, observed)
+			if clusterState.PowerState == "STOPPED" && clusterState.PowerStateSafe && clusterObservationSafe(candidate.Action, observed, clusterState.PowerState) {
+				current.ObservedStateSafe = true
+			}
+		}
+		if candidate.Action == upmplan.ActionClusterDeploy && emptyDeployBaselineSafe(observed) {
+			// A destroyed workspace is represented by config-declared
+			// not_created placeholders, missing Vagrant identities and an
+			// unavailable Kubernetes API.  That is a safe deploy baseline even
+			// though it is not a healthy running-cluster observation.
+			current.ObservedStateSafe = true
+		}
 		if candidate.Action == upmplan.ActionVMStop || candidate.Action == upmplan.ActionVMRestart {
 			admission, lifecycleErr := s.verifyLifecycleAdmission(ctx, deployment, validation.Config, candidate, observed)
 			// A lifecycle admission failure is an expected, operator-actionable
@@ -357,8 +515,10 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 			}
 			lifecycleState = lifecyclePreflightState(admission, lifecycleErr)
 		}
-		if clusterApprovalCandidate(candidate) {
-			clusterState = clusterPreflightState(deployment.Workspace, validation.Config, candidate, observed)
+		if environmentApprovalCandidate(candidate) {
+			if clusterState == nil {
+				clusterState = clusterPreflightState(deployment.Workspace, validation.Config, candidate, observed)
+			}
 		}
 	}
 
@@ -368,10 +528,24 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 	if finalErr != nil {
 		return readiness.PreflightResult{}, finalErr
 	}
-	finalLocal := localCurrentState(finalDeployment)
-	current.EnvironmentID = finalLocal.EnvironmentID
-	current.ConfigDigest, current.ConfigStatus = finalLocal.ConfigDigest, finalLocal.ConfigStatus
-	current.ManagedStateDigest, current.ManagedStateStatus = finalLocal.ManagedStateDigest, finalLocal.ManagedStateStatus
+	if isNodeRemoveRecovery {
+		// Re-read the source bindings through the same narrow recovery reader at
+		// the end of preflight.  This preserves fail-closed digest comparison if
+		// config/state changes while the read-only observation is in flight,
+		// without requiring the ordinary discovery trust bit to be valid.
+		finalRecovery, recoveryErr := nodeRemoveRecoveryLocalCurrentState(finalDeployment)
+		if recoveryErr != nil {
+			return readiness.PreflightResult{}, recoveryErr
+		}
+		current.EnvironmentID = finalRecovery.EnvironmentID
+		current.ConfigDigest, current.ConfigStatus = finalRecovery.ConfigDigest, finalRecovery.ConfigStatus
+		current.ManagedStateDigest, current.ManagedStateStatus = finalRecovery.ManagedStateDigest, finalRecovery.ManagedStateStatus
+	} else {
+		finalLocal := localCurrentState(finalDeployment)
+		current.EnvironmentID = finalLocal.EnvironmentID
+		current.ConfigDigest, current.ConfigStatus = finalLocal.ConfigDigest, finalLocal.ConfigStatus
+		current.ManagedStateDigest, current.ManagedStateStatus = finalLocal.ManagedStateDigest, finalLocal.ManagedStateStatus
+	}
 	finalPlan, appErr := readStoredPlan(deployment.Workspace, planID)
 	if appErr != nil {
 		return readiness.PreflightResult{}, appErr
@@ -390,7 +564,7 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 	}
 	return readiness.BuildPreflight(readiness.PreflightInput{
 		Plan: candidate, Now: checkedAt, Current: current, ApprovalStatus: approvalStatus,
-		ExecutorAvailable: phase2b2b1WorkerStart(candidate) || phase3aLifecycleExecutionCandidate(candidate), ConcurrencyAvailable: true,
+		ExecutorAvailable: phase2b2b1WorkerStart(candidate) || phase3aLifecycleExecutionCandidate(candidate) || clusterApprovalCandidate(candidate) || environmentExecutionCandidate(candidate), ConcurrencyAvailable: true,
 		AdmissionStatus: admissionStatus, OperationStatus: operationStatus, Maintenance: lifecycleState, Cluster: clusterState,
 	}), nil
 }
@@ -401,7 +575,15 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 // complete VM identity set independently.
 func clusterPreflightState(workspace string, config upmconfig.Config, candidate upmplan.Plan, observed vm.List) *readiness.ClusterCurrentState {
 	result := &readiness.ClusterCurrentState{InventoryStatus: readiness.StateUnavailable}
-	inventoryResult, err := upminventory.Load(workspace, lifecycleExpectedNodeNames(config))
+	var inventoryResult upminventory.Result
+	var err error
+	if candidate.Action == upmplan.ActionNodeAddRecovery {
+		inventoryResult, err = loadNodeAddRecoveryInventory(workspace, lifecycleExpectedNodeNames(config), candidate.Target.Name)
+	} else if candidate.Action == upmplan.ActionNodeRemoveRecovery {
+		inventoryResult, err = loadNodeRemoveRecoveryInventory(workspace, lifecycleExpectedNodeNames(config), candidate.Target.Name)
+	} else {
+		inventoryResult, err = upminventory.Load(workspace, lifecycleExpectedNodeNames(config))
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, upminventory.ErrInvalid), errors.Is(err, upminventory.ErrUnsafe):
@@ -418,8 +600,30 @@ func clusterPreflightState(workspace string, config upmconfig.Config, candidate 
 		return result
 	}
 	result.TopologySafe = true
-	result.PowerState = clusterPowerState(observed, binding)
-	result.PowerStateSafe = result.PowerState == "RUNNING" || result.PowerState == "STOPPED"
+	if candidate.Action == upmplan.ActionClusterDeploy && emptyDeployBaselineSafe(observed) {
+		result.PowerState = "EMPTY"
+		result.PowerStateSafe = true
+		return result
+	}
+	if candidate.Action == upmplan.ActionClusterDestroy || candidate.Action == upmplan.ActionNodeAddRecovery {
+		// Destroy is the explicit cleanup boundary for a degraded or partial
+		// environment Operation. It must still prove every bound identity and
+		// a valid Vagrant/libvirt power state for every machine, but a mixed
+		// running/stopped topology is an expected recovery state and must not
+		// make cleanup impossible. node.add recovery shares this cleanup-only
+		// power predicate because a partial Worker may be RUNNING_DEGRADED.
+		result.PowerState = environmentPowerState(observed, binding)
+		result.PowerStateSafe = environmentPowerStateSafeForDestroy(observed, binding)
+	} else if candidate.Action == upmplan.ActionNodeRemoveRecovery {
+		// The recovery inventory intentionally still contains the removed tail
+		// until the admitted reconcile step publishes the reduced topology.  Its
+		// absence is therefore safe and must not be evaluated as a live bound VM.
+		result.PowerState = "RECOVERY"
+		result.PowerStateSafe = nodeRemoveRecoveryPowerStateSafe(observed, binding, candidate.Target.Name)
+	} else {
+		result.PowerState = clusterPowerState(observed, binding)
+		result.PowerStateSafe = result.PowerState == "RUNNING" || result.PowerState == "STOPPED"
+	}
 	if !result.PowerStateSafe {
 		result.FailureCode = readiness.CodeClusterPowerState
 	}
@@ -580,6 +784,130 @@ func observedStateSafe(observed vm.List) bool {
 	return true
 }
 
+// nodeRemoveRecoveryLocalCurrentState reads only the structurally valid
+// Managed Environment snapshot and the current config file.  It intentionally
+// does not require context.Discover's source-file digest trust bit: that bit
+// is the stale witness repaired by the recovery workflow itself.  The helper
+// is private to node.remove.recover preflight/approval and must not be reused
+// by ordinary plans.
+func nodeRemoveRecoveryLocalCurrentState(deployment upmcontext.Deployment) (readiness.CurrentState, *Error) {
+	result := readiness.CurrentState{ConfigStatus: readiness.StateUnavailable, ManagedStateStatus: readiness.StateUnavailable, ObservedStateStatus: readiness.StateUnavailable}
+	if deployment.Workspace == "" || deployment.ConfigFile == "" || deployment.StateFile == "" {
+		return result, applyError("UPMCTL_WORKSPACE_NOT_FOUND", "node.remove recovery requires an explicit deployment workspace", "pass the exact recovery workspace", 3)
+	}
+	state, err := managedenv.NewStore(deployment.Workspace).Read()
+	if err != nil {
+		return result, applyError("UPMCTL_MANAGED_STATE_INVALID", err.Error(), "restore a structurally valid Managed State snapshot before recovery", 3)
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	if !validation.Safe || !validation.Valid || !validation.Complete {
+		return result, applyError("UPMCTL_CONFIG_INVALID", "config.rb is not safe and complete during node.remove recovery preflight", "repair config.rb before continuing", 3)
+	}
+	digest, err := managedStateDigest(deployment.StateFile)
+	if err != nil {
+		return result, applyError("UPMCTL_MANAGED_STATE_INVALID", err.Error(), "restore the bound Managed State file before recovery", 3)
+	}
+	result.EnvironmentID = state.EnvironmentID
+	result.ConfigDigest, result.ConfigStatus = validation.Digest, readiness.StateValid
+	result.ManagedStateDigest, result.ManagedStateStatus = digest, readiness.StateValid
+	return result, nil
+}
+
+func nodeRemoveRecoveryCurrentState(runtime environmentRuntime) readiness.CurrentState {
+	result, _ := nodeRemoveRecoveryLocalCurrentState(runtime.Deployment)
+	return result
+}
+
+// nodeRemoveRecoveryObservationSafe proves the exact read-only boundary that
+// a topology repair may consume: the current topology remains fully bound and
+// healthy, the removed tail is absent (or an explicit not-created placeholder),
+// and no unexpected/duplicate/invalid source finding exists.  A missing target
+// is expected here; treating it as the generic MISSING health would make the
+// only supported repair path impossible.
+func nodeRemoveRecoveryObservationSafe(runtime environmentRuntime, candidate upmplan.Plan) bool {
+	observed := runtime.Observed
+	if observed.Sources.Vagrant != "observed" || observed.Sources.Libvirt != "observed" || observed.Sources.KubernetesAPI != "reachable" {
+		return false
+	}
+	for _, finding := range observed.Findings {
+		if strings.Contains(finding.Code, "UNEXPECTED") || strings.Contains(finding.Code, "DUPLICATE") || strings.Contains(finding.Code, "INVALID") || strings.Contains(finding.Code, "UNAVAILABLE") {
+			return false
+		}
+	}
+	targetFound := false
+	for _, machine := range observed.Machines {
+		if machine.Name == candidate.Target.Name {
+			targetFound = true
+			// The stale Managed State UUID may still be projected for the
+			// removed tail.  It is not a live identity unless the current
+			// libvirt/Vagrant/domain/SSH observations prove that a guest exists.
+			if machine.Sources["libvirt"] == "observed" || machine.Identity.DomainName != "" || machine.Network.SSHState == "reachable" || machine.VagrantState == "running" || machine.LibvirtState == "running" || machine.Kubernetes.Present || machine.Kubernetes.UID != "" {
+				return false
+			}
+			continue
+		}
+		if !machine.Expected || !machine.Managed || machine.Identity.LibvirtUUID == "" || machine.Health != "RUNNING_HEALTHY" || machine.VagrantState != "running" || machine.LibvirtState != "running" || !machine.Kubernetes.Present || !machine.Kubernetes.Ready {
+			return false
+		}
+	}
+	// The observer may omit an absent target entirely; that is equivalent to
+	// the explicit not-created placeholder and remains safe.
+	_ = targetFound
+	return true
+}
+
+func nodeRemoveRecoveryPowerStateSafe(observed vm.List, binding upmtopology.Binding, target string) bool {
+	if len(binding.Nodes) == 0 {
+		return false
+	}
+	for _, node := range binding.Nodes {
+		machine, found := findMachine(observed, node.Name)
+		if node.Name == target {
+			if !found {
+				continue
+			}
+			if machine.Sources["libvirt"] == "observed" || machine.Identity.DomainName != "" || machine.Network.SSHState == "reachable" || machine.VagrantState == "running" || machine.LibvirtState == "running" || machine.Kubernetes.Present || machine.Kubernetes.UID != "" {
+				return false
+			}
+			continue
+		}
+		if !found || !machine.Expected || !machine.Managed || machine.Identity.VagrantMachine != node.Name || machine.Identity.LibvirtUUID == "" || machine.VagrantState != "running" || machine.LibvirtState != "running" || machine.Health != "RUNNING_HEALTHY" || !machine.Kubernetes.Present || !machine.Kubernetes.Ready {
+			return false
+		}
+	}
+	return true
+}
+
+// emptyDeployBaselineSafe recognizes the one intentionally non-healthy
+// observation that may enter cluster.deploy approval: every declared machine
+// is explicitly absent, no managed identity/domain/Node is present, and the
+// read-only Vagrant/libvirt sources are available.  It is kept separate from
+// observedStateSafe so lifecycle, verify and running-cluster Plans remain
+// fail-closed on UNKNOWN or missing identity findings.
+func emptyDeployBaselineSafe(observed vm.List) bool {
+	if observed.Sources.Vagrant != "observed" || observed.Sources.Libvirt != "observed" || observed.Sources.KubernetesAPI == "reachable" || len(observed.Machines) == 0 {
+		return false
+	}
+	for _, finding := range observed.Findings {
+		switch finding.Code {
+		case "VAGRANT_METADATA_ID_MISSING", "KUBERNETES_API_UNAVAILABLE", "KUBECONFIG_NOT_FOUND":
+			continue
+		default:
+			if strings.Contains(finding.Code, "UNEXPECTED") || strings.Contains(finding.Code, "DUPLICATE") || strings.Contains(finding.Code, "INVALID") || strings.Contains(finding.Code, "UNAVAILABLE") {
+				return false
+			}
+		}
+	}
+	for _, machine := range observed.Machines {
+		// Vagrant status reports the declared machine name even when its
+		// provider domain is not created; that name is not a live identity.
+		if !machine.Expected || !machine.Managed || machine.Identity.LibvirtUUID != "" || machine.Identity.DomainName != "" || (machine.Identity.VagrantMachine != "" && machine.Identity.VagrantMachine != machine.Name) || machine.Kubernetes.Present || machine.Kubernetes.UID != "" || machine.VagrantState != "not_created" || (machine.LibvirtState != "unknown" && machine.LibvirtState != "not_created" && machine.LibvirtState != "") {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) PlanVMStart(ctx context.Context, cwd, workspace, node string, now time.Time) (upmplan.Plan, *Error) {
 	deployment, appErr := s.DiscoverContext(cwd, workspace)
 	if appErr != nil {
@@ -600,7 +928,7 @@ func (s *Service) PlanVMStart(ctx context.Context, cwd, workspace, node string, 
 			Remediation: "fix config validation findings before generating a Plan", ExitCode: 3,
 		}
 	}
-	observed, err := s.vm.List(ctx, deployment, validation.Config)
+	observed, err := s.observe(ctx, deployment, validation.Config)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return upmplan.Plan{}, &Error{Code: "UPMCTL_INTERRUPTED", Message: err.Error(), Remediation: "rerun Plan generation with a longer --timeout", ExitCode: 6}
@@ -694,6 +1022,256 @@ func (s *Service) PlanClusterLifecycle(ctx context.Context, cwd, workspace, acti
 	return created, nil
 }
 
+// PlanEnvironmentMutation creates the immutable Plan used by cluster deploy/
+// destroy and one-tail-Worker add/remove. It performs only bounded, read-only
+// observation; the fixed command boundary is selected later by Apply.
+func (s *Service) PlanEnvironmentMutation(ctx context.Context, cwd, workspace, action, node string, now time.Time) (upmplan.Plan, *Error) {
+	validAction := action == upmplan.ActionClusterDeploy || action == upmplan.ActionClusterDestroy || action == upmplan.ActionNodeAdd || action == upmplan.ActionNodeRemove
+	if !validAction {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: "unsupported environment mutation Plan action", ExitCode: 70}
+	}
+	deployment, appErr := s.DiscoverContext(cwd, workspace)
+	if appErr != nil {
+		return upmplan.Plan{}, appErr
+	}
+	if !deployment.Managed || deployment.Trust != upmcontext.TrustManagedValid {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_WORKSPACE_UNTRUSTED", Message: "environment mutation planning requires a digest-bound Managed Environment", Remediation: "adopt or repair the intended workspace before planning a mutation", ExitCode: 3}
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	if !validation.Safe || !validation.Valid || !validation.Complete {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_CONFIG_INVALID", Message: "config.rb is not safe and complete for environment mutation planning", Details: map[string]any{"findings": validation.Findings}, Remediation: "repair config.rb before planning", ExitCode: 3}
+	}
+	expected := lifecycleExpectedNodeNames(validation.Config)
+	inventoryResult, err := upminventory.Load(deployment.Workspace, expected)
+	if err != nil {
+		return upmplan.Plan{}, lifecycleInventoryError(err)
+	}
+	observed, err := s.vm.List(ctx, deployment, validation.Config)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return upmplan.Plan{}, &Error{Code: "UPMCTL_INTERRUPTED", Message: err.Error(), Remediation: "rerun planning with a longer --timeout", ExitCode: 6}
+		}
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_VM_OBSERVE_FAILED", Message: err.Error(), Remediation: "restore read-only Vagrant/libvirt/Kubernetes observation", ExitCode: 4}
+	}
+	observedDigest, err := upmplan.ObservedDigest(observed)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
+	}
+	managedDigest, err := managedStateDigest(deployment.StateFile)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_MANAGED_STATE_INVALID", Message: err.Error(), Remediation: "repair Managed Environment identity", ExitCode: 3}
+	}
+	input := upmplan.EnvironmentMutationInput{EnvironmentID: deployment.EnvironmentID, ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest, ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: observed, NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Node: node, Action: action, Now: now, TTL: upmplan.DefaultTTL}
+	var created upmplan.Plan
+	switch action {
+	case upmplan.ActionClusterDeploy:
+		created, err = upmplan.NewClusterDeploy(input)
+	case upmplan.ActionClusterDestroy:
+		created, err = upmplan.NewClusterDestroy(input)
+	case upmplan.ActionNodeAdd:
+		created, err = upmplan.NewNodeAdd(input)
+	case upmplan.ActionNodeRemove:
+		created, err = upmplan.NewNodeRemove(input)
+	}
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
+	}
+	if created.Disposition == upmplan.DispositionActionRequired {
+		if _, err := upmplan.NewStore(deployment.Workspace).Save(created); err != nil {
+			return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
+		}
+	}
+	return created, nil
+}
+
+// PlanNodeAddRecovery creates a new cleanup Plan from a terminal partial or
+// interrupted node.add Operation. It is deliberately separate from ordinary
+// node.remove and never advertises resume/replay of the old Operation.
+func (s *Service) PlanNodeAddRecovery(ctx context.Context, cwd, workspace, node, operationID string, now time.Time) (upmplan.Plan, *Error) {
+	deployment, appErr := s.DiscoverContext(cwd, workspace)
+	if appErr != nil {
+		return upmplan.Plan{}, appErr
+	}
+	if !deployment.Managed || deployment.Trust != upmcontext.TrustManagedValid {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_WORKSPACE_UNTRUSTED", Message: "node.add recovery planning requires a digest-bound Managed Environment", Remediation: "adopt or repair the intended workspace before planning recovery", ExitCode: 3}
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	if !validation.Safe || !validation.Valid || !validation.Complete {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_CONFIG_INVALID", Message: "config.rb is not safe and complete for node.add recovery planning", Details: map[string]any{"findings": validation.Findings}, Remediation: "repair config.rb before planning recovery", ExitCode: 3}
+	}
+	if node == "" {
+		node = fmt.Sprintf("%s-%d", validation.Config.Prefix, validation.Config.NodeCount)
+	}
+	fullExpected := lifecycleExpectedNodeNames(validation.Config)
+	inventoryResult, err := loadNodeAddRecoveryInventory(deployment.Workspace, fullExpected, node)
+	if err != nil {
+		return upmplan.Plan{}, lifecycleInventoryError(err)
+	}
+	observed, err := s.vm.List(ctx, deployment, validation.Config)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_VM_OBSERVE_FAILED", Message: err.Error(), Remediation: "restore read-only Vagrant/libvirt/Kubernetes observation", ExitCode: 4}
+	}
+	recoveryNeedsKubespray, recoveryErr := s.nodeAddRecoveryNeedsKubespray(deployment, operationID, node, observed, inventoryResult, now)
+	if recoveryErr != nil {
+		return upmplan.Plan{}, recoveryErr
+	}
+	observedDigest, err := upmplan.ObservedDigest(observed)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
+	}
+	managedDigest, err := managedStateDigest(deployment.StateFile)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_MANAGED_STATE_INVALID", Message: err.Error(), Remediation: "repair the bound Managed Environment identity", ExitCode: 3}
+	}
+	input := upmplan.EnvironmentMutationInput{EnvironmentID: deployment.EnvironmentID, ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest, ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: observed, NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Node: node, Now: now, TTL: upmplan.DefaultTTL, RecoveryNeedsKubespray: recoveryNeedsKubespray}
+	created, err := upmplan.NewNodeAddRecovery(input, operationID)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), Remediation: "use the exact interrupted node.add Operation ID and current tail worker", ExitCode: 70}
+	}
+	binding, bindErr := upmtopology.Bind(inventoryResult)
+	if bindErr != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_CLUSTER_TOPOLOGY_INVALID", Message: bindErr.Error(), Remediation: "restore the fixed Kubespray inventory before planning recovery", ExitCode: 3}
+	}
+	if err := s.verifyNodeAddRecoveryAdmission(deployment, created, environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed, Digest: observedDigest, Inventory: inventoryResult, Topology: binding}); err != nil {
+		return upmplan.Plan{}, err
+	}
+	if _, err := upmplan.NewStore(deployment.Workspace).Save(created); err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
+	}
+	return created, nil
+}
+
+// PlanNodeRemoveRecovery creates a new audited control-state repair Plan for
+// a terminal node.remove Operation whose target VM is already absent while
+// the generated inventory and Managed State still contain the old tail.
+func (s *Service) PlanNodeRemoveRecovery(ctx context.Context, cwd, workspace, node, operationID string, now time.Time) (upmplan.Plan, *Error) {
+	raw, appErr := s.DiscoverContext(cwd, workspace)
+	if appErr != nil {
+		return upmplan.Plan{}, appErr
+	}
+	if raw.Workspace == "" {
+		return upmplan.Plan{}, workspaceNotFound(raw)
+	}
+	state, err := managedenv.NewStore(raw.Workspace).Read()
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_MANAGED_STATE_INVALID", Message: err.Error(), Remediation: "restore a valid Managed State snapshot before planning node.remove recovery", ExitCode: 3}
+	}
+	validation := upmconfig.ParseFile(raw.ConfigFile)
+	if !validation.Safe || !validation.Valid || !validation.Complete || validation.Config.NodeCount >= 8 {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_CONFIG_INVALID", Message: "node.remove recovery requires a safe current config with room for the removed tail declaration", Details: map[string]any{"findings": validation.Findings}, Remediation: "inspect config.rb and the interrupted node.remove Operation", ExitCode: 3}
+	}
+	if node == "" {
+		node = fmt.Sprintf("%s-%d", validation.Config.Prefix, validation.Config.NodeCount+1)
+	}
+	currentExpected := lifecycleExpectedNodeNames(validation.Config)
+	recoveryExpected := append([]string(nil), currentExpected...)
+	recoveryExpected = append(recoveryExpected, node)
+	inventoryResult, err := upminventory.Load(raw.Workspace, recoveryExpected)
+	if err != nil {
+		return upmplan.Plan{}, lifecycleInventoryError(err)
+	}
+	if !inventoryContainsNode(inventoryResult, node) {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_RECOVERY_INVENTORY_INVALID", Message: "generated inventory does not contain the removed tail declaration", Remediation: "inspect the interrupted node.remove Operation and inventory", ExitCode: 3}
+	}
+	deployment := recoveryManagedDeployment(raw, state)
+	observed, err := s.vm.List(ctx, deployment, validation.Config)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_VM_OBSERVE_FAILED", Message: err.Error(), Remediation: "restore read-only Vagrant, libvirt and Kubernetes observation", ExitCode: 4}
+	}
+	observedDigest, err := upmplan.ObservedDigest(observed)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
+	}
+	managedDigest, err := managedStateDigest(raw.StateFile)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_MANAGED_STATE_INVALID", Message: err.Error(), Remediation: "inspect the Managed State file before recovery", ExitCode: 3}
+	}
+	old, err := operation.NewStore(raw.Workspace).Inspect(operationID, now.UTC())
+	if err != nil || old.Operation.Action != upmplan.ActionNodeRemove || old.Operation.EnvironmentBinding.EnvironmentID != state.EnvironmentID || old.Operation.Target.Name != node || (old.Status != "PARTIAL" && old.Status != "INTERRUPTED") {
+		message := "recovery must reference a terminal partial/interrupted node.remove Operation for the same target and environment"
+		if err != nil {
+			message = err.Error()
+		}
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_RECOVERY_OPERATION_INVALID", Message: message, Remediation: "use the exact interrupted node.remove Operation ID", ExitCode: 3}
+	}
+	input := upmplan.EnvironmentMutationInput{EnvironmentID: state.EnvironmentID, ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest, ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: observed, NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Node: node, Now: now, TTL: upmplan.DefaultTTL}
+	created, err := upmplan.NewNodeRemoveRecovery(input, operationID)
+	if err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), Remediation: "use the exact removed tail and interrupted Operation", ExitCode: 70}
+	}
+	runtime := environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed, Digest: observedDigest, Inventory: inventoryResult}
+	if err := validateNodeRemoveRecoveryBoundary(runtime, created); err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_RECOVERY_PRECONDITION_FAILED", Message: err.Error(), Remediation: "wait until the removed VM and Kubernetes Node are absent, then re-observe", ExitCode: 3}
+	}
+	if _, err := upmplan.NewStore(raw.Workspace).Save(created); err != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
+	}
+	return created, nil
+}
+
+// nodeAddRecoveryNeedsKubespray derives the cleanup shape from immutable
+// journal evidence plus the current read-only target observation.  A recovery
+// Plan must never guess whether scale touched Kubernetes: the fixed
+// remove-node playbook is required when the target Node is currently present.
+// If an earlier recovery attempt already removed that Node, the fresh absence
+// witness is authoritative and the next recovery Plan must not replay
+// remove-node before Vagrant destroy.  The generated Plan records that
+// decision in its immutable step list.
+func (s *Service) nodeAddRecoveryNeedsKubespray(deployment upmcontext.Deployment, operationID, target string, observed vm.List, inventoryResult upminventory.Result, now time.Time) (bool, *Error) {
+	old, err := operation.NewStore(deployment.Workspace).Inspect(operationID, now.UTC())
+	if err != nil {
+		return false, &Error{Code: "UPMCTL_RECOVERY_OPERATION_INVALID", Message: err.Error(), Remediation: "inspect the interrupted node.add Operation and use its exact ID", ExitCode: 3}
+	}
+	if old.Operation.Action != upmplan.ActionNodeAdd || old.Operation.EnvironmentBinding.EnvironmentID != deployment.EnvironmentID || old.Operation.Target.Name != target || !oneOfOperationStatus(old.Status, "PARTIAL", "INTERRUPTED") {
+		return false, &Error{Code: "UPMCTL_RECOVERY_OPERATION_INVALID", Message: "recovery must reference a terminal partial or interrupted node.add Operation for the same target and environment", Remediation: "use the exact interrupted node.add Operation ID", ExitCode: 3}
+	}
+	vmCompleted := false
+	for _, entry := range old.Journal.Entries {
+		switch payload := entry.Payload.(type) {
+		case operation.StepRunning:
+			if payload.StepID == "environment-01" && payload.StepCode == operation.StepCodeNodeAddVM {
+				// A durable STEP_RUNNING alone is not a successful VM boundary,
+				// but it proves that cleanup may be required if observation finds
+				// an identity left behind.
+			}
+		case operation.CommandCompleted:
+			if payload.StepID == "environment-01" && payload.Outcome == "EXITED" && payload.ExitCode != nil && *payload.ExitCode == 0 {
+				vmCompleted = true
+			}
+		case operation.StepCompleted:
+			if payload.StepID == "environment-01" {
+				vmCompleted = true
+			}
+		}
+	}
+	if !vmCompleted {
+		return false, &Error{Code: "UPMCTL_RECOVERY_OPERATION_INVALID", Message: "the referenced Operation does not prove a successful node.add VM boundary", Remediation: "inspect the journal and use a recovery path only after the target VM identity is observable", ExitCode: 3}
+	}
+	machine, found := findMachine(observed, target)
+	if !found || machine.Identity.LibvirtUUID == "" || (machine.VagrantState != "running" && machine.LibvirtState != "running" && machine.VagrantState != "poweroff" && machine.LibvirtState != "shut off") {
+		return false, &Error{Code: "UPMCTL_RECOVERY_TARGET_INVALID", Message: "recovery requires an observable tail VM identity before cleanup", Remediation: "restore a complete read-only Vagrant/libvirt observation before generating recovery", ExitCode: 3}
+	}
+	nodePresent := machine.Kubernetes.Present
+	// The current Kubernetes Node presence is the safe discriminator: present means the
+	// removal step is still required; absent means a prior attempt already
+	// removed it (or scale never registered it), so the next fixed boundary is
+	// Vagrant destroy.
+	needsKubespray := nodePresent
+	if needsKubespray && !inventoryContainsNode(inventoryResult, target) {
+		return false, &Error{Code: "UPMCTL_RECOVERY_INVENTORY_INVALID", Message: "recovery needs remove-node but the admitted inventory does not contain the partial Worker", Remediation: "restore the generated inventory through the node.add recovery boundary", ExitCode: 3}
+	}
+	return needsKubespray, nil
+}
+
+func inventoryContainsNode(value upminventory.Result, target string) bool {
+	for _, node := range value.Nodes {
+		if node.Name == target {
+			return true
+		}
+	}
+	return false
+}
+
 func clusterPowerState(observed vm.List, binding upmtopology.Binding) string {
 	running, stopped := 0, 0
 	for _, node := range binding.Nodes {
@@ -717,6 +1295,66 @@ func clusterPowerState(observed vm.List, binding upmtopology.Binding) string {
 		return "STOPPED"
 	}
 	return "MIXED"
+}
+
+func environmentPowerState(observed vm.List, binding upmtopology.Binding) string {
+	running, stopped := 0, 0
+	for _, node := range binding.Nodes {
+		machine, found := findMachine(observed, node.Name)
+		if !found || machine.Identity.LibvirtUUID == "" {
+			return "MIXED"
+		}
+		switch {
+		case machine.VagrantState == "running" && machine.LibvirtState == "running":
+			running++
+		case isStoppedPowerState(machine.VagrantState) && isStoppedPowerState(machine.LibvirtState):
+			stopped++
+		default:
+			return "MIXED"
+		}
+	}
+	if running == len(binding.Nodes) {
+		return "RUNNING"
+	}
+	if stopped == len(binding.Nodes) {
+		return "STOPPED"
+	}
+	return "MIXED"
+}
+
+// environmentPowerStateSafeForDestroy proves the bounded identity and power
+// facts needed by the explicit cleanup workflow. Unlike cluster start/stop,
+// destroy is intentionally allowed to recover a partially changed topology,
+// so RUNNING, STOPPED, and MIXED aggregate states are all valid when every
+// bound machine has a managed identity and a known Vagrant/libvirt power
+// value. Missing or unknown identities remain fail-closed.
+func environmentPowerStateSafeForDestroy(observed vm.List, binding upmtopology.Binding) bool {
+	if len(binding.Nodes) == 0 {
+		return false
+	}
+	for _, node := range binding.Nodes {
+		machine, found := findMachine(observed, node.Name)
+		if !found || !machine.Expected || !machine.Managed || machine.Identity.VagrantMachine != node.Name || strings.TrimSpace(machine.Identity.LibvirtUUID) == "" {
+			return false
+		}
+		vagrantRunning := strings.EqualFold(strings.TrimSpace(machine.VagrantState), "running")
+		libvirtRunning := strings.EqualFold(strings.TrimSpace(machine.LibvirtState), "running")
+		vagrantStopped := isStoppedPowerState(machine.VagrantState)
+		libvirtStopped := isStoppedPowerState(machine.LibvirtState)
+		if !(vagrantRunning && libvirtRunning) && !(vagrantStopped && libvirtStopped) {
+			return false
+		}
+	}
+	return true
+}
+
+func isStoppedPowerState(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "stopped", "poweroff", "power off", "shutoff", "shut off":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Service) planVMLifecycle(ctx context.Context, cwd, workspace, node string, now time.Time, action string) (upmplan.Plan, *Error) {
@@ -965,7 +1603,10 @@ func (s *Service) Status(ctx context.Context, cwd, workspace string) (upmstatus.
 	if !deployment.Managed || deployment.Trust != upmcontext.TrustManagedValid || !validation.Safe || !validation.Valid || !validation.Complete {
 		return upmstatus.Build(deployment, validation, nil), nil
 	}
-	observed, err := s.vm.List(ctx, deployment, validation.Config)
+	// Status uses the same observer seam as lifecycle admission. This keeps
+	// read-only Vagrant serialization and its stable error contract identical
+	// across status, VM, node, verify, and report surfaces.
+	observed, err := s.observe(ctx, deployment, validation.Config)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return upmstatus.Environment{}, &Error{
@@ -974,6 +1615,9 @@ func (s *Service) Status(ctx context.Context, cwd, workspace string) (upmstatus.
 				Remediation: "rerun status with a positive longer --timeout",
 				ExitCode:    6,
 			}
+		}
+		if errors.Is(err, vagrantlock.ErrBusy) {
+			return upmstatus.Environment{}, vagrantBusyError(deployment.Workspace)
 		}
 		return upmstatus.Environment{}, &Error{
 			Code:        "UPMCTL_STATUS_FAILED",
@@ -984,6 +1628,16 @@ func (s *Service) Status(ctx context.Context, cwd, workspace string) (upmstatus.
 	}
 	status := upmstatus.Build(deployment, validation, &observed)
 	return status, nil
+}
+
+func vagrantBusyError(workspace string) *Error {
+	return &Error{
+		Code:        "UPMCTL_VAGRANT_BUSY",
+		Message:     "Vagrant access is busy for this managed workspace",
+		Details:     map[string]any{"workspace": workspace},
+		Remediation: "wait for the other upmctl Vagrant command to finish, then retry; use --timeout to bound the wait",
+		ExitCode:    3,
+	}
 }
 
 func (s *Service) ListVMs(ctx context.Context, cwd, workspace string) (vm.List, *Error) {
@@ -1027,13 +1681,16 @@ func (s *Service) ListVMs(ctx context.Context, cwd, workspace string) (vm.List, 
 	}
 	list, err := s.vm.List(ctx, deployment, validation.Config)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return vm.List{}, &Error{
 				Code:        "UPMCTL_INTERRUPTED",
 				Message:     err.Error(),
 				Remediation: "rerun observation with a positive longer --timeout",
 				ExitCode:    6,
 			}
+		}
+		if errors.Is(err, vagrantlock.ErrBusy) {
+			return vm.List{}, vagrantBusyError(deployment.Workspace)
 		}
 		return vm.List{}, &Error{
 			Code:        "UPMCTL_VM_OBSERVE_FAILED",
@@ -1062,6 +1719,61 @@ func (s *Service) GetVM(ctx context.Context, cwd, workspace, name string) (vm.Ma
 		Remediation: "run upmctl vm list and use an exact managed VM name",
 		ExitCode:    3,
 	}
+}
+
+// SSHVM opens a human-only break-glass session to one already observed,
+// managed running VM. It deliberately lives outside Plan/Approval/Operation:
+// the session is interactive and cannot provide command-level audit evidence,
+// but it still uses the trusted workspace and fixed Vagrant argv boundary.
+func (s *Service) SSHVM(ctx context.Context, cwd, workspace, name string) *Error {
+	if !validNodeName(name) {
+		return &Error{Code: "UPMCTL_VM_INVALID", Message: fmt.Sprintf("VM %q is invalid", name), Remediation: "use a managed VM name such as k8s-3", ExitCode: 2}
+	}
+	deployment, appErr := s.DiscoverContext(cwd, workspace)
+	if appErr != nil {
+		return appErr
+	}
+	if deployment.Workspace == "" {
+		return workspaceNotFound(deployment)
+	}
+	list, appErr := s.ListVMs(ctx, deployment.Workspace, deployment.Workspace)
+	if appErr != nil {
+		return appErr
+	}
+	var machine vm.Machine
+	found := false
+	for _, candidate := range list.Machines {
+		if candidate.Name == name {
+			machine, found = candidate, true
+			break
+		}
+	}
+	if !found {
+		return &Error{Code: "UPMCTL_VM_NOT_FOUND", Message: fmt.Sprintf("VM %q was not found in the deployment workspace", name), Details: map[string]any{"workspace": list.Workspace, "name": name}, Remediation: "run upmctl vm list and use an exact managed VM name", ExitCode: 3}
+	}
+	if !machine.Managed || machine.Identity.VagrantMachine != name || machine.Identity.LibvirtUUID == "" {
+		return &Error{Code: "UPMCTL_VM_SSH_UNAVAILABLE", Message: "the requested VM is not a complete managed identity", Remediation: "repair Managed State, Vagrant metadata and libvirt identity before opening SSH", ExitCode: 3}
+	}
+	if machine.VagrantState != "running" || machine.LibvirtState != "running" {
+		return &Error{Code: "UPMCTL_VM_NOT_RUNNING", Message: fmt.Sprintf("VM %q is not running", name), Remediation: "start the VM through an approved upmctl Plan before opening SSH", ExitCode: 3}
+	}
+	if s.interactiveSSH == nil || s.vagrantExecutable == "" {
+		return &Error{Code: "UPMCTL_VM_SSH_UNAVAILABLE", Message: "interactive VM SSH is unavailable in this build", Remediation: "use a build with the local controlling-TTY SSH adapter", ExitCode: 3}
+	}
+	if s.mutationEnv == nil {
+		return &Error{Code: "UPMCTL_MUTATION_ENVIRONMENT_INVALID", Message: "the fixed interactive environment could not be established", Remediation: "repair the local account home and Vagrant home directories", ExitCode: 4}
+	}
+	environment, err := s.mutationEnv()
+	if err != nil {
+		return &Error{Code: "UPMCTL_MUTATION_ENVIRONMENT_INVALID", Message: "the fixed interactive environment could not be established", Remediation: "repair the local account home and Vagrant home directories", ExitCode: 4}
+	}
+	if err := s.interactiveSSH(ctx, s.vagrantExecutable, list.Workspace, name, []string(environment)); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return &Error{Code: "UPMCTL_INTERRUPTED", Message: "interactive VM SSH was interrupted", Remediation: "inspect the guest session and rerun only from a local controlling terminal", ExitCode: 6}
+		}
+		return &Error{Code: "UPMCTL_VM_SSH_FAILED", Message: "interactive Vagrant SSH failed", Remediation: "inspect VM status and SSH reachability, then retry from the local controlling terminal", ExitCode: 4}
+	}
+	return nil
 }
 
 func CurrentDirectory() string {

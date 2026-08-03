@@ -25,6 +25,8 @@ PROVISIONING PROVISION_FAILED MISSING ORPHANED INCONSISTENT UNKNOWN
 
 单一来源不可用时必须返回`unknown`和finding，不能虚构健康。Phase 1b只允许固定、无参数注入的`true`命令探测SSH认证和Guest可达性；仅有endpoint配置仍不能判定`RUNNING_HEALTHY`。探针不读取Guest文件、不使用sudo、不接受用户命令，也不判断磁盘是否可删除。
 
+同一canonical workspace上的Vagrant/libvirt provider不得被两个`upmctl`进程同时进入。CLI必须在已有workspace目录文件身份上取得本地跨进程排他访问窗口：`vm list/status/inspect`持有完整观察窗口，固定Vagrant mutation和`vm ssh`也使用同一窗口。该协调不得创建或修改`.upmctl`、Plan、Approval、Claim、Operation或任何目标环境资源；调用方指定`--timeout`时，等待必须服从该取消边界，避免将Vagrant的并发暂态错误伪造成`RUNNING_DEGRADED`。
+
 ## Start
 
 ### Phase 2b2b1支持范围（历史）

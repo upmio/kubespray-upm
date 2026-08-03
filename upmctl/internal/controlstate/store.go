@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -19,6 +20,12 @@ import (
 const (
 	directoryMode = 0o700
 	fileMode      = 0o600
+	// Publish creates a private temporary file in the destination directory
+	// before hard-linking the immutable artifact. A read-only List that races
+	// that publication must wait for the short-lived writer-owned file instead
+	// of exposing it as a journal entry (or reporting a false invalid state).
+	listRetryCount    = 40
+	listRetryInterval = 10 * time.Millisecond
 )
 
 var (
@@ -175,36 +182,81 @@ func (s *Store) List(relativeDir string) ([]string, error) {
 	if err := validateRelativeDirectory(relativeDir); err != nil {
 		return nil, err
 	}
+	for attempt := 0; attempt < listRetryCount; attempt++ {
+		names, publishing, err := s.listOnce(relativeDir)
+		if err != nil {
+			return nil, err
+		}
+		if !publishing {
+			return names, nil
+		}
+		// A control-state writer owns this exact temporary-file pattern. It is
+		// safe to retry because publication is hard-link based and never
+		// replaces an existing artifact. We still fail closed below if the
+		// temporary file does not disappear within the bounded window (for
+		// example, a crashed writer or an attacker-created residue).
+		time.Sleep(listRetryInterval)
+	}
+	return nil, fmt.Errorf("%w: control-state publication temporary file did not disappear", ErrUnsafe)
+}
+
+// listOnce returns a complete immutable directory view. The second return
+// value is true only when a writer-owned temporary publication file was
+// present in the view; callers must retry rather than include that file in a
+// domain list such as an Operation journal.
+func (s *Store) listOnce(relativeDir string) ([]string, bool, error) {
 	directoryPath, err := s.directory(relativeDir, false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	directory, directoryInfo, err := openPrivateDirectory(directoryPath)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer directory.Close()
 	entries, err := directory.ReadDir(-1)
 	if err != nil {
-		return nil, fmt.Errorf("read control-state directory: %w", err)
+		return nil, false, fmt.Errorf("read control-state directory: %w", err)
 	}
 	names := make([]string, 0, len(entries))
+	publishing := false
 	for _, entry := range entries {
 		name := entry.Name()
 		if err := validateName(name, "filename"); err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if isPublicationTemporary(name) {
+			publishing = true
+			continue
 		}
 		if err := verifySafeFileIdentity(filepath.Join(directoryPath, name)); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		names = append(names, name)
 	}
 	currentInfo, err := os.Lstat(directoryPath)
 	if err != nil || !os.SameFile(directoryInfo, currentInfo) {
-		return nil, fmt.Errorf("%w: directory identity changed while listing", ErrUnsafe)
+		return nil, false, fmt.Errorf("%w: directory identity changed while listing", ErrUnsafe)
 	}
 	sort.Strings(names)
-	return names, nil
+	return names, publishing, nil
+}
+
+func isPublicationTemporary(name string) bool {
+	const prefix, suffix = ".controlstate-", ".tmp"
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+		return false
+	}
+	value := strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
+	if value == "" {
+		return false
+	}
+	for _, character := range value {
+		if (character < 'a' || character > 'z') && (character < 'A' || character > 'Z') && (character < '0' || character > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) validateOperation(relativeDir, filename string, maxSize int64) error {

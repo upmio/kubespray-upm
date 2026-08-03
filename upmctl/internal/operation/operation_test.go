@@ -34,6 +34,93 @@ func TestIntentDigestAndIDAreStable(t *testing.T) {
 	}
 }
 
+func TestValidatePayloadAcceptsNodeAddRecoveryStep(t *testing.T) {
+	payload := StepRunning{
+		Type:      PayloadStepRunning,
+		StepID:    "environment-01",
+		StepCode:  StepCodeNodeAddRecoveryVM,
+		StartedAt: testCreatedAt.Format(time.RFC3339Nano),
+	}
+	if err := validatePayload(payload); err != nil {
+		t.Fatalf("node.add recovery STEP_RUNNING payload rejected: %v", err)
+	}
+}
+
+func TestCommandCompletedFailureSummaryIsBoundedAndSafe(t *testing.T) {
+	exitFailure, exitSuccess := 17, 0
+	base := CommandCompleted{
+		Type: PayloadCommandCompleted, StepID: "environment-01", Outcome: "EXITED", ExitCode: &exitFailure,
+		StdoutDigest: testDigest, StderrDigest: testDigest, FinishedAt: testCreatedAt.Format(time.RFC3339Nano),
+	}
+	for _, test := range []struct {
+		name    string
+		payload CommandCompleted
+		wantErr bool
+	}{
+		{
+			name: "accepts matched safe nonzero summary",
+			payload: func() CommandCompleted {
+				value := base
+				value.FailureSummary = &FailureSummary{Code: "COMMAND_EXIT_NONZERO", Message: "unable to connect to libvirt daemon"}
+				return value
+			}(),
+		},
+		{
+			name: "rejects summary on successful receipt",
+			payload: func() CommandCompleted {
+				value := base
+				value.ExitCode = &exitSuccess
+				value.FailureSummary = &FailureSummary{Code: "COMMAND_EXIT_NONZERO", Message: "the fixed command exited with a non-zero status"}
+				return value
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "rejects summary code for another outcome",
+			payload: func() CommandCompleted {
+				value := base
+				value.FailureSummary = &FailureSummary{Code: "COMMAND_TIMED_OUT", Message: "the fixed command timed out; its final effect may be unknown"}
+				return value
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "rejects credential marker",
+			payload: func() CommandCompleted {
+				value := base
+				value.FailureSummary = &FailureSummary{Code: "COMMAND_EXIT_NONZERO", Message: "KUBECONFIG=/root/secret-admin.conf"}
+				return value
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "rejects generic key value text",
+			payload: func() CommandCompleted {
+				value := base
+				value.FailureSummary = &FailureSummary{Code: "COMMAND_EXIT_NONZERO", Message: "status=failed"}
+				return value
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "rejects oversized summary",
+			payload: func() CommandCompleted {
+				value := base
+				value.FailureSummary = &FailureSummary{Code: "COMMAND_EXIT_NONZERO", Message: strings.Repeat("x", 257)}
+				return value
+			}(),
+			wantErr: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validatePayload(test.payload)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("validatePayload() error = %v, wantErr=%t", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestLifecycleExecutorBindingIsIndependentAndIntegrityBound(t *testing.T) {
 	intent := mustRestartWorkflowOperation(t)
 	if intent.Executor.LifecycleBinding == nil {
@@ -622,6 +709,56 @@ func TestClusterOperationIntentBindsCompleteFixedRestartWorkflow(t *testing.T) {
 	}
 }
 
+func TestClusterWorkflowProjectionAcceptsPerNodeStepEvidence(t *testing.T) {
+	intent := mustClusterWorkflowOperation(t, ActionClusterStop)
+	workspace := t.TempDir()
+	store := NewStore(workspace)
+	if _, err := store.Save(intent); err != nil {
+		t.Fatal(err)
+	}
+	appendPayload(t, store, intent, testCreatedAt.Add(time.Second), ClaimRecorded{Type: PayloadClaimRecorded, ClaimID: intent.ClaimBinding.ClaimID, ClaimDigest: intent.ClaimBinding.ClaimDigest, ClaimedAt: intent.ClaimBinding.ClaimedAt})
+	pre := clusterNodeObservation(intent, intent.Workflow[0].Resource, "RUNNING_HEALTHY", "running", "running", "reachable", "ready")
+	pre.Phase = "PRE_EXECUTION"
+	appendPayload(t, store, intent, testCreatedAt.Add(2*time.Second), pre)
+	for index, step := range intent.Workflow {
+		at := testCreatedAt.Add(time.Duration(3+index*4) * time.Second)
+		appendPayload(t, store, intent, at, StepRunning{Type: PayloadStepRunning, StepID: step.StepID, StepCode: step.StepCode, StartedAt: at.Format(time.RFC3339Nano)})
+		code := 0
+		receipt, _, err := store.Append(intent.OperationID, 1, at.Add(time.Second), CommandCompleted{Type: PayloadCommandCompleted, StepID: step.StepID, Outcome: "EXITED", ExitCode: &code, StdoutDigest: testDigest, StderrDigest: testDigest, FinishedAt: at.Add(time.Second).Format(time.RFC3339Nano)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		observation := clusterNodeObservation(intent, step.Resource, "STOPPED", "poweroff", "shut off", "unavailable", "unavailable")
+		observation.ObservedAt = at.Add(2 * time.Second).Format(time.RFC3339Nano)
+		appendPayload(t, store, intent, at.Add(2*time.Second), observation)
+		appendPayload(t, store, intent, at.Add(3*time.Second), StepCompleted{Type: PayloadStepCompleted, StepID: step.StepID, ObservationDigest: observation.ObservedStateDigest, ReceiptDigest: receipt.EntryDigest, CompletedAt: at.Add(3 * time.Second).Format(time.RFC3339Nano)})
+	}
+	appendPayload(t, store, intent, testCreatedAt.Add(20*time.Second), OperationTerminal{Type: PayloadOperationTerminal, Status: "SUCCEEDED", SideEffectState: "STARTED", ReasonCode: "CLUSTER_WORKFLOW_SUCCEEDED", Message: "all cluster steps completed", CompletedAt: testCreatedAt.Add(20 * time.Second).Format(time.RFC3339Nano), Evidence: []string{"fixed cluster workflow"}})
+	inspection, err := store.Inspect(intent.OperationID, testCreatedAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspection.Status != "SUCCEEDED" || inspection.LastCompletedStep != intent.Workflow[len(intent.Workflow)-1].StepID {
+		t.Fatalf("cluster inspection = %#v", inspection)
+	}
+}
+
+func clusterNodeObservation(intent Operation, name, health, vagrantState, libvirtState, sshState, kubernetesState string) ObservationRecorded {
+	var uuid, ip string
+	for _, machine := range intent.Baseline.VMs {
+		if machine.Name == name {
+			uuid, ip = machine.LibvirtUUID, "192.168.200."+name[len(name)-1:]
+			break
+		}
+	}
+	ready, cni, daemons := false, false, false
+	if health == "RUNNING_HEALTHY" {
+		ready, cni, daemons = true, true, true
+	}
+	return ObservationRecorded{Type: PayloadObservation, Phase: "POST_EXECUTION", ObservedAt: testCreatedAt.Format(time.RFC3339Nano), ObservedStateDigest: testDigest, ObservationComplete: true,
+		Target: TargetObservation{Name: name, Health: health, VagrantState: vagrantState, LibvirtState: libvirtState, SSHState: sshState, KubernetesState: kubernetesState, NodeReady: &ready, CNIHealthy: &cni, CriticalDaemonSetsHealthy: &daemons, LibvirtUUID: &uuid, InternalIP: &ip}}
+}
+
 func TestBaselineFindingDigestExcludesOnlyTargetResource(t *testing.T) {
 	targetFinding := vm.Finding{Code: "VM_STOPPED", Severity: "warning", Source: "vagrant", Resource: "k8s-3", Message: "target is stopped"}
 	nonTargetFinding := vm.Finding{Code: "VM_DEGRADED", Severity: "warning", Source: "libvirt", Resource: "k8s-4", Message: "non-target degraded"}
@@ -639,6 +776,122 @@ func TestBaselineFindingDigestExcludesOnlyTargetResource(t *testing.T) {
 	withoutNonTarget, _ := NewBaselineSnapshot(observed, "k8s-3")
 	if first.EnvironmentFindingsDigest == withoutNonTarget.EnvironmentFindingsDigest {
 		t.Fatal("non-target finding drift was not bound")
+	}
+}
+
+func TestNormalizeLifecycleSSHObservationRestoresStoppedEndpoint(t *testing.T) {
+	observed := vm.List{Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "observed", KubernetesAPI: "reachable"}, Machines: []vm.Machine{baselineMachine("k8s-3", false)}}
+	baseline, err := NewBaselineSnapshot(observed, "k8s-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := observed
+	stopped.Machines = append([]vm.Machine(nil), observed.Machines...)
+	stopped.Machines[0].Network.SSHHost = ""
+	stopped.Machines[0].Network.SSHPort = 0
+	stopped.Machines[0].Network.SSHState = "unavailable"
+
+	normalized, err := normalizeLifecycleSSHObservation(stopped, baseline, "k8s-3")
+	if err != nil {
+		t.Fatalf("normalizeLifecycleSSHObservation() error = %v", err)
+	}
+	if got := normalized.Machines[0].Network.SSHHost; got != baseline.VMs[0].SSHHost {
+		t.Fatalf("normalized SSH host = %q, want %q", got, baseline.VMs[0].SSHHost)
+	}
+	if got := normalized.Machines[0].Network.SSHPort; got != baseline.VMs[0].SSHPort {
+		t.Fatalf("normalized SSH port = %d, want %d", got, baseline.VMs[0].SSHPort)
+	}
+	if stopped.Machines[0].Network.SSHHost != "" || stopped.Machines[0].Network.SSHPort != 0 {
+		t.Fatal("normalization mutated the input observation")
+	}
+	got, err := plan.VMLifecycleStaticDigest(normalized.Machines[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := baseline.VMs[0].VMLifecycleStaticDigest; got != want {
+		t.Fatalf("normalized lifecycle digest = %s, want %s", got, want)
+	}
+}
+
+func TestNormalizeLifecycleSSHObservationRejectsEndpointDrift(t *testing.T) {
+	observed := vm.List{Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "observed", KubernetesAPI: "reachable"}, Machines: []vm.Machine{baselineMachine("k8s-3", false)}}
+	baseline, err := NewBaselineSnapshot(observed, "k8s-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		mutate func(*vm.Machine)
+	}{
+		{name: "host drift", mutate: func(machine *vm.Machine) { machine.Network.SSHHost = "127.0.0.2" }},
+		{name: "port drift", mutate: func(machine *vm.Machine) { machine.Network.SSHPort = 2222 }},
+		{name: "partial endpoint", mutate: func(machine *vm.Machine) { machine.Network.SSHHost = "" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := observed
+			candidate.Machines = append([]vm.Machine(nil), observed.Machines...)
+			test.mutate(&candidate.Machines[0])
+			if _, err := normalizeLifecycleSSHObservation(candidate, baseline, "k8s-3"); err == nil {
+				t.Fatal("normalizeLifecycleSSHObservation() accepted SSH endpoint drift")
+			}
+		})
+	}
+}
+
+func TestValidateLifecycleBaselineAcceptsStoppedObservationWithoutSSHEndpoint(t *testing.T) {
+	observed := vm.List{Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "observed", KubernetesAPI: "reachable"}, Machines: []vm.Machine{baselineMachine("k8s-3", false)}}
+	baseline, err := NewBaselineSnapshot(observed, "k8s-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := mustStopWorkflowOperation(t)
+	intent.Baseline = baseline
+	intent.Target.LibvirtUUID = observed.Machines[0].Identity.LibvirtUUID
+	nodeName, nodeUID := observed.Machines[0].Identity.KubernetesNode, observed.Machines[0].Identity.KubernetesNodeUID
+	intent.Target.KubernetesNodeName, intent.Target.KubernetesNodeUID = &nodeName, &nodeUID
+	intent.Target.InternalIP = observed.Machines[0].Network.InternalIP
+	intent.OperationDigest = ""
+	intent, err = NewIntent(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stopped := observed
+	stopped.Machines = append([]vm.Machine(nil), observed.Machines...)
+	target := &stopped.Machines[0]
+	target.Health, target.VagrantState, target.LibvirtState, target.KubernetesState = "STOPPED", "poweroff", "shut off", "not-ready"
+	target.Power = vm.Power{Desired: "stopped", Vagrant: "poweroff", Libvirt: "shut off"}
+	target.Network.SSHHost, target.Network.SSHPort, target.Network.SSHState = "", 0, "unavailable"
+	target.Kubernetes.Ready, target.Kubernetes.Unschedulable = false, true
+
+	if err := ValidateLifecycleBaseline(intent, stopped); err != nil {
+		t.Fatalf("ValidateLifecycleBaseline() rejected legal stopped observation: %v", err)
+	}
+}
+
+func TestEnvironmentBaselineSkipsDestroyedConfigPlaceholders(t *testing.T) {
+	observed := vm.List{
+		Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "unavailable", KubernetesAPI: "unavailable"},
+	}
+	for index := 1; index <= 5; index++ {
+		observed.Machines = append(observed.Machines, vm.Machine{
+			Name:         fmt.Sprintf("k8s-%d", index),
+			Expected:     true,
+			Managed:      true,
+			VagrantState: "not_created",
+			LibvirtState: "unknown",
+		})
+	}
+	baseline, err := NewEnvironmentBaselineSnapshot(observed)
+	if err != nil {
+		t.Fatalf("NewEnvironmentBaselineSnapshot() error = %v", err)
+	}
+	if !baseline.SourcesComplete || len(baseline.VMs) != 0 {
+		t.Fatalf("destroyed baseline = %#v, want complete with no VM identities", baseline)
+	}
+	observed.Machines[0].VagrantState = "running"
+	if _, err := NewEnvironmentBaselineSnapshot(observed); err == nil {
+		t.Fatal("identity-less running placeholder unexpectedly accepted")
 	}
 }
 

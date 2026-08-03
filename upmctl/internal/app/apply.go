@@ -22,7 +22,7 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/vmstart"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
-	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
+	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
 	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
 )
 
@@ -91,6 +91,15 @@ func (s *Service) ApplyPlan(ctx context.Context, cwd, workspace, planID string, 
 	if initial.Workspace == "" {
 		return ApplyResult{}, workspaceNotFound(initial)
 	}
+	// node.remove.recover is deliberately the only Apply path that can repair
+	// a stale Managed State file digest after a terminal node.remove VM
+	// boundary. It revalidates the snapshot and exact prior Operation before
+	// publishing any allowlisted topology file.
+	if initial.Trust != upmcontext.TrustManagedValid {
+		if candidate, readErr := readStoredPlan(initial.Workspace, planID); readErr == nil && candidate.Action == upmplan.ActionNodeRemoveRecovery {
+			return s.applyNodeRemoveRecoveryPlan(ctx, cwd, workspace, planID, request, clock)
+		}
+	}
 	if !initial.Managed || initial.Trust != upmcontext.TrustManagedValid || initial.EnvironmentID == "" {
 		return ApplyResult{}, applyError("UPMCTL_WORKSPACE_UNTRUSTED", "Apply requires a digest-bound Managed Environment", "repair or re-adopt the Managed Environment before Apply", 3)
 	}
@@ -110,6 +119,9 @@ func (s *Service) ApplyPlan(ctx context.Context, cwd, workspace, planID string, 
 	}
 	if clusterApprovalCandidate(initialPlan) {
 		return s.applyClusterPlan(ctx, cwd, workspace, planID, request, clock)
+	}
+	if environmentMutationCandidate(initialPlan) {
+		return s.applyEnvironmentMutationPlan(ctx, cwd, workspace, planID, request, clock)
 	}
 	if appErr := planOnlyCapabilityError(initialPlan); appErr != nil {
 		return ApplyResult{}, appErr
@@ -253,10 +265,6 @@ func (s *Service) ApplyPlan(ctx context.Context, cwd, workspace, planID string, 
 	}
 
 	return s.continueNewApply(ctx, cwd, deployment, validation.Config, candidate, approved, claim, intent, preTarget, request, requestedAt, lease, opStore, clock)
-}
-
-func clusterExecutorUnavailableError(candidate upmplan.Plan) *Error {
-	return applyError(readiness.CodePlanOnlyCapability, fmt.Sprintf("%s has an approval-only R3 control-plane path; the cluster executor and durable Operation protocol are not delivered", candidate.Action), "retain the immutable Plan and Approval for audit; do not run Vagrant or legacy scripts as a fallback", 3)
 }
 
 func (s *Service) continueNewApply(ctx context.Context, cwd string, deployment upmcontext.Deployment, config upmconfig.Config, candidate upmplan.Plan, approved approval.Approval, claim admission.PlanClaim, intent operation.Operation, preTarget vm.Machine, request ApplyRequest, requestedAt time.Time, lease *envlock.Lease, store *operation.Store, clock func() time.Time) (ApplyResult, *Error) {
@@ -707,11 +715,26 @@ func allowedVMStartDelta(before, after vm.List, target string) bool {
 			}
 			continue
 		}
-		if original.Name != current.Name || original.Index != current.Index || original.Expected != current.Expected || original.Managed != current.Managed || original.Role != current.Role || !reflect.DeepEqual(original.Identity, current.Identity) || original.Network.InternalIP != current.Network.InternalIP || original.Network.SSHHost != current.Network.SSHHost || original.Network.SSHPort != current.Network.SSHPort || !reflect.DeepEqual(original.Resources, current.Resources) || original.Kubernetes.UID != current.Kubernetes.UID || original.Kubernetes.InternalIP != current.Kubernetes.InternalIP || original.Kubernetes.Unschedulable != current.Kubernetes.Unschedulable {
+		if original.Name != current.Name || original.Index != current.Index || original.Expected != current.Expected || original.Managed != current.Managed || original.Role != current.Role || !reflect.DeepEqual(original.Identity, current.Identity) || original.Network.InternalIP != current.Network.InternalIP || !allowedSSHEndpointTransition(original.Network, current.Network) || !reflect.DeepEqual(original.Resources, current.Resources) || original.Kubernetes.UID != current.Kubernetes.UID || original.Kubernetes.InternalIP != current.Kubernetes.InternalIP || original.Kubernetes.Unschedulable != current.Kubernetes.Unschedulable {
 			return false
 		}
 	}
 	return true
+}
+
+// allowedSSHEndpointTransition permits a stopped VM whose SSH endpoint could
+// not be observed to acquire the configured endpoint after Vagrant starts it.
+// Once an endpoint was observed, changing it is an identity drift and remains
+// forbidden. Incomplete endpoint pairs are never treated as a valid identity.
+func allowedSSHEndpointTransition(before, after vm.Network) bool {
+	beforeConfigured := before.SSHHost != "" && before.SSHPort > 0
+	afterConfigured := after.SSHHost != "" && after.SSHPort > 0
+	beforeEmpty := before.SSHHost == "" && before.SSHPort == 0
+	afterEmpty := after.SSHHost == "" && after.SSHPort == 0
+	if beforeEmpty {
+		return afterEmpty || afterConfigured
+	}
+	return beforeConfigured && afterConfigured && before.SSHHost == after.SSHHost && before.SSHPort == after.SSHPort
 }
 
 func sameStoppedTargetIdentity(before, current vm.Machine) bool {
@@ -741,6 +764,7 @@ func hostMutationEnvironment() (vmstart.Environment, error) {
 		"LC_ALL=C.UTF-8",
 		"LIBVIRT_DEFAULT_URI=qemu:///system",
 		"LOGNAME=" + account.Username,
+		"PATH=" + runner.TrustedMutationPath,
 		"TMPDIR=" + temporary,
 		"USER=" + account.Username,
 		"VAGRANT_HOME=" + vagrantHome,

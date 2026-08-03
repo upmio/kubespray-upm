@@ -13,12 +13,18 @@ const (
 	APIVersion = "upmctl.upm.io/v1alpha1"
 	Kind       = "Plan"
 
-	ActionVMStart        = "vm.start"
-	ActionVMStop         = "vm.stop"
-	ActionVMRestart      = "vm.restart"
-	ActionClusterStart   = "cluster.start"
-	ActionClusterStop    = "cluster.stop"
-	ActionClusterRestart = "cluster.restart"
+	ActionVMStart            = "vm.start"
+	ActionVMStop             = "vm.stop"
+	ActionVMRestart          = "vm.restart"
+	ActionClusterDeploy      = "cluster.deploy"
+	ActionClusterStart       = "cluster.start"
+	ActionClusterStop        = "cluster.stop"
+	ActionClusterRestart     = "cluster.restart"
+	ActionClusterDestroy     = "cluster.destroy"
+	ActionNodeAdd            = "node.add"
+	ActionNodeRemove         = "node.remove"
+	ActionNodeAddRecovery    = "node.add.recover"
+	ActionNodeRemoveRecovery = "node.remove.recover"
 
 	DispositionActionRequired = "ACTION_REQUIRED"
 	DispositionNoop           = "NOOP"
@@ -28,35 +34,38 @@ const (
 )
 
 var (
-	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	planIDPattern = regexp.MustCompile(`^plan-[0-9a-f]{64}$`)
-	nodePattern   = regexp.MustCompile(`^k8s-[1-8]$`)
+	digestPattern      = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	planIDPattern      = regexp.MustCompile(`^plan-[0-9a-f]{64}$`)
+	operationIDPattern = regexp.MustCompile(`^operation-[0-9a-f]{64}$`)
+	nodePattern        = regexp.MustCompile(`^k8s-[1-8]$`)
+	workerPattern      = regexp.MustCompile(`^k8s-[3-8]$`)
 )
 
 type Plan struct {
-	APIVersion          string               `json:"apiVersion"`
-	Kind                string               `json:"kind"`
-	PlanID              string               `json:"planId"`
-	PlanDigest          string               `json:"planDigest"`
-	EnvironmentID       string               `json:"environmentId"`
-	Action              string               `json:"action"`
-	Disposition         string               `json:"disposition"`
-	CreatedAt           string               `json:"createdAt"`
-	ExpiresAt           string               `json:"expiresAt"`
-	RiskLevel           string               `json:"riskLevel"`
-	Basis               Basis                `json:"basis"`
-	Target              Target               `json:"target"`
-	AffectedResources   []string             `json:"affectedResources"`
-	Preconditions       []string             `json:"preconditions"`
-	Blockers            []string             `json:"blockers"`
-	RejectionConditions []string             `json:"rejectionConditions"`
-	IrreversibleActions []string             `json:"irreversibleActions"`
-	DataImpact          []string             `json:"dataImpact"`
-	ExpectedDisruption  []string             `json:"expectedDisruption"`
-	ApprovalScope       string               `json:"approvalScope"`
-	AcceptanceRefs      []string             `json:"acceptanceRefs"`
-	Steps               []Step               `json:"steps"`
-	Maintenance         *MaintenanceEvidence `json:"maintenance,omitempty"`
+	APIVersion            string               `json:"apiVersion"`
+	Kind                  string               `json:"kind"`
+	PlanID                string               `json:"planId"`
+	PlanDigest            string               `json:"planDigest"`
+	EnvironmentID         string               `json:"environmentId"`
+	Action                string               `json:"action"`
+	Disposition           string               `json:"disposition"`
+	CreatedAt             string               `json:"createdAt"`
+	ExpiresAt             string               `json:"expiresAt"`
+	RiskLevel             string               `json:"riskLevel"`
+	Basis                 Basis                `json:"basis"`
+	Target                Target               `json:"target"`
+	AffectedResources     []string             `json:"affectedResources"`
+	Preconditions         []string             `json:"preconditions"`
+	Blockers              []string             `json:"blockers"`
+	RejectionConditions   []string             `json:"rejectionConditions"`
+	IrreversibleActions   []string             `json:"irreversibleActions"`
+	DataImpact            []string             `json:"dataImpact"`
+	ExpectedDisruption    []string             `json:"expectedDisruption"`
+	ApprovalScope         string               `json:"approvalScope"`
+	AcceptanceRefs        []string             `json:"acceptanceRefs"`
+	Steps                 []Step               `json:"steps"`
+	Maintenance           *MaintenanceEvidence `json:"maintenance,omitempty"`
+	RecoveryOfOperationID string               `json:"recoveryOfOperationId,omitempty"`
 }
 
 type Basis struct {
@@ -81,25 +90,26 @@ type Step struct {
 }
 
 type semanticPlan struct {
-	APIVersion          string               `json:"apiVersion"`
-	Kind                string               `json:"kind"`
-	EnvironmentID       string               `json:"environmentId"`
-	Action              string               `json:"action"`
-	Disposition         string               `json:"disposition"`
-	RiskLevel           string               `json:"riskLevel"`
-	Basis               Basis                `json:"basis"`
-	Target              Target               `json:"target"`
-	AffectedResources   []string             `json:"affectedResources"`
-	Preconditions       []string             `json:"preconditions"`
-	Blockers            []string             `json:"blockers"`
-	RejectionConditions []string             `json:"rejectionConditions"`
-	IrreversibleActions []string             `json:"irreversibleActions"`
-	DataImpact          []string             `json:"dataImpact"`
-	ExpectedDisruption  []string             `json:"expectedDisruption"`
-	ApprovalScope       string               `json:"approvalScope"`
-	AcceptanceRefs      []string             `json:"acceptanceRefs"`
-	Steps               []Step               `json:"steps"`
-	Maintenance         *MaintenanceEvidence `json:"maintenance,omitempty"`
+	APIVersion            string               `json:"apiVersion"`
+	Kind                  string               `json:"kind"`
+	EnvironmentID         string               `json:"environmentId"`
+	Action                string               `json:"action"`
+	Disposition           string               `json:"disposition"`
+	RiskLevel             string               `json:"riskLevel"`
+	Basis                 Basis                `json:"basis"`
+	Target                Target               `json:"target"`
+	AffectedResources     []string             `json:"affectedResources"`
+	Preconditions         []string             `json:"preconditions"`
+	Blockers              []string             `json:"blockers"`
+	RejectionConditions   []string             `json:"rejectionConditions"`
+	IrreversibleActions   []string             `json:"irreversibleActions"`
+	DataImpact            []string             `json:"dataImpact"`
+	ExpectedDisruption    []string             `json:"expectedDisruption"`
+	ApprovalScope         string               `json:"approvalScope"`
+	AcceptanceRefs        []string             `json:"acceptanceRefs"`
+	Steps                 []Step               `json:"steps"`
+	Maintenance           *MaintenanceEvidence `json:"maintenance,omitempty"`
+	RecoveryOfOperationID string               `json:"recoveryOfOperationId,omitempty"`
 }
 
 func (p Plan) semantic() semanticPlan {
@@ -111,7 +121,7 @@ func (p Plan) semantic() semanticPlan {
 		RejectionConditions: nonNil(p.RejectionConditions), IrreversibleActions: nonNil(p.IrreversibleActions),
 		DataImpact: nonNil(p.DataImpact), ExpectedDisruption: nonNil(p.ExpectedDisruption),
 		ApprovalScope: p.ApprovalScope, AcceptanceRefs: nonNil(p.AcceptanceRefs), Steps: nonNilSteps(p.Steps),
-		Maintenance: p.Maintenance,
+		Maintenance: p.Maintenance, RecoveryOfOperationID: p.RecoveryOfOperationID,
 	}
 }
 
@@ -154,6 +164,13 @@ func Validate(p Plan) error {
 	}
 	if !supportedAction(p.Action) {
 		return fmt.Errorf("unsupported plan action %q", p.Action)
+	}
+	if p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery {
+		if !operationIDPattern.MatchString(p.RecoveryOfOperationID) {
+			return fmt.Errorf("recoveryOfOperationId is invalid")
+		}
+	} else if p.RecoveryOfOperationID != "" {
+		return fmt.Errorf("recoveryOfOperationId is only valid for node.add.recover")
 	}
 	if !validTarget(p.Action, p.Target) {
 		return fmt.Errorf("plan target is invalid")
@@ -220,7 +237,7 @@ func Validate(p Plan) error {
 
 func supportedAction(action string) bool {
 	switch action {
-	case ActionVMStart, ActionVMStop, ActionVMRestart, ActionClusterStart, ActionClusterStop, ActionClusterRestart:
+	case ActionVMStart, ActionVMStop, ActionVMRestart, ActionClusterDeploy, ActionClusterStart, ActionClusterStop, ActionClusterRestart, ActionClusterDestroy, ActionNodeAdd, ActionNodeRemove, ActionNodeAddRecovery, ActionNodeRemoveRecovery:
 		return true
 	default:
 		return false
@@ -228,8 +245,11 @@ func supportedAction(action string) bool {
 }
 
 func validTarget(action string, target Target) bool {
-	if action == ActionClusterStart || action == ActionClusterStop || action == ActionClusterRestart {
+	if action == ActionClusterDeploy || action == ActionClusterStart || action == ActionClusterStop || action == ActionClusterRestart || action == ActionClusterDestroy {
 		return target.Kind == "Cluster" && target.Name == "cluster"
+	}
+	if action == ActionNodeAdd || action == ActionNodeRemove || action == ActionNodeAddRecovery || action == ActionNodeRemoveRecovery {
+		return target.Kind == "Node" && workerPattern.MatchString(target.Name)
 	}
 	return target.Kind == "VirtualMachine" && nodePattern.MatchString(target.Name)
 }
@@ -285,6 +305,25 @@ func validateMaintenance(p Plan) error {
 		}
 		if p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster" {
 			return fmt.Errorf("cluster lifecycle riskLevel or approvalScope is invalid")
+		}
+	case ActionClusterDeploy, ActionClusterDestroy, ActionNodeAdd, ActionNodeRemove, ActionNodeAddRecovery, ActionNodeRemoveRecovery:
+		if p.Maintenance != nil || p.Basis.DisruptionDigest != "" {
+			return fmt.Errorf("environment mutation Plan must not carry VM maintenance evidence")
+		}
+		if p.Disposition != DispositionActionRequired {
+			if p.Basis.InventoryDigest != "" {
+				return fmt.Errorf("non-actionable environment mutation Plan must not carry stale inventory evidence")
+			}
+			return nil
+		}
+		if !digestPattern.MatchString(p.Basis.InventoryDigest) {
+			return fmt.Errorf("actionable environment mutation Plan requires immutable inventory evidence")
+		}
+		if (p.Action == ActionClusterDeploy || p.Action == ActionClusterDestroy) && (p.Target.Kind != "Cluster" || p.Target.Name != "cluster" || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster") {
+			return fmt.Errorf("cluster mutation riskLevel or approvalScope is invalid")
+		}
+		if (p.Action == ActionNodeAdd || p.Action == ActionNodeRemove || p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || p.RiskLevel != "R2" || p.ApprovalScope != p.Action+":"+p.Target.Name) {
+			return fmt.Errorf("node mutation target or approvalScope is invalid")
 		}
 	default:
 		return fmt.Errorf("unsupported Plan action")

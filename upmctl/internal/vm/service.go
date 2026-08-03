@@ -16,6 +16,7 @@ import (
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
 	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
+	"github.com/upmio/kubespray-upm/upmctl/internal/vagrantlock"
 )
 
 type Machine struct {
@@ -40,11 +41,13 @@ type Machine struct {
 }
 
 type Identity struct {
-	VagrantMachine    string `json:"vagrantMachine,omitempty"`
-	LibvirtUUID       string `json:"libvirtUUID,omitempty"`
-	DomainName        string `json:"domainName,omitempty"`
-	KubernetesNode    string `json:"kubernetesNodeName,omitempty"`
-	KubernetesNodeUID string `json:"kubernetesNodeUID,omitempty"`
+	VagrantMachine       string `json:"vagrantMachine,omitempty"`
+	LibvirtUUID          string `json:"libvirtUUID,omitempty"`
+	DomainName           string `json:"domainName,omitempty"`
+	KubernetesNode       string `json:"kubernetesNodeName,omitempty"`
+	KubernetesNodeUID    string `json:"kubernetesNodeUID,omitempty"`
+	VagrantLibvirtUUID   string `json:"-"`
+	InventoryLibvirtUUID string `json:"-"`
 }
 
 type Power struct {
@@ -114,7 +117,10 @@ type domainObservation struct {
 }
 
 type Service struct {
-	runner runner.Runner
+	runner            runner.Runner
+	vagrantExecutable string
+	virshExecutable   string
+	kubectlExecutable string
 }
 
 type sshProbeExpectation uint8
@@ -131,14 +137,52 @@ var (
 	domainNamePattern  = regexp.MustCompile(`^[A-Za-z0-9_.:+-]{1,128}$`)
 	endpointPattern    = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,255}$`)
 	diskTargetPattern  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-	domainNodePattern  = regexp.MustCompile(`(^|[_-])(k8s-[0-9]+)$`)
+	// libvirt's Vagrant provider creates the established legacy project form
+	// "kubesprayk8s-N" (without a separator). Keep this separate from the
+	// general separator-based form below: accepting an arbitrary prefix ending
+	// in k8s-N would make unrelated libvirt domains look managed.
+	legacyKubesprayDomainNodePattern = regexp.MustCompile(`^kubespray(k8s-[0-9]+)$`)
+	domainNodePattern                = regexp.MustCompile(`(^|[_-])(k8s-[0-9]+)$`)
 )
 
 func NewService(commandRunner runner.Runner) *Service {
-	return &Service{runner: commandRunner}
+	return NewServiceWithExecutables(commandRunner, "vagrant", "virsh", "kubectl")
 }
 
+// NewServiceWithExecutables binds read-only observation to the same canonical
+// executable paths used by the mutation executors.  The legacy constructor
+// intentionally keeps the command names for unit-test fakes and callers that
+// provide their own runner; production CLI construction uses this variant so
+// observation does not depend on a caller's PATH.
+func NewServiceWithExecutables(commandRunner runner.Runner, vagrantExecutable, virshExecutable, kubectlExecutable string) *Service {
+	if vagrantExecutable == "" {
+		vagrantExecutable = "vagrant"
+	}
+	if virshExecutable == "" {
+		virshExecutable = "virsh"
+	}
+	if kubectlExecutable == "" {
+		kubectlExecutable = "kubectl"
+	}
+	return &Service{runner: commandRunner, vagrantExecutable: vagrantExecutable, virshExecutable: virshExecutable, kubectlExecutable: kubectlExecutable}
+}
+
+// List holds one workspace-scoped Vagrant access window for the complete VM
+// observation. vagrant-libvirt is not safe to enter concurrently from two CLI
+// processes in the same workspace; without this window a second status query
+// can return a partial/non-zero result and manufacture a false degraded view.
+// The lock is external to workspace state, so List remains read-only.
 func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, declared upmconfig.Config) (List, error) {
+	var list List
+	err := vagrantlock.WithWorkspace(ctx, deployment.Workspace, func(lockedContext context.Context) error {
+		var listErr error
+		list, listErr = s.list(lockedContext, deployment, declared)
+		return listErr
+	})
+	return list, err
+}
+
+func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, declared upmconfig.Config) (List, error) {
 	if deployment.Workspace == "" {
 		return List{}, fmt.Errorf("deployment workspace is not available")
 	}
@@ -147,7 +191,7 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 		return List{}, err
 	}
 	statusResult, err := s.runner.Run(ctx, runner.Command{
-		Executable: "vagrant",
+		Executable: s.vagrantExecutable,
 		Args:       []string{"status", "--machine-readable"},
 		Dir:        deployment.Workspace,
 	})
@@ -176,6 +220,10 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 		return List{}, err
 	}
 	metadataNames, metadataFindings := listMetadataMachines(deployment.Workspace)
+	metadataNameSet := make(map[string]struct{}, len(metadataNames))
+	for _, name := range metadataNames {
+		metadataNameSet[name] = struct{}{}
+	}
 	domains, domainFindings, libvirtAvailable, err := s.readLibvirtInventory(ctx)
 	if err != nil {
 		return List{}, err
@@ -242,7 +290,7 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 	}
 	for _, name := range names {
 		expectedNode, isExpected := expected[name]
-		vagrantState := states[name]
+		vagrantState := normalizeVagrantState(states[name])
 		if vagrantState == "" {
 			vagrantState = "unknown"
 		}
@@ -252,10 +300,10 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 			Expected:        isExpected,
 			Managed:         deployment.Managed && isExpected,
 			Role:            expectedNode.Role,
-			VagrantState:    normalize(vagrantState),
+			VagrantState:    vagrantState,
 			LibvirtState:    "unknown",
 			KubernetesState: nodeStates[name].State,
-			Power:           Power{Desired: "unknown", Vagrant: normalize(vagrantState), Libvirt: "unknown"},
+			Power:           Power{Desired: "unknown", Vagrant: vagrantState, Libvirt: "unknown"},
 			Network:         Network{Addresses: []string{}, SSHState: "unknown"},
 			Kubernetes:      nodeStates[name],
 			Resources: Resources{
@@ -295,11 +343,28 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 			machine.Identity.VagrantMachine = name
 		}
 
-		metadataID, identityFinding := readLibvirtID(deployment.Workspace, name)
 		stateID := deployment.MachineIDs[name]
 		inventoryID := domains[name].UUID
+		_, metadataPresent := metadataNameSet[name]
+		observedCreated := vagrantState != "not_created" && vagrantState != "not created" && vagrantState != "unknown"
+		metadataID, identityFinding := "", ""
+		// vagrant status lists every declared Vagrantfile machine, including
+		// a destroyed `not_created` placeholder. Only read provider metadata
+		// when it is non-empty or another source proves a potentially created
+		// identity. This preserves stale-identity detection while preventing
+		// the empty directories left by `vagrant destroy` from becoming false
+		// VAGRANT_METADATA_ID_MISSING warnings.
+		if metadataPresent || stateID != "" || inventoryID != "" || observedCreated {
+			metadataID, identityFinding = readLibvirtID(deployment.Workspace, name)
+		}
+		// Keep the two independent live identity witnesses available to the
+		// Application Service without exposing an additional CLI field.  A
+		// failed deploy can intentionally lack a Managed State UUID; its
+		// recovery path must still prove that Vagrant metadata and libvirt
+		// inventory refer to the same domain before it is allowed to destroy it.
+		machine.Identity.VagrantLibvirtUUID = metadataID
+		machine.Identity.InventoryLibvirtUUID = inventoryID
 		identityConflict := identitiesConflict(metadataID, stateID, inventoryID)
-		observedCreated := states[name] != "" && states[name] != "not_created" && states[name] != "not created" && states[name] != "unknown"
 		if isExpected && stateID == "" && (metadataID != "" || inventoryID != "" || machine.Kubernetes.Present || observedCreated) {
 			identityConflict = true
 			machine.Findings = append(machine.Findings, newFinding("MANAGED_UUID_MISSING", "managed-state", name, "managed state UUID is missing for an observed expected machine"))
@@ -331,7 +396,7 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 			}
 			machine.Identity.LibvirtUUID = machine.LibvirtID
 			result, runErr := s.runner.Run(ctx, runner.Command{
-				Executable: "virsh",
+				Executable: s.virshExecutable,
 				Args:       []string{"domstate", machine.LibvirtID},
 			})
 			if runErr != nil {
@@ -344,7 +409,7 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 				machine.LibvirtState = normalize(result.Stdout)
 				machine.Power.Libvirt = machine.LibvirtState
 				machine.Sources["libvirt"] = "observed"
-				domInfo, infoErr := s.runner.Run(ctx, runner.Command{Executable: "virsh", Args: []string{"dominfo", machine.LibvirtID}})
+				domInfo, infoErr := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"dominfo", machine.LibvirtID}})
 				if infoErr == nil {
 					machine.Sources["libvirtInfo"] = "observed"
 					name, cpu, memory := parseDomInfo(domInfo.Stdout)
@@ -358,7 +423,7 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 				} else {
 					machine.Sources["libvirtInfo"] = "unavailable"
 				}
-				blockInfo, blockErr := s.runner.Run(ctx, runner.Command{Executable: "virsh", Args: []string{"domblklist", machine.LibvirtID, "--details"}})
+				blockInfo, blockErr := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"domblklist", machine.LibvirtID, "--details"}})
 				if blockErr == nil {
 					machine.Resources.ObservedDisks = parseBlockDevices(blockInfo.Stdout)
 					machine.Sources["blockDevices"] = "observed"
@@ -371,7 +436,7 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 		}
 		if states[name] != "" && machine.VagrantState != "not_created" && machine.VagrantState != "not created" && machine.VagrantState != "unknown" {
 			machine.Sources["ssh"] = "unavailable"
-			sshResult, sshErr := s.runner.Run(ctx, runner.Command{Executable: "vagrant", Args: []string{"ssh-config", name}, Dir: deployment.Workspace})
+			sshResult, sshErr := s.runner.Run(ctx, runner.Command{Executable: s.vagrantExecutable, Args: []string{"ssh-config", name}, Dir: deployment.Workspace})
 			if sshErr == nil {
 				machine.Network.SSHHost, machine.Network.SSHPort = parseSSHConfig(sshResult.Stdout)
 				if machine.Network.SSHHost != "" && machine.Network.SSHPort > 0 {
@@ -382,7 +447,7 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 					}
 					if expectation := expectedSSHProbe(machine); expectation != sshProbeNotApplicable {
 						probeResult, probeErr := s.runner.Run(ctx, runner.Command{
-							Executable: "vagrant",
+							Executable: s.vagrantExecutable,
 							Args:       []string{"ssh", name, "-c", "true"},
 							Dir:        deployment.Workspace,
 						})
@@ -404,11 +469,16 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 							machine.Sources["ssh"] = "unavailable"
 							machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_FAILED", "ssh", name, "fixed read-only SSH reachability probe failed"))
 						} else if expectation == sshProbeUnavailable {
-							// A failure to start the probe, or another indeterminate runner
-							// result, does not prove that the powered-off guest is unreachable.
-							machine.Network.SSHState = "unknown"
-							machine.Sources["ssh"] = "unknown"
-							machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_OUTCOME_UNKNOWN", "ssh", name, "fixed read-only SSH reachability probe did not produce a conclusive stopped-VM result"))
+							// Vagrant and libvirt have independently proved that the same
+							// identity is powered off. In that bounded case a probe that could
+							// not start cannot make SSH reachable; infer the only safe state and
+							// retain a finding so operators can distinguish it from a direct
+							// negative probe witness. If either power source were unknown,
+							// expectedSSHProbe would not enter this branch and the result would
+							// remain fail-closed as unknown.
+							machine.Network.SSHState = "unavailable"
+							machine.Sources["ssh"] = "unavailable"
+							machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_INFERRED_UNAVAILABLE", "ssh", name, "fixed read-only SSH reachability probe did not start, but Vagrant and libvirt both proved the VM is stopped"))
 						} else {
 							machine.Network.SSHState = "unavailable"
 							machine.Sources["ssh"] = "unavailable"
@@ -416,6 +486,16 @@ func (s *Service) List(ctx context.Context, deployment upmcontext.Deployment, de
 						}
 					}
 				}
+			} else if ctx.Err() != nil {
+				return List{}, ctx.Err()
+			} else if expectedSSHProbe(machine) == sshProbeUnavailable {
+				// A stopped VM may not have an ssh-config endpoint at all.
+				// With both Vagrant and libvirt explicitly stopped, that is
+				// bounded evidence of SSH unavailability rather than an
+				// indeterminate running guest. Keep the finding explicit.
+				machine.Network.SSHState = "unavailable"
+				machine.Sources["ssh"] = "unavailable"
+				machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_INFERRED_UNAVAILABLE", "ssh", name, "Vagrant ssh-config was unavailable, but Vagrant and libvirt both proved the VM is stopped"))
 			}
 		}
 		machine.Health = deriveHealth(machine, vagrantAvailable, kubernetesAvailable)
@@ -437,10 +517,10 @@ func (s *Service) readKubernetesNodes(ctx context.Context, deployment upmcontext
 		return states, &finding, false, nil
 	}
 	result, err := s.runner.Run(ctx, runner.Command{
-		Executable: "kubectl",
+		Executable: s.kubectlExecutable,
 		Args:       []string{"--kubeconfig", deployment.Kubeconfig, "get", "nodes", "-o", "json"},
 	})
-	if err != nil {
+	if err != nil || !result.Started || result.ExitCode != 0 {
 		if ctx.Err() != nil {
 			return states, nil, false, ctx.Err()
 		}
@@ -509,7 +589,7 @@ func sanitizeBootID(value string) string {
 
 func (s *Service) readLibvirtInventory(ctx context.Context) (map[string]domainObservation, []Finding, bool, error) {
 	domains := map[string]domainObservation{}
-	result, err := s.runner.Run(ctx, runner.Command{Executable: "virsh", Args: []string{"list", "--all", "--name"}})
+	result, err := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"list", "--all", "--name"}})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, false, ctx.Err()
@@ -522,16 +602,15 @@ func (s *Service) readLibvirtInventory(ctx context.Context) (map[string]domainOb
 		if domainName == "" || !domainNamePattern.MatchString(domainName) {
 			continue
 		}
-		match := domainNodePattern.FindStringSubmatch(domainName)
-		if match == nil {
+		nodeName := managedNodeNameFromDomain(domainName)
+		if nodeName == "" {
 			continue
 		}
-		nodeName := match[2]
 		if !machineNamePattern.MatchString(nodeName) {
 			findings = append(findings, newFinding("UNEXPECTED_LIBVIRT_DOMAIN", "libvirt", domainName, "libvirt reported a domain outside the supported managed topology"))
 			continue
 		}
-		uuidResult, uuidErr := s.runner.Run(ctx, runner.Command{Executable: "virsh", Args: []string{"domuuid", domainName}})
+		uuidResult, uuidErr := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"domuuid", domainName}})
 		if uuidErr != nil || !libvirtUUIDPattern.MatchString(strings.TrimSpace(uuidResult.Stdout)) {
 			findings = append(findings, newFinding("LIBVIRT_DOMAIN_UUID_UNAVAILABLE", "libvirt", nodeName, "libvirt domain UUID is unavailable for the node candidate"))
 			continue
@@ -543,6 +622,20 @@ func (s *Service) readLibvirtInventory(ctx context.Context) (map[string]domainOb
 		domains[nodeName] = domainObservation{Name: domainName, UUID: strings.TrimSpace(uuidResult.Stdout)}
 	}
 	return domains, findings, true, nil
+}
+
+// managedNodeNameFromDomain maps only documented Vagrant/libvirt domain
+// conventions to a managed topology name. The exact legacy form is required
+// for workspaces generated by libvirt_kubespray_setup.sh; the separator-based
+// form preserves ordinary provider project prefixes such as fixture_k8s-3.
+func managedNodeNameFromDomain(domainName string) string {
+	if match := legacyKubesprayDomainNodePattern.FindStringSubmatch(domainName); match != nil {
+		return match[1]
+	}
+	if match := domainNodePattern.FindStringSubmatch(domainName); match != nil {
+		return match[2]
+	}
+	return ""
 }
 
 func parseVagrantStatus(raw string) (map[string]string, error) {
@@ -584,9 +677,35 @@ func listMetadataMachines(workspace string) ([]string, []Finding) {
 			}
 			continue
 		}
+		// Vagrant can leave an empty machine/provider directory after a
+		// destroy.  It contains no identity, provider state, or guest
+		// evidence, so treating it as an observed machine would manufacture a
+		// VAGRANT_METADATA_ID_MISSING finding and make an otherwise safe
+		// node.add baseline fail closed.  Any non-empty metadata remains part of
+		// the observation and is validated by readLibvirtID below.
+		machineEntries, readErr := os.ReadDir(filepath.Join(root, entry.Name()))
+		if readErr == nil && metadataDirectoryEmpty(filepath.Join(root, entry.Name()), machineEntries) {
+			continue
+		}
 		names = append(names, entry.Name())
 	}
 	return names, findings
+}
+
+func metadataDirectoryEmpty(machinePath string, entries []os.DirEntry) bool {
+	for _, entry := range entries {
+		if entry.Name() == ".DS_Store" {
+			continue
+		}
+		if !entry.IsDir() {
+			return false
+		}
+		children, err := os.ReadDir(filepath.Join(machinePath, entry.Name()))
+		if err != nil || len(children) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func readLibvirtID(workspace, name string) (string, string) {
@@ -640,6 +759,20 @@ func normalize(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
+// normalizeVagrantState maps provider-specific stopped aliases to the
+// canonical state required by the CLI contract. Vagrant/libvirt integrations
+// have emitted both "poweroff" and "shutoff" for an already powered-off
+// machine; preserving those aliases in the durable observation would make a
+// proven stopped VM fail its postcondition or fail a subsequent start plan.
+func normalizeVagrantState(value string) string {
+	switch value = normalize(value); value {
+	case "stopped", "power off", "shutoff", "shut off":
+		return "poweroff"
+	default:
+		return value
+	}
+}
+
 func expectedSSHProbe(machine Machine) sshProbeExpectation {
 	if machine.VagrantState == "running" && machine.LibvirtState == "running" {
 		return sshProbeReachable
@@ -667,7 +800,13 @@ func deriveHealth(machine Machine, vagrantAvailable, kubernetesAvailable bool) s
 		if machine.LibvirtState == "running" || machine.KubernetesState == "ready" || machine.Network.SSHState == "reachable" {
 			return "INCONSISTENT"
 		}
-		if isStoppedPowerState(machine.LibvirtState) && kubernetesAvailable && !machine.Kubernetes.Ready && machine.Network.SSHState == "unavailable" {
+		// A fully stopped cluster is expected to lose the Kubernetes API after
+		// the control-plane VM goes down. Vagrant/libvirt plus the fixed
+		// negative SSH probe are therefore sufficient stopped evidence when the
+		// Node is not simultaneously observed Ready. A reachable API still
+		// contributes the same negative-Ready requirement; it must not be used
+		// to make a stopped VM look healthy.
+		if isStoppedPowerState(machine.LibvirtState) && !machine.Kubernetes.Ready && machine.Network.SSHState == "unavailable" {
 			return "STOPPED"
 		}
 		return "UNKNOWN"

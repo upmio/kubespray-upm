@@ -19,14 +19,107 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/admission"
 	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
+	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
 	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
+	upmtopology "github.com/upmio/kubespray-upm/upmctl/internal/topology"
+	"github.com/upmio/kubespray-upm/upmctl/internal/vagrantlock"
+	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
 )
 
 type countingRunner struct {
 	calls int
+}
+
+func TestStatusMapsVagrantWorkspaceContentionToStableError(t *testing.T) {
+	workspace, kubeconfig := managedPlanWorkspace(t)
+	service := New(newPlanFixtureRunner(kubeconfig))
+	service.observe = func(context.Context, upmcontext.Deployment, upmconfig.Config) (vm.List, error) {
+		return vm.List{}, vagrantlock.ErrBusy
+	}
+
+	_, appErr := service.Status(context.Background(), workspace, workspace)
+	if appErr == nil {
+		t.Fatal("Status() error = nil, want Vagrant workspace contention error")
+	}
+	if appErr.Code != "UPMCTL_VAGRANT_BUSY" || appErr.ExitCode != 3 {
+		t.Fatalf("Status() error = %#v, want UPMCTL_VAGRANT_BUSY exit 3", appErr)
+	}
+	if appErr.Details["workspace"] != workspace {
+		t.Fatalf("Status() error details = %#v, want workspace %q", appErr.Details, workspace)
+	}
+}
+
+func TestEmptyDeployBaselineAllowsAbsentConfigPlaceholders(t *testing.T) {
+	observed := vm.List{
+		Sources: vm.ListSources{Vagrant: "observed", Libvirt: "observed", Kubernetes: "unavailable", KubernetesAPI: "unavailable"},
+		Findings: []vm.Finding{
+			{Code: "VAGRANT_METADATA_ID_MISSING"},
+			{Code: "KUBERNETES_API_UNAVAILABLE"},
+		},
+	}
+	for index := 1; index <= 5; index++ {
+		observed.Machines = append(observed.Machines, vm.Machine{
+			Name:         fmt.Sprintf("k8s-%d", index),
+			Index:        index,
+			Expected:     true,
+			Managed:      true,
+			Identity:     vm.Identity{VagrantMachine: fmt.Sprintf("k8s-%d", index)},
+			VagrantState: "not_created",
+			LibvirtState: "unknown",
+			Health:       "UNKNOWN",
+		})
+	}
+	if !emptyDeployBaselineSafe(observed) {
+		t.Fatalf("empty deploy baseline was rejected: %#v", observed)
+	}
+	observed.Machines[0].Identity.LibvirtUUID = "11111111-1111-4111-8111-111111111111"
+	if emptyDeployBaselineSafe(observed) {
+		t.Fatal("managed libvirt identity was accepted as an empty deploy baseline")
+	}
+}
+
+func TestEnvironmentPowerStateAllowsDegradedRunningCleanup(t *testing.T) {
+	binding := upmtopology.Binding{Nodes: []upmtopology.Node{
+		{Name: "k8s-1", Role: upmtopology.RolePrimary},
+		{Name: "k8s-2", Role: upmtopology.RoleService},
+		{Name: "k8s-3", Role: upmtopology.RoleWorker},
+	}}
+	observed := vm.List{Machines: []vm.Machine{
+		{Name: "k8s-1", Identity: vm.Identity{LibvirtUUID: "11111111-1111-4111-8111-111111111111"}, VagrantState: "running", LibvirtState: "running", Health: "RUNNING_HEALTHY"},
+		{Name: "k8s-2", Identity: vm.Identity{LibvirtUUID: "22222222-2222-4222-8222-222222222222"}, VagrantState: "running", LibvirtState: "running", Health: "RUNNING_HEALTHY"},
+		{Name: "k8s-3", Identity: vm.Identity{LibvirtUUID: "33333333-3333-4333-8333-333333333333"}, VagrantState: "running", LibvirtState: "running", Health: "RUNNING_DEGRADED"},
+	}}
+	if got := environmentPowerState(observed, binding); got != "RUNNING" {
+		t.Fatalf("degraded running cleanup state = %q, want RUNNING", got)
+	}
+	observed.Machines[2].VagrantState = "poweroff"
+	observed.Machines[2].LibvirtState = "shut off"
+	if got := environmentPowerState(observed, binding); got != "MIXED" {
+		t.Fatalf("mixed cleanup state = %q, want MIXED", got)
+	}
+}
+
+func TestEnvironmentPowerStateSafeForDestroyAllowsMixedBoundPower(t *testing.T) {
+	binding := upmtopology.Binding{Nodes: []upmtopology.Node{
+		{Name: "k8s-1", Role: upmtopology.RolePrimary},
+		{Name: "k8s-2", Role: upmtopology.RoleService},
+		{Name: "k8s-3", Role: upmtopology.RoleWorker},
+	}}
+	observed := vm.List{Machines: []vm.Machine{
+		{Name: "k8s-1", Expected: true, Managed: true, VagrantState: "running", LibvirtState: "running", Identity: vm.Identity{VagrantMachine: "k8s-1", LibvirtUUID: "11111111-1111-4111-8111-111111111111"}},
+		{Name: "k8s-2", Expected: true, Managed: true, VagrantState: "poweroff", LibvirtState: "shut off", Identity: vm.Identity{VagrantMachine: "k8s-2", LibvirtUUID: "22222222-2222-4222-8222-222222222222"}},
+		{Name: "k8s-3", Expected: true, Managed: true, VagrantState: "poweroff", LibvirtState: "shut off", Identity: vm.Identity{VagrantMachine: "k8s-3", LibvirtUUID: "33333333-3333-4333-8333-333333333333"}},
+	}}
+	if !environmentPowerStateSafeForDestroy(observed, binding) {
+		t.Fatal("mixed bound Vagrant/libvirt power state was rejected for cleanup")
+	}
+	observed.Machines[1].Identity.LibvirtUUID = ""
+	if environmentPowerStateSafeForDestroy(observed, binding) {
+		t.Fatal("destroy cleanup accepted a missing bound libvirt identity")
+	}
 }
 
 func (r *countingRunner) Run(context.Context, runner.Command) (runner.Result, error) {
@@ -40,6 +133,39 @@ type planFixtureRunner struct {
 	unexpected []runner.Command
 }
 
+func TestCapabilitiesExposeImplementedM1Surfaces(t *testing.T) {
+	capabilities := New(&countingRunner{}).Capabilities()
+	if capabilities.Phase != "phase-m1-environment-lifecycle" {
+		t.Fatalf("phase = %q, want phase-m1-environment-lifecycle", capabilities.Phase)
+	}
+	wantAvailable := []string{
+		"environment.adopt", "context.discover", "config.init", "config.validate", "status",
+		"vm.observe.basic", "vm.observe.full", "vm.inspect", "vm.ssh", "node.observe",
+		"plan.vm.start", "plan.vm.stop", "plan.vm.restart", "plan.cluster.lifecycle",
+		"plan.cluster.deploy-destroy", "plan.node.add-remove", "plan.get", "plan.validate",
+		"preflight.plan", "plan.apply", "approval.manage", "operation.get", "operation.manage",
+		"executor.vm.start", "vm.mutate", "cluster.deploy", "node.scale", "verify", "report.generate",
+	}
+	wantUnavailable := []string{"addon.manage", "mcp.server"}
+	actual := make(map[string]bool, len(capabilities.Capabilities))
+	for _, capability := range capabilities.Capabilities {
+		if _, duplicate := actual[capability.Name]; duplicate {
+			t.Fatalf("duplicate capability %q", capability.Name)
+		}
+		actual[capability.Name] = capability.Available
+	}
+	for _, name := range wantAvailable {
+		if available, ok := actual[name]; !ok || !available {
+			t.Fatalf("capability %q = (%t, %t), want available", name, available, ok)
+		}
+	}
+	for _, name := range wantUnavailable {
+		if available, ok := actual[name]; !ok || available {
+			t.Fatalf("capability %q = (%t, %t), want unavailable", name, available, ok)
+		}
+	}
+}
+
 func (r *planFixtureRunner) Run(_ context.Context, command runner.Command) (runner.Result, error) {
 	r.commands = append(r.commands, command)
 	key := command.Executable + " " + fmt.Sprint(command.Args)
@@ -47,6 +173,9 @@ func (r *planFixtureRunner) Run(_ context.Context, command runner.Command) (runn
 	if !ok {
 		r.unexpected = append(r.unexpected, command)
 		return runner.Result{}, fmt.Errorf("unexpected or non-read-only command: %s", key)
+	}
+	if result.ExitCode == 0 && !result.Started {
+		result.Started = true
 	}
 	return result, nil
 }
@@ -756,6 +885,11 @@ func managedWorkspace(t *testing.T, unsafe bool) string {
 		"files": map[string]string{
 			"Vagrantfile":       digest(vagrantfile),
 			"vagrant/config.rb": digest(configContents),
+		},
+		"machines": map[string]string{
+			"k8s-1": "11111111-1111-4111-8111-111111111111",
+			"k8s-2": "22222222-2222-4222-8222-222222222222",
+			"k8s-3": "33333333-3333-4333-8333-333333333333",
 		},
 		"adoption": managedTestAdoption(),
 	}

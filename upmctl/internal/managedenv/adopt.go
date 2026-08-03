@@ -111,6 +111,67 @@ func Prepare(workspace, environmentID string) (State, error) {
 	return state, nil
 }
 
+// RefreshGeneratedFileDigests returns a copy of state whose explicitly
+// allowlisted generated-file bindings reflect the current safe files in the
+// managed workspace. It is intended for an admitted Vagrant/Kubespray
+// operation after its external command receipt has been durably recorded.
+//
+// The helper never follows a symlink, accepts paths outside the workspace, or
+// updates files outside the caller-provided allowlist. Missing generated
+// files are removed from the optional file bindings; required identity files
+// still fail State.Validate below.
+func RefreshGeneratedFileDigests(workspace string, state State, relativePaths []string) (State, error) {
+	root, err := realWorkspace(workspace)
+	if err != nil {
+		return State{}, failure(FailureUnsafeWorkspace, "%v", err)
+	}
+	if state.Workspace != root {
+		return State{}, failure(FailureStoreUnsafe, "managed state workspace does not match the canonical workspace")
+	}
+	if err := state.Validate(); err != nil {
+		return State{}, failure(FailureStoreUnsafe, "managed state is invalid: %v", err)
+	}
+
+	next := state
+	next.Files = make(map[string]string, len(state.Files))
+	for path, digest := range state.Files {
+		next.Files[path] = digest
+	}
+	for _, relative := range relativePaths {
+		relative = filepath.ToSlash(filepath.Clean(relative))
+		if relative == "." || filepath.IsAbs(relative) || !isGeneratedFilePath(relative) {
+			return State{}, failure(FailureUnsafeWorkspace, "generated file path is not an allowlisted relative path: %s", relative)
+		}
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		_, statErr := os.Lstat(path)
+		if errors.Is(statErr, os.ErrNotExist) {
+			delete(next.Files, relative)
+			continue
+		}
+		if statErr != nil {
+			return State{}, failure(FailureUnsafeWorkspace, "inspect generated file %s: %v", relative, statErr)
+		}
+		digest, digestErr := safeFileDigest(root, path, 16<<20)
+		if digestErr != nil {
+			return State{}, failure(FailureUnsafeWorkspace, "generated file %s is not safe: %v", relative, digestErr)
+		}
+		next.Files[relative] = digest
+	}
+	if err := next.Validate(); err != nil {
+		return State{}, failure(FailureStoreUnsafe, "refreshed managed state is invalid: %v", err)
+	}
+	return next, nil
+}
+
+func isGeneratedFilePath(path string) bool {
+	switch path {
+	case "inventory/sample/artifacts/admin.conf", "artifacts/admin.conf":
+		return true
+	default:
+		return false
+	}
+}
+
 func inspectLibvirtMetadata(root string, config upmconfig.Config) (map[string]string, error) {
 	machinesPath := filepath.Join(root, ".vagrant", "machines")
 	entries, err := readRealDirectory(root, machinesPath)

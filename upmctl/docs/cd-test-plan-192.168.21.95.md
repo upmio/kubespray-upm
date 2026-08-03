@@ -53,12 +53,19 @@ CD-010 只比较摘要、UID、名称和状态，不复制 kubeconfig、私钥�
 - FAIL（退出码 1）：制品、CLI、日志契约或快照安全门禁失败；停止流水线，保留 artifact，
   先分析根因，再重建候选制品。
 
-## 明确不属于本 CD 流程的测试
+## 默认不属于本只读 CD 流程的测试
 
 environment adopt、Approval grant/revoke、Preflight READY、有效 Apply、VM
 start/stop/restart、Vagrant provision/destroy、Kubernetes cordon/drain/delete/add-node、
 Addon 安装以及恢复性操作需要人类控制的 TTY、独立维护窗口和可恢复 fixture。它们不能由本
-CI/CD Job 自动执行，也不能用底层 Vagrant、virsh 或 kubectl 命令替代 upmctl 真实能力。
+只读 CI/CD Job 自动执行，也不能用底层 Vagrant、virsh 或 kubectl 命令替代 upmctl 真实能力。
+
+如需在后续专用测试窗口中自动化 grant，必须使用单独的、受保护的测试候选制品（`make
+build-linux-amd64-test`，`-tags upmctl_test`），设置 `UPMCTL_TEST_AUTO_APPROVAL=1` 和与工作区完全相等的
+`UPMCTL_TEST_ENVIRONMENT_ID`，并强制传入私有 `--log-file`。仅可调用
+`approval grant --test-auto`；输出、runtime.jsonl、Approval/Plan/Operation journal 和前后快照必须作为
+审计 artifact 保存。该例外不适用于生产或普通 release binary，且 Apply 仍需 fresh Preflight、固定能力
+边界和显式测试任务授权。
 
 ## 交付证据
 
@@ -72,4 +79,3 @@ CI/CD Job 自动执行，也不能用底层 Vagrant、virsh 或 kubectl 命令�
 - evidence-sha256.txt 和人工 PASS/BLOCKED/FAIL 结论。
 
 报告模板中必须记录执行人、时间、测试主机、workspace、Runner 用户和是否发生目标变更。
-
