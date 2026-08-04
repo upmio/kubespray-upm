@@ -32,6 +32,8 @@ latestRun:
   verdict: NOT_RELEASE_READY
   binaryVersion: 0.1.0-rc5-test
   binarySha256: 59a9dec818507935bb5fa376af7c133dac16fa53248de7bc4bff5d4c057fe1c4
+  releaseArtifact: upmctl_0.1.0-rc5_linux_amd64.tar.gz
+  releaseArtifactSha256: 099b40b814fe05fffdedcab222994cda6e47ac1f18e63ccd1ed893e3e8793082
   managedState: ACTIVE
   managedStateSha256: a96bb3f30cf691a57225f5065c1177602ce648fbfa64720bdcabe38ff9a9a232
   readOnlyReport: /root/upmctl-test/reports/release-gate-readonly-20260724T153042Z
