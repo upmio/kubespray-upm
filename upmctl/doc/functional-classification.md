@@ -13,7 +13,7 @@
 | G2 | 核心观测 | `vm list/status/inspect`、`node list/status`、Vagrant/libvirt/Kubernetes 关联 | G1 | 无 | `VERIFIED_READ_ONLY` |
 | G3 | 所有变更共同门禁 | `plan`、`plan get/validate`、`preflight`、TTY Approval、Claim、lock、Operation journal | G1、G2 | 只写不可变控制工件；Approval 需要人类 TTY | `VERIFIED_READ_ONLY`；cluster.deploy Approval/Apply 已有真实证据 |
 | G4 | 单 VM 生命周期 | 普通 Worker `vm.start`、`vm.stop`、`vm.restart`、受限 `vm ssh` | G2、G3、node-health/disruption | VM/Kubernetes 状态变化 | `IMPLEMENTED_NOT_REAL_E2E`；需要授权维护窗口复测 |
-| G5 | 固定集群生命周期 | `cluster deploy/destroy/start/stop/restart` | G2、G3、Vagrant/Kubespray | 全部 VM/集群状态变化 | `cluster.deploy` 和 `cluster.destroy` 已有 `VERIFIED_REAL_E2E`；`cluster.stop` 已成功但 `cluster.start` 曾为 `PARTIAL`，当前组仍为 `PARTIAL_REAL_E2E`，`cluster.restart` 需当前拓扑独立证据 |
+| G5 | 固定集群生命周期 | `cluster deploy/destroy/start/stop/restart` | G2、G3、Vagrant/Kubespray | 全部 VM/集群状态变化 | `cluster.deploy` 和 `cluster.destroy` 已有 `VERIFIED_REAL_E2E`；`cluster.stop` 已成功；rc5 的当前拓扑 `cluster.restart` 真实 Apply 因 k8s-7 containerd 残留 Cilium reservation 进入 `PARTIAL`，修复后只读 verify 已恢复 `VERIFIED`，仍需从健康 ACTIVE 重新完成独立成功闭环 |
 | G6 | Kubernetes Worker 增减 | `node add/remove`，仅连续下一个或最高普通 Worker | G2、G3、Kubespray facts/scale/remove、drain 安全检查 | VM、Node、配置拓扑变化 | `VERIFIED_REAL_E2E`（2026-08-03 `k8s-8` add/remove）；并发读写修复待候选制品远端回归 |
 | G7 | 健康与交付证据 | `verify`、`report generate`、release smoke、CD read-only、Skill 执行约束 | G2、G3 | 无（报告只读） | `VERIFIED_READ_ONLY` |
 | G8 | 明确关闭/预留 | Addon lifecycle、MCP Server、任意 VM create/destroy、直接 VM mutation、force/透传、控制面/服务节点扩缩 | — | 不应有副作用 | `REFUSAL_ONLY` / `NOT_SUPPORTED` |

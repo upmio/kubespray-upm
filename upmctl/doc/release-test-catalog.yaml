@@ -24,28 +24,34 @@ policy:
 environment:
   host: 192.168.21.95
   workspace: /root/kubespray-upm-current/vagrant_setup_scripts/kubespray-upm
-  binary: /root/upmctl-test/bin/upmctl-linux-amd64
+  binary: /root/upmctl-test/bin/upmctl-rc5-test-linux-amd64
   provider: libvirt
   topology: "k8s-1 control-plane/etcd, k8s-2 service worker, k8s-3..k8s-7 ordinary workers"
 latestRun:
-  runId: release-gate-20260803-m1-node-scale-cilium
+  runId: release-gate-20260804-rc5-cluster-restart-partial
   verdict: NOT_RELEASE_READY
-  binaryVersion: 0.1.0-m1-cilium-scale-fix-20260803
-  binarySha256: 737eef4960405e81863513aafc0ecd750a1af12b19548cb24e5a5198d7fbd666
+  binaryVersion: 0.1.0-rc5-test
+  binarySha256: 59a9dec818507935bb5fa376af7c133dac16fa53248de7bc4bff5d4c057fe1c4
   managedState: ACTIVE
   managedStateSha256: a96bb3f30cf691a57225f5065c1177602ce648fbfa64720bdcabe38ff9a9a232
   readOnlyReport: /root/upmctl-test/reports/release-gate-readonly-20260724T153042Z
   hostSafeReport: /root/upmctl-test/reports/release-gate-host-safe-20260724T153820Z
   realEvidence:
-    testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
+    testRun: upmctl/doc/test-run-192.168.21.95-20260804-cluster-restart-rc5.md
     operationIds:
       nodeAdd: operation-800f7684cbf50600322f9f31486a7bb87980975b663878db96e38803371eb124
       nodeRemove: operation-e1841e5a0ab8aa19bd1d26721459e595f058502763a71c9dc986623e490c20d8
+      clusterRestartPartial: operation-f382ad785d537ce745079f1713ba386a17176dc240af3370ba89b287d9973589
     planIds:
       nodeAdd: plan-2b63240690fb6aa6b823b4b5e418f24811bcf386af672fa9f81da63329d161ff
       nodeRemove: plan-9b040d1066122c7b4438b874ce71ad3d74cbfb99224a3de3706e85a54dacc373
+      clusterRestartPartial: plan-ed594b4d0e50e14e90e169582d9df400d9fc8ba8e246b9cd35acefb0e63254b0
     auditLog: /var/log/upmctl/runtime.jsonl
     auditLogSha256: 79675d1a9358fe09f7f09e22e6be38f9010226f59ab43937a6219a76a8e9baf7
+    remediation:
+      log: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/cilium-remediation-20260804.log
+      logSha256: f72831d53ff8ada947959711f9c0bb0af0f765b5e7ced8a2ac8aa92de27ca0cc
+      postRemediationVerify: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/verify-post-remediation.json
     supplementalEvidence:
       vmLifecycleTestAuto:
         testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-vm-lifecycle-testauto.md
@@ -323,7 +329,7 @@ groups:
         expected: "stop all domains safely; start k8s-1/API first; restart boot IDs/full verify"
         evidence: [ordered-journal, domain-states, node-bootIDs, verify]
         status: PARTIAL_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260804-cluster-restart-rc5.md
 
   - id: G6
     name: node-scale

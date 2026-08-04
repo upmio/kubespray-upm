@@ -19,6 +19,7 @@ CLI 能力按依赖关系分组，并为每组定义可重复的测试样例、�
 
 - [2026-08-03 M1 Worker 增减与 Cilium scale](test-run-192.168.21.95-20260803-m1-node-scale-cilium.md)
 - [2026-08-03 control-state 并发读取修复制品只读回归](test-run-192.168.21.95-20260803-controlstate-retry-readonly.md)
+- [2026-08-04 cluster.restart rc5 失败与运行时修复审计](test-run-192.168.21.95-20260804-cluster-restart-rc5.md)
 - [2026-07-29 M1 恢复清理与重新部署](test-run-192.168.21.95-20260729-m1-recovery-deploy.md)
 - [2026-07-30 M1 cluster.deploy 最终验收](test-run-192.168.21.95-20260730-m1-final.md)
 - [2026-07-25/26 cluster.deploy](test-run-192.168.21.95-20260725-final-cluster-deploy.md)
