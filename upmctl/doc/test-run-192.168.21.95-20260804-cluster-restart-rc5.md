@@ -66,6 +66,10 @@ f72831d53ff8ada947959711f9c0bb0af0f765b5e7ced8a2ac8aa92de27ca0cc
 均为 healthy。原始失败后的 verify/report 仍保留在报告目录；它们明确记录了失败状态，
 没有被覆盖。
 
+随后启动的 `report generate` 尚未取得终态：测试主机在该进程运行期间停止返回 SSH/HTTP
+协议数据，`report-post-remediation.json` 仍为空。没有因此启动第二个 report、Apply 或
+任何并发恢复命令；该项必须在主机恢复后重新执行并保存 exit code、JSON 和 SHA-256。
+
 ## 3. 发布判定
 
 本次结果只能证明：
@@ -78,4 +82,3 @@ f72831d53ff8ada947959711f9c0bb0af0f765b5e7ced8a2ac8aa92de27ca0cc
 健康 `ACTIVE` 状态重新生成 fresh Plan，完成新的 Approval、Preflight、真实 Apply、
 Operation、verify 和 report，并单独保留成功 Operation 证据。直到该闭环及正式人类
 TTY Approval 完成，G5 和整体 release verdict 仍保持 `NOT_RELEASE_READY`。
-
