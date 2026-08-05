@@ -659,6 +659,37 @@ func TestApplyPlanPostconditionPollingStopsAtFixedDeadline(t *testing.T) {
 	commandRunner.AssertDone(t)
 }
 
+func TestApplyPlanInternalPostconditionDeadlineIsPartial(t *testing.T) {
+	workspace, candidate, _, pre := eligibleApplyFixture(t, "k8s-3")
+	degraded := healthyRunningList(pre, "k8s-3")
+	degradedTarget, _ := machineByName(&degraded, "k8s-3")
+	degradedTarget.Health, degradedTarget.Kubernetes.Ready, degradedTarget.Kubernetes.State = "RUNNING_DEGRADED", false, "not-ready"
+	vagrantPath, command := expectedApplyCommand(t, workspace, "k8s-3")
+	commandRunner := testkit.NewScriptedRunner(testkit.Expect(command, testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)))
+	observations := []vm.List{pre, pre}
+	for i := 0; i < 16; i++ {
+		observations = append(observations, degraded)
+	}
+	service := applyTestService(commandRunner, vagrantPath, sequenceObserver(t, observations...))
+	service.postcondition = func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.Machine) postconditionEvidence {
+		return postconditionEvidence{Complete: false, Codes: []string{"CLUSTER_HEALTH_NOT_READY"}}
+	}
+	service.postconditionNow = time.Now
+	service.postconditionTimeout = 20 * time.Millisecond
+	service.postconditionInterval = 5 * time.Millisecond
+
+	createdAt := time.Date(2026, 7, 17, 8, 3, 0, 0, time.UTC)
+	result, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-internal-postcondition-deadline", CLIVersion: "0.1.0-test"}, fixedClock(createdAt))
+	if appErr != nil || result.Operation.Status != "PARTIAL" || result.Operation.Terminal == nil || result.Operation.Terminal.ReasonCode != "VM_START_POSTCONDITION_FAILED" {
+		t.Fatalf("ApplyPlan() = %#v, %#v", result, appErr)
+	}
+	if !strings.Contains(strings.Join(result.Operation.Terminal.Evidence, " "), "UPMCTL_POSTCONDITION_TIMEOUT") {
+		t.Fatalf("terminal evidence = %#v", result.Operation.Terminal.Evidence)
+	}
+	commandRunner.AssertDone(t)
+}
+
 func TestApplyPlanPostconditionPollingStopsImmediatelyOnIdentityDrift(t *testing.T) {
 	workspace, candidate, _, pre := eligibleApplyFixture(t, "k8s-3")
 	drifted := healthyRunningList(pre, "k8s-3")

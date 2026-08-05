@@ -417,6 +417,17 @@ func (s *Service) continueNewApply(ctx context.Context, cwd string, deployment u
 			waitFor = remaining
 		}
 		if err := waiter(verifyContext, waitFor); err != nil {
+			// The service-owned postcondition deadline is a bounded health
+			// observation, not an interrupted mutation.  Preserve the
+			// successful Vagrant receipt and classify the resulting Operation
+			// as PARTIAL so callers can distinguish "still converging" from a
+			// caller cancellation.  A parent-context cancellation/deadline
+			// remains INTERRUPTED because the caller stopped the protocol.
+			if s.postconditionTimeout > 0 && ctx.Err() == nil &&
+				errors.Is(err, context.DeadlineExceeded) && verifyContext.Err() != nil {
+				health.Codes = append(health.Codes, "UPMCTL_POSTCONDITION_TIMEOUT")
+				break
+			}
 			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "POSTCONDITION_WAIT_INTERRUPTED", "Postcondition verification was interrupted", []string{"bounded postcondition wait interrupted"}, clock)
 		}
 	}
