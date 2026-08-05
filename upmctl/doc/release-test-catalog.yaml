@@ -72,6 +72,15 @@ latestRun:
       binary: /root/upmctl-test/bin/upmctl-controlstate-retry-20260803-linux-amd64
       binarySha256: 2bc4ccebc6fb02b76d249be80d9a8cb9e2f5e008c04378ed670b128b92663c0c
       auditLogSha256: d363f17740ce3e306f5007fb91e4fedec8c1c8825e26f98938840d2046520f0b
+      hostSafeCliCoverage:
+        runId: release-gate-20260805-host-safe-rc5-postcondition
+        testRun: upmctl/doc/test-run-192.168.21.95-20260805-rc5-follow-up.md
+        binary: /root/upmctl-test/bin/upmctl-rc5-postcondition-20260805-test-linux-amd64
+        binarySha256: 3b644420411f1fb5059b0285efff5dfa059c236860cc8e4dae5c81751885e0a7
+        reportDir: /root/upmctl-test/reports/host-safe-rc5-postcondition-20260805-nontty
+        resultsSha256: 6dca7174a63af3614e1a7a18069807308c1885e26bd7c8456e1a9a2ce2d808b7
+        auditLogSha256: 7a2cd9f576f23a209931bed0be32b9264b96d36fe241a47e840295a109583e44
+        status: VERIFIED_READ_ONLY
     historicalEvidence:
       clusterDeploy:
         testRun: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
