@@ -268,7 +268,7 @@ func validateClusterOperationIntegrity(o Operation) error {
 	if err := validateClusterWorkflow(o.Action, o.Workflow); err != nil {
 		return err
 	}
-	if o.RecoveryPolicy.OrdinaryApplyReplay || o.RecoveryPolicy.AutomaticStopOnFailure || len(o.RecoveryPolicy.ResumeRequiredStatuses) != 0 {
+	if o.RecoveryPolicy.OrdinaryApplyReplay || o.RecoveryPolicy.AutomaticStopOnFailure || len(o.RecoveryPolicy.ResumeRequiredStatuses) != 2 || o.RecoveryPolicy.ResumeRequiredStatuses[0] != "PARTIAL" || o.RecoveryPolicy.ResumeRequiredStatuses[1] != "INTERRUPTED" {
 		return fmt.Errorf("cluster workflow recoveryPolicy is invalid")
 	}
 	expectedID, err := admission.DeriveOperationID(o.PlanBinding.PlanID, o.ApprovalBinding.ApprovalID, o.EnvironmentBinding.EnvironmentID, o.Action, o.Scope)

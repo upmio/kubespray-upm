@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +77,315 @@ func TestClusterStopExecutesFixedOrderAndIsIdempotent(t *testing.T) {
 	if repeated.Disposition != "REUSED_TERMINAL" || repeated.Operation.Status != "SUCCEEDED" || commandRunner.CallCount() != 3 {
 		t.Fatalf("repeated cluster stop = %#v, calls=%d", repeated, commandRunner.CallCount())
 	}
+}
+
+func TestClusterStopResumeUsesDurableReceiptWithoutReplayingTheCompletedStep(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, lifecycleKubectlExecutable(t))
+	planner := New(fixture)
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	pre, appErr := planner.ListVMs(context.Background(), workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	candidate, appErr := planner.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStop, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	grantTestApproval(t, workspace, candidate, "req-cluster-stop-resume-approval")
+	vagrant := lifecycleVagrantExecutable(t)
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandRunner := testkit.NewScriptedRunner(
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-3"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-2"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-1"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+	)
+	service := New(commandRunner)
+	service.vagrantExecutable = vagrant
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+		return clusterVerifyEvidence{Complete: true}
+	}
+	stopped3 := clusterStoppedList(pre, "k8s-3")
+	stopped32 := clusterStoppedList(pre, "k8s-3", "k8s-2")
+	stopped321 := clusterStoppedList(pre, "k8s-3", "k8s-2", "k8s-1")
+	// The second halt has a durable successful receipt, but the first Apply
+	// observation still shows k8s-2 running. Resume must prove that receipt
+	// against stopped32 and issue only the remaining k8s-1 halt.
+	service.observe = sequenceObserver(t, pre, pre, pre, stopped3, stopped3, stopped3, stopped32, stopped32, stopped321)
+	first, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID, ApplyRequest{RequestID: "req-cluster-stop-resume", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("initial ApplyPlan() error = %#v", appErr)
+	}
+	if first.Operation.Status != "PARTIAL" || first.Operation.Terminal == nil || first.Operation.Terminal.ReasonCode != "CLUSTER_COMMAND_FAILED" {
+		t.Fatalf("initial partial cluster operation = %#v", first.Operation)
+	}
+	if commandRunner.CallCount() != 2 {
+		t.Fatalf("initial command count = %d, want 2", commandRunner.CallCount())
+	}
+	resumed, appErr := service.ResumeOperation(context.Background(), workspace, workspace, first.Operation.Operation.OperationID, fixedClock(now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ResumeOperation() error = %#v", appErr)
+	}
+	if resumed.Status != "SUCCEEDED" || resumed.Recovery.ResumeRequired || resumed.Recovery.ResumeAvailable {
+		t.Fatalf("resumed cluster operation = %#v", resumed)
+	}
+	if commandRunner.CallCount() != 3 {
+		t.Fatalf("resume replayed a completed cluster step: command count=%d, want 3", commandRunner.CallCount())
+	}
+	stepRuns := map[string]int{}
+	recoverySeen := false
+	for _, entry := range resumed.Journal.Entries {
+		switch payload := entry.Payload.(type) {
+		case operation.ObservationRecorded:
+			if payload.Phase == "RECOVERY" {
+				recoverySeen = true
+				if entry.Attempt != 2 || payload.RecoveryFencing == nil {
+					t.Fatalf("recovery event binding = %#v", entry)
+				}
+			}
+		case operation.StepRunning:
+			stepRuns[payload.StepID]++
+		}
+	}
+	if !recoverySeen || stepRuns["cluster-01-halt"] != 1 || stepRuns["cluster-02-halt"] != 1 || stepRuns["cluster-03-halt"] != 1 {
+		t.Fatalf("cluster resume journal did not preserve exactly-once steps: recovery=%v runs=%#v", recoverySeen, stepRuns)
+	}
+}
+
+func TestClusterStopResumeIdentityDriftFailsClosedBeforeRecoveryJournal(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, lifecycleKubectlExecutable(t))
+	planner := New(fixture)
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	pre, appErr := planner.ListVMs(context.Background(), workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	candidate, appErr := planner.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStop, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	grantTestApproval(t, workspace, candidate, "req-cluster-stop-resume-identity-approval")
+
+	vagrant := lifecycleVagrantExecutable(t)
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandRunner := testkit.NewScriptedRunner(
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-3"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-2"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-1"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+	)
+	service := New(commandRunner)
+	service.vagrantExecutable = vagrant
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+		return clusterVerifyEvidence{Complete: true}
+	}
+	stopped3 := clusterStoppedList(pre, "k8s-3")
+	stopped32 := clusterStoppedList(pre, "k8s-3", "k8s-2")
+	drifted := cloneVMList(stopped32)
+	driftedTarget, found := machineByName(&drifted, "k8s-2")
+	if !found {
+		t.Fatal("fixture is missing k8s-2")
+	}
+	driftedTarget.Identity.LibvirtUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	service.observe = sequenceObserver(t, pre, pre, pre, stopped3, stopped3, stopped3, drifted)
+
+	partial, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-cluster-stop-resume-identity", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("initial ApplyPlan() error = %#v", appErr)
+	}
+	if partial.Operation.Status != "PARTIAL" || partial.Operation.Terminal == nil {
+		t.Fatalf("initial partial cluster operation = %#v", partial.Operation)
+	}
+	before := partial.Operation.Journal
+	_, appErr = service.ResumeOperation(context.Background(), workspace, workspace,
+		partial.Operation.Operation.OperationID, fixedClock(now.Add(3*time.Minute)))
+	if appErr == nil || appErr.Code != "UPMCTL_CLUSTER_IDENTITY_DRIFT" {
+		t.Fatalf("ResumeOperation(identity drift) error = %#v", appErr)
+	}
+	after, err := operation.NewStore(workspace).Inspect(partial.Operation.Operation.OperationID, now.Add(4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Journal.EntryCount != before.EntryCount || after.Journal.HeadDigest == nil || before.HeadDigest == nil || *after.Journal.HeadDigest != *before.HeadDigest {
+		t.Fatalf("identity-drift recovery wrote journal: before=%#v after=%#v", before, after.Journal)
+	}
+	if commandRunner.CallCount() != 2 {
+		t.Fatalf("identity-drift recovery replayed or advanced cluster workflow: calls=%d", commandRunner.CallCount())
+	}
+}
+
+func TestClusterStopResumeUnknownReceiptRemainsInterruptedWithoutReplay(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, lifecycleKubectlExecutable(t))
+	planner := New(fixture)
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	pre, appErr := planner.ListVMs(context.Background(), workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	candidate, appErr := planner.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStop, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	grantTestApproval(t, workspace, candidate, "req-cluster-stop-resume-unknown-approval")
+
+	vagrant := lifecycleVagrantExecutable(t)
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandRunner := testkit.NewScriptedRunner(
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-3"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-2"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-1"), testkit.Respond(runner.Result{Started: true, ExitCode: -1}, errors.New("command boundary unknown"))),
+	)
+	service := New(commandRunner)
+	service.vagrantExecutable = vagrant
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+		return clusterVerifyEvidence{Complete: true}
+	}
+	stopped3 := clusterStoppedList(pre, "k8s-3")
+	stopped32 := clusterStoppedList(pre, "k8s-3", "k8s-2")
+	service.observe = sequenceObserver(t, pre, pre, pre, stopped3, stopped3, stopped32, stopped32, stopped32, stopped32)
+
+	interrupted, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-cluster-stop-resume-unknown", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("initial ApplyPlan() error = %#v", appErr)
+	}
+	if interrupted.Operation.Status != "INTERRUPTED" || interrupted.Operation.Terminal == nil || interrupted.Operation.Terminal.ReasonCode != "CLUSTER_COMMAND_OUTCOME_UNKNOWN" {
+		t.Fatalf("unknown-outcome cluster operation = %#v", interrupted.Operation)
+	}
+	beforeCalls := commandRunner.CallCount()
+	resumed, appErr := service.ResumeOperation(context.Background(), workspace, workspace,
+		interrupted.Operation.Operation.OperationID, fixedClock(now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ResumeOperation(unknown receipt) error = %#v", appErr)
+	}
+	if resumed.Status != "INTERRUPTED" || resumed.Terminal == nil || resumed.Terminal.ReasonCode != "CLUSTER_COMMAND_OUTCOME_UNKNOWN" {
+		t.Fatalf("unknown receipt recovery = %#v", resumed)
+	}
+	if commandRunner.CallCount() != beforeCalls {
+		t.Fatalf("unknown receipt recovery replayed cluster mutation: before=%d after=%d", beforeCalls, commandRunner.CallCount())
+	}
+	if got := resumed.Journal.Entries[len(resumed.Journal.Entries)-2].Payload.(operation.ObservationRecorded).Phase; got != "RECOVERY" {
+		t.Fatalf("unknown receipt recovery did not persist RECOVERY observation: %s", got)
+	}
+	commandRunner.AssertDone(t)
+}
+
+func TestClusterStopResumeConcurrentCallsAreFenced(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	fixture := newLifecyclePlanFixtureRunner(kubeconfig, lifecycleKubectlExecutable(t))
+	planner := New(fixture)
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	pre, appErr := planner.ListVMs(context.Background(), workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	candidate, appErr := planner.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStop, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	grantTestApproval(t, workspace, candidate, "req-cluster-stop-resume-concurrent-approval")
+
+	vagrant := lifecycleVagrantExecutable(t)
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandRunner := testkit.NewScriptedRunner(
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-3"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-2"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "halt", "k8s-1"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+	)
+	service := New(commandRunner)
+	service.vagrantExecutable = vagrant
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+		return clusterVerifyEvidence{Complete: true}
+	}
+	stopped3 := clusterStoppedList(pre, "k8s-3")
+	stopped32 := clusterStoppedList(pre, "k8s-3", "k8s-2")
+	stopped321 := clusterStoppedList(pre, "k8s-3", "k8s-2", "k8s-1")
+	service.observe = sequenceObserver(t, pre, pre, pre, stopped3, stopped3, stopped3, stopped32, stopped32, stopped321)
+	partial, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-cluster-stop-resume-concurrent-initial", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil || partial.Operation.Status != "PARTIAL" {
+		t.Fatalf("initial partial cluster operation = %#v, %#v", partial.Operation, appErr)
+	}
+
+	operationID := partial.Operation.Operation.OperationID
+	start := make(chan struct{})
+	type resumeResult struct {
+		inspection operation.Inspection
+		err        *Error
+	}
+	results := make(chan resumeResult, 2)
+	var group sync.WaitGroup
+	for index := 0; index < 2; index++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			<-start
+			inspection, resumeErr := service.ResumeOperation(context.Background(), workspace, workspace, operationID, fixedClock(now.Add(3*time.Minute)))
+			results <- resumeResult{inspection: inspection, err: resumeErr}
+		}()
+	}
+	close(start)
+	group.Wait()
+	close(results)
+
+	succeeded, rejected := 0, 0
+	for result := range results {
+		if result.err == nil && result.inspection.Status == "SUCCEEDED" {
+			succeeded++
+			continue
+		}
+		if result.err != nil && result.err.Code == "UPMCTL_OPERATION_NOT_AVAILABLE" {
+			rejected++
+			continue
+		}
+		t.Fatalf("unexpected concurrent resume result = %#v, %#v", result.inspection, result.err)
+	}
+	if succeeded != 1 || rejected != 1 {
+		t.Fatalf("concurrent resume outcomes = succeeded:%d rejected:%d, want one each", succeeded, rejected)
+	}
+	if commandRunner.CallCount() != 3 {
+		t.Fatalf("concurrent resume replayed remaining cluster step: calls=%d", commandRunner.CallCount())
+	}
+	final, err := operation.NewStore(workspace).Inspect(operationID, now.Add(4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepRuns := 0
+	recoveryObservations := 0
+	for _, entry := range final.Journal.Entries {
+		switch payload := entry.Payload.(type) {
+		case operation.StepRunning:
+			if payload.StepID == "cluster-03-halt" {
+				stepRuns++
+			}
+		case operation.ObservationRecorded:
+			if payload.Phase == "RECOVERY" {
+				recoveryObservations++
+			}
+		}
+	}
+	if stepRuns != 1 || recoveryObservations != 1 {
+		t.Fatalf("concurrent resume journal duplicated work: stepRuns=%d recoveryObservations=%d", stepRuns, recoveryObservations)
+	}
+	commandRunner.AssertDone(t)
 }
 
 func TestClusterStartExecutesControlPlaneFirstAndRequiresHealthEvidence(t *testing.T) {

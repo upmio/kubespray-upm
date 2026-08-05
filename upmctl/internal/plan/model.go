@@ -69,11 +69,16 @@ type Plan struct {
 }
 
 type Basis struct {
-	ConfigDigest        string `json:"configDigest"`
-	ManagedStateDigest  string `json:"managedStateDigest"`
-	ObservedStateDigest string `json:"observedStateDigest"`
-	InventoryDigest     string `json:"inventoryDigest,omitempty"`
-	DisruptionDigest    string `json:"disruptionDigest,omitempty"`
+	ConfigDigest string `json:"configDigest"`
+	// EnvironmentConfigDigest binds the typed declarative configuration used
+	// by the execution boundary. It is optional only for historical/read-only
+	// artifacts; every new managed mutation Plan is populated by the
+	// Application Service before persistence.
+	EnvironmentConfigDigest string `json:"environmentConfigDigest,omitempty"`
+	ManagedStateDigest      string `json:"managedStateDigest"`
+	ObservedStateDigest     string `json:"observedStateDigest"`
+	InventoryDigest         string `json:"inventoryDigest,omitempty"`
+	DisruptionDigest        string `json:"disruptionDigest,omitempty"`
 }
 
 type Target struct {
@@ -187,6 +192,9 @@ func Validate(p Plan) error {
 		if !digestPattern.MatchString(value) {
 			return fmt.Errorf("%s is invalid", name)
 		}
+	}
+	if p.Basis.EnvironmentConfigDigest != "" && !digestPattern.MatchString(p.Basis.EnvironmentConfigDigest) {
+		return fmt.Errorf("environmentConfigDigest is invalid")
 	}
 	if err := validateMaintenance(p); err != nil {
 		return err

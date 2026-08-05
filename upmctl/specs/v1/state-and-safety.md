@@ -9,7 +9,7 @@
 | R2 | `k8s-1`/`k8s-2` start、Worker stop/restart、node add、Addon install | 人工批准 |
 | R3 | cluster stop/restart/destroy、node remove、Bridge、磁盘初始化、`k8s-2` stop/restart | 明确人工批准 |
 
-> 当前源代码交付阶段为M1 environment lifecycle：受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定拓扑R3 cluster deploy/start/stop/restart/destroy、尾部Worker R2 node add/remove已可在本地人类TTY Approval、fresh Preflight和Apply门禁后执行固定workflow；`verify`/`report`为只读能力。`k8s-1`始终拒绝单节点lifecycle，R3 `k8s-2`单节点和非allowlist目标仍不能进入执行，lifecycle Operation不支持resume。真实破坏性E2E与正式Release证据仍待完成。下列Phase 2小节保留为历史演进记录；若与Phase 3a/3c及`cli-contract.md`冲突，以后者为准。
+> 当前源代码交付阶段为M1 environment lifecycle：受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定拓扑R3 cluster deploy/start/stop/restart/destroy、尾部Worker R2 node add/remove已可在本地人类TTY Approval、fresh Preflight和Apply门禁后执行固定workflow；`verify`/`report`为只读能力。`k8s-1`始终拒绝单节点lifecycle，R3 `k8s-2`单节点和非allowlist目标仍不能进入执行；固定cluster start/stop/restart支持按durable step receipt和fresh identity/topology observation执行action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。真实破坏性E2E与正式Release证据仍待完成。下列Phase 2小节保留为历史演进记录；若与Phase 3a/3c及`cli-contract.md`冲突，以后者为准。
 
 从Phase 2b2a开始，所有会改变目标环境的R1、R2、R3 Plan均必须由人类批准。不存在“低风险自动批准”；Skill、MCP、后台进程和非交互调用都不能创建或撤销审批。
 
@@ -288,7 +288,7 @@ Phase 3a仅允许受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`和`vm.r
 
 Apply在Environment锁内重新验证所有绑定，先持久化Operation intent、Claim、Claim receipt、pre-execution observation和每个`STEP_RUNNING`，再执行唯一固定workflow：stop为`cordon -> drain -> halt`；restart在前三步完整后追加`start -> health/new boot ID verification -> uncordon`。每步均需命令receipt和fresh postcondition才能`STEP_COMPLETED`。stop成功后保持cordon；restart只在同UUID、同Node UID/InternalIP、新boot ID、Node Ready、CNI和关键DaemonSet健康的journal证据完整时uncordon。
 
-任何`PARTIAL`或`INTERRUPTED`保留现场，不自动补偿、rollback或重放。`operation cancel`仍只允许第一个`STEP_RUNNING`前取消；lifecycle `operation resume`固定返回capability-unavailable，绝不猜测、继续或补偿cordon、drain、halt、start、uncordon或cluster/environment/node步骤边界。真实E2E只可在明确授权维护窗口的可恢复环境中执行；源代码实现不等于已完成测试环境验证。
+任何`PARTIAL`或`INTERRUPTED`保留现场，不自动补偿、rollback或重放。`operation cancel`仍只允许第一个`STEP_RUNNING`前取消；普通Worker lifecycle、node和environment `operation resume`固定返回capability-unavailable，绝不猜测、继续或补偿cordon、drain、halt、start、uncordon或环境步骤边界。固定cluster start/stop/restart的`operation resume`必须在同一Environment锁内，以durable receipt、fresh身份/拓扑观察和递增fencing token确认第一个未证明步骤；未知回执、漂移、并发状态变化或观察不足均保持fail-closed且不得重放已证明命令。真实E2E只可在明确授权维护窗口的可恢复环境中执行；源代码实现不等于已完成测试环境验证。
 
 ## 漂移
 

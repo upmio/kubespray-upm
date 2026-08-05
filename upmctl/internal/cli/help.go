@@ -291,7 +291,7 @@ Global options include --output, --request-id, --timeout, --log-file,
 --workspace, and --no-color. Run "upmctl help" for their descriptions.
 `
 
-const operationHelp = `upmctl operation help (Phase 3a; vm.start recovery only; M1 durable Operation controls)
+const operationHelp = `upmctl operation help (M1 durable Operation controls and action-specific recovery)
 
 Usage:
   upmctl operation get OPERATION_ID [--workspace PATH]
@@ -301,7 +301,7 @@ Usage:
 Commands:
   get                    Strictly reconstruct immutable Operation state offline
   cancel                 Cancel only before any execution step has started
-  resume                 Re-observe a PARTIAL or INTERRUPTED vm.start Operation
+  resume                 Re-observe a PARTIAL or INTERRUPTED vm.start or cluster lifecycle Operation
 
 Boundary:
   get reads and validates the Operation header, Claim, and complete journal. It
@@ -310,10 +310,14 @@ Boundary:
   while no STEP_RUNNING event exists; it never sends a signal, stops a VM, or
   rolls back effects. resume takes the same lock and begins a recovery attempt
   with fresh observation. The vm.start recovery path never replays Vagrant.
-  vm.stop and vm.restart Operations do not support resume; cluster, node, and
-  environment Operations also do not support resume in this release; their workflow is never guessed, replayed, or
-  automatically compensated. Inspect the durable journal and follow the
-  action-specific recovery runbook instead.
+  Fixed cluster start/stop/restart Operations use their durable per-step receipt
+  boundary: a proven completed step is recorded once, and only the first
+  unproven step may continue. Unknown receipt, identity/inventory drift, or
+  unsafe observation fails closed without replay. vm.stop/vm.restart, node,
+  cluster deploy/destroy, and other environment Operations do not support
+  resume; their workflow is never guessed, replayed, or automatically
+  compensated. Inspect the durable journal and follow the action-specific
+  recovery runbook instead.
 
 Arguments:
   cancel and resume accept exactly one OPERATION_ID. They reject force, reason,

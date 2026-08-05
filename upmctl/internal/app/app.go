@@ -288,7 +288,7 @@ func (s *Service) Capabilities() Capabilities {
 			{Name: "approval.manage", Available: true, Description: "prepare, grant, inspect, list and revoke immutable approval evidence; normal grant is human-TTY and tagged test candidates may use the explicit audited test-auto path"},
 			{Name: "approval.test-auto", Available: upmapproval.TestAutoApprovalBuildEnabled, Description: "test-only non-interactive Approval path; requires the upmctl_test build tag, exact environment authorization, and a private runtime log"},
 			{Name: "operation.get", Available: true, Description: "strictly rebuild and inspect an immutable Operation journal"},
-			{Name: "operation.manage", Available: true, Description: "cancel before step start; observation-resume is limited to vm.start and lifecycle workflows never replay"},
+			{Name: "operation.manage", Available: true, Description: "cancel before step start; observation-resume covers vm.start and fixed cluster start/stop/restart receipt boundaries; worker lifecycle and other workflows never replay"},
 			{Name: "executor.vm.start", Available: true, Description: "start an existing stopped ordinary Worker without provisioning"},
 			{Name: "vm.mutate", Available: true, Description: "limited to approved ordinary-Worker vm.start and Phase 3a vm.stop/vm.restart workflows"},
 			{Name: "cluster.deploy", Available: true, Description: "provision or destroy the fixed libvirt cluster through Vagrant and postcondition verification"},
@@ -951,6 +951,9 @@ func (s *Service) PlanVMStart(ctx context.Context, cwd, workspace, node string, 
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
 	}
+	if appErr := bindPlanEnvironmentConfig(deployment, &created); appErr != nil {
+		return upmplan.Plan{}, appErr
+	}
 	if created.Disposition == upmplan.DispositionActionRequired {
 		if _, err := upmplan.NewStore(deployment.Workspace).Save(created); err != nil {
 			return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
@@ -1014,6 +1017,9 @@ func (s *Service) PlanClusterLifecycle(ctx context.Context, cwd, workspace, acti
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
 	}
+	if appErr := bindPlanEnvironmentConfig(deployment, &created); appErr != nil {
+		return upmplan.Plan{}, appErr
+	}
 	if created.Disposition == upmplan.DispositionActionRequired {
 		if _, err := upmplan.NewStore(deployment.Workspace).Save(created); err != nil {
 			return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
@@ -1076,6 +1082,9 @@ func (s *Service) PlanEnvironmentMutation(ctx context.Context, cwd, workspace, a
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
 	}
+	if appErr := bindPlanEnvironmentConfig(deployment, &created); appErr != nil {
+		return upmplan.Plan{}, appErr
+	}
 	if created.Disposition == upmplan.DispositionActionRequired {
 		if _, err := upmplan.NewStore(deployment.Workspace).Save(created); err != nil {
 			return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
@@ -1127,6 +1136,9 @@ func (s *Service) PlanNodeAddRecovery(ctx context.Context, cwd, workspace, node,
 	created, err := upmplan.NewNodeAddRecovery(input, operationID)
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), Remediation: "use the exact interrupted node.add Operation ID and current tail worker", ExitCode: 70}
+	}
+	if appErr := bindPlanEnvironmentConfig(deployment, &created); appErr != nil {
+		return upmplan.Plan{}, appErr
 	}
 	binding, bindErr := upmtopology.Bind(inventoryResult)
 	if bindErr != nil {
@@ -1198,6 +1210,9 @@ func (s *Service) PlanNodeRemoveRecovery(ctx context.Context, cwd, workspace, no
 	created, err := upmplan.NewNodeRemoveRecovery(input, operationID)
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), Remediation: "use the exact removed tail and interrupted Operation", ExitCode: 70}
+	}
+	if appErr := bindPlanEnvironmentConfig(deployment, &created); appErr != nil {
+		return upmplan.Plan{}, appErr
 	}
 	runtime := environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed, Digest: observedDigest, Inventory: inventoryResult}
 	if err := validateNodeRemoveRecoveryBoundary(runtime, created); err != nil {
@@ -1414,7 +1429,7 @@ func (s *Service) planVMLifecycle(ctx context.Context, cwd, workspace, node stri
 	// unsupported topology is a valid, non-persisted BLOCKED Plan and does not
 	// justify any additional cluster probing.
 	if _, topologyErr := upmtopology.Bind(inventoryResult); topologyErr != nil {
-		return finalizeVMLifecyclePlan(deployment.Workspace, action, input)
+		return finalizeVMLifecyclePlan(deployment, action, input)
 	}
 	if s.disruptionChecker == nil || s.kubectlExecutable == "" {
 		return upmplan.Plan{}, &Error{
@@ -1449,7 +1464,7 @@ func (s *Service) planVMLifecycle(ctx context.Context, cwd, workspace, node stri
 		}
 	}
 	input.Disruption = safety
-	return finalizeVMLifecyclePlan(deployment.Workspace, action, input)
+	return finalizeVMLifecyclePlan(deployment, action, input)
 }
 
 // canonicalRegularFile returns a canonical spelling for a real regular file
@@ -1503,7 +1518,7 @@ func lifecycleInventoryError(err error) *Error {
 	return &Error{Code: code, Message: err.Error(), Remediation: remediation, ExitCode: exitCode}
 }
 
-func finalizeVMLifecyclePlan(workspace, action string, input upmplan.VMLifecycleInput) (upmplan.Plan, *Error) {
+func finalizeVMLifecyclePlan(deployment upmcontext.Deployment, action string, input upmplan.VMLifecycleInput) (upmplan.Plan, *Error) {
 	var (
 		created upmplan.Plan
 		err     error
@@ -1519,8 +1534,11 @@ func finalizeVMLifecyclePlan(workspace, action string, input upmplan.VMLifecycle
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), ExitCode: 70}
 	}
+	if appErr := bindPlanEnvironmentConfig(deployment, &created); appErr != nil {
+		return upmplan.Plan{}, appErr
+	}
 	if created.Disposition == upmplan.DispositionActionRequired {
-		if _, err := upmplan.NewStore(workspace).Save(created); err != nil {
+		if _, err := upmplan.NewStore(deployment.Workspace).Save(created); err != nil {
 			return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
 		}
 	}

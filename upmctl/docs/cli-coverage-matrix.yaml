@@ -441,8 +441,8 @@ commands:
     policyExit: [3]
     errorExit: [5, 6, 70]
     liveSafe: false
-    liveSafetyCondition: "Only a qualifying PARTIAL or INTERRUPTED vm.start Operation may be resumed in a disposable fixture. The recovery path re-observes only and never replays Vagrant."
-    specialAssertion: "Phase 3a vm.stop/vm.restart has an executable fixed workflow but no lifecycle resume path; resume must not replay or compensate any lifecycle command."
+    liveSafetyCondition: "Only a qualifying PARTIAL or INTERRUPTED vm.start or fixed cluster start/stop/restart Operation may be resumed in a disposable fixture. vm.start re-observes only; cluster recovery uses durable step receipts and may continue only the first unproven fixed Vagrant step."
+    specialAssertion: "Phase 3a vm.stop/vm.restart, node, and environment workflows have no resume path; cluster recovery must fail closed on unknown receipt, identity/topology drift, or concurrent fencing and must never replay a proven step."
     currentAutomatedEvidence: UNIT_AND_HOST_SAFE_MALFORMED_CASE
     requiredLiveCoverage: true
 

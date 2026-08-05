@@ -154,6 +154,104 @@ func PublishCanonical(target string, value EnvironmentConfig) (string, error) {
 	return Publish(target, canonical)
 }
 
+// ReplaceCanonical atomically replaces an existing private canonical
+// EnvironmentConfig after proving that the caller's expected digest still
+// names the bytes on disk. It is intentionally narrower than a general file
+// writer: the target must already be a real 0600 regular file, its parent
+// chain must remain stable, and the replacement is canonical JSON produced by
+// this package. This is used only for the audited node topology count update.
+func ReplaceCanonical(target, expectedDigest string, value EnvironmentConfig) (string, error) {
+	canonical, err := CanonicalJSON(value)
+	if err != nil {
+		return "", err
+	}
+	actualDigest, err := value.Digest()
+	if err != nil {
+		return "", err
+	}
+	targetPath, err := absoluteFilePath(target)
+	if err != nil {
+		return "", targetFailure("target path is not an explicit file path")
+	}
+	parents, err := inspectParentChain(targetPath)
+	if err != nil {
+		return "", targetFailure("target parent path must be a stable real directory")
+	}
+	info, err := os.Lstat(targetPath)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != CanonicalFileMode {
+		return "", targetFailure("target must be an existing private regular file")
+	}
+	old, _, err := readStableRegularFile(targetPath, DefaultMaxSourceSize, parents, CanonicalFileMode)
+	if err != nil {
+		return "", targetFailure("target changed or is not a stable private regular file")
+	}
+	oldValue, err := Decode(old)
+	if err != nil {
+		return "", targetFailure("target does not contain a valid EnvironmentConfig")
+	}
+	oldDigest, err := oldValue.Digest()
+	if err != nil || oldDigest != expectedDigest {
+		return "", targetFailure("target digest changed since the audited Plan boundary")
+	}
+	if bytes.Equal(old, canonical) {
+		return targetPath, nil
+	}
+	if err := parents.verify(); err != nil {
+		return "", targetFailure("target parent changed before replacement")
+	}
+	temporary, err := os.CreateTemp(parents.parent, ".upmctl-environmentconfig-replace-*.tmp")
+	if err != nil {
+		return "", publishFailure("create same-directory temporary configuration")
+	}
+	temporaryPath := temporary.Name()
+	temporaryInfo, infoErr := temporary.Stat()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = temporary.Close()
+		}
+		if temporaryInfo != nil {
+			removeIfSamePrivateFile(temporaryPath, temporaryInfo, parents)
+		}
+	}()
+	if infoErr != nil || temporaryInfo == nil || !temporaryInfo.Mode().IsRegular() {
+		return "", publishFailure("inspect temporary configuration")
+	}
+	if err := temporary.Chmod(CanonicalFileMode); err != nil {
+		return "", publishFailure("set temporary configuration permissions")
+	}
+	if err := writeAll(temporary, canonical); err != nil {
+		return "", publishFailure("write temporary configuration")
+	}
+	if err := temporary.Sync(); err != nil {
+		return "", publishFailure("sync temporary configuration")
+	}
+	if err := temporary.Close(); err != nil {
+		closed = true
+		return "", publishFailure("close temporary configuration")
+	}
+	closed = true
+	currentInfo, err := os.Lstat(targetPath)
+	if err != nil || !os.SameFile(info, currentInfo) {
+		return "", targetFailure("target identity changed during replacement")
+	}
+	current, _, err := readStableRegularFile(targetPath, DefaultMaxSourceSize, parents, CanonicalFileMode)
+	if err != nil || !bytes.Equal(current, old) {
+		return "", targetFailure("target content changed during replacement")
+	}
+	if err := os.Rename(temporaryPath, targetPath); err != nil {
+		return "", publishFailure("publish configuration replacement")
+	}
+	if err := parents.sync(); err != nil {
+		return "", publishFailure("sync configuration parent directory")
+	}
+	readBack, _, err := readStableRegularFile(targetPath, DefaultMaxSourceSize, parents, CanonicalFileMode)
+	if err != nil || !bytes.Equal(readBack, canonical) {
+		return "", publishFailure("configuration replacement failed strict readback")
+	}
+	return actualDigest, nil
+}
+
 // Publish atomically creates target with exactly contents, without decoding or
 // otherwise interpreting them. It is useful to an application layer that has
 // already used the strict decoder and selected its own deterministic renderer.

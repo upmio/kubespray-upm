@@ -111,6 +111,9 @@ func (s *Service) ApplyPlan(ctx context.Context, cwd, workspace, planID string, 
 	if appErr != nil {
 		return ApplyResult{}, appErr
 	}
+	if appErr := validatePlanEnvironmentConfig(initial, initialPlan); appErr != nil {
+		return ApplyResult{}, appErr
+	}
 	if initialPlan.Action == upmplan.ActionVMStop || initialPlan.Action == upmplan.ActionVMRestart {
 		if !lifecycleExecutionCandidate(initialPlan) {
 			return ApplyResult{}, planOnlyCapabilityError(initialPlan)
@@ -145,6 +148,9 @@ func (s *Service) ApplyPlan(ctx context.Context, cwd, workspace, planID string, 
 	}
 	candidate, appErr := readStoredPlan(deployment.Workspace, planID)
 	if appErr != nil {
+		return ApplyResult{}, appErr
+	}
+	if appErr := validatePlanEnvironmentConfig(deployment, candidate); appErr != nil {
 		return ApplyResult{}, appErr
 	}
 	if appErr := planOnlyCapabilityError(candidate); appErr != nil {
@@ -581,7 +587,11 @@ func newApplyResult(request ApplyRequest, requestedAt time.Time, disposition str
 
 func (s *Service) terminalAfterIntent(request ApplyRequest, requestedAt time.Time, store *operation.Store, intent operation.Operation, claim *admission.PlanClaim, status, sideEffect, reason, message string, evidence []string, clock func() time.Time) (ApplyResult, *Error) {
 	terminalAt := clock()
-	_, _, appendErr := store.Append(intent.OperationID, 1, terminalAt, operation.OperationTerminal{Type: operation.PayloadOperationTerminal, Status: status, SideEffectState: sideEffect, ReasonCode: reason, Message: message, CompletedAt: terminalAt.UTC().Format(time.RFC3339Nano), Evidence: boundedEvidence(evidence)})
+	attempt := 1
+	if existing, inspectErr := store.Inspect(intent.OperationID, terminalAt); inspectErr == nil {
+		attempt = currentAttempt(existing)
+	}
+	_, _, appendErr := store.Append(intent.OperationID, attempt, terminalAt, operation.OperationTerminal{Type: operation.PayloadOperationTerminal, Status: status, SideEffectState: sideEffect, ReasonCode: reason, Message: message, CompletedAt: terminalAt.UTC().Format(time.RFC3339Nano), Evidence: boundedEvidence(evidence)})
 	inspection, inspectErr := store.Inspect(intent.OperationID, clock())
 	if inspectErr != nil {
 		return ApplyResult{}, applyError("UPMCTL_OPERATION_INVALID", inspectErr.Error(), "do not replay; inspect the durable Operation store", 70)

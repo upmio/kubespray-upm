@@ -690,11 +690,17 @@ func NewIntent(value Operation) (Operation, error) {
 		// contract omits the vm.start-only argv binding entirely.
 		value.Executor.Arguments = nil
 	}
-	if lifecycleWorkflow(value) || isClusterAction(value.Action) || isEnvironmentAction(value.Action) {
-		// Phase 3a deliberately leaves an in-doubt lifecycle boundary in place.
-		// A later action-specific recovery protocol may extend this immutable
-		// contract, but ordinary resume must never infer or replay a step.
+	if lifecycleWorkflow(value) || isEnvironmentAction(value.Action) {
+		// Phase 3a mixed lifecycle and declarative environment workflows still
+		// require action-specific recovery contracts. They must never infer or
+		// replay a command boundary from a partial journal.
 		value.RecoveryPolicy = RecoveryPolicy{ResumeRequiredStatuses: []string{}}
+	} else if isClusterAction(value.Action) {
+		// Cluster lifecycle recovery is safe only through the dedicated
+		// action-specific protocol. The immutable Operation advertises that
+		// PARTIAL/INTERRUPTED states require an explicit fresh RECOVERY
+		// observation; it never grants ordinary Apply replay.
+		value.RecoveryPolicy = RecoveryPolicy{ResumeRequiredStatuses: []string{"PARTIAL", "INTERRUPTED"}}
 	} else {
 		value.RecoveryPolicy = RecoveryPolicy{ResumeRequiredStatuses: []string{"PARTIAL", "INTERRUPTED"}}
 	}

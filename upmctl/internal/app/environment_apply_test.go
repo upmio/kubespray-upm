@@ -611,6 +611,7 @@ func TestPublishNodeRemoveTopologyConvergesInventoryConfigAndManagedState(t *tes
 	if err := os.WriteFile(configPath, configAfter, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	typedDigest := setTestEnvironmentConfigNodeCount(t, workspace, 4)
 	config := upmconfig.ParseFile(configPath)
 	if !config.Safe || !config.Valid || !config.Complete || config.Config.NodeCount != 4 {
 		t.Fatalf("expanded fixture config = %#v", config)
@@ -646,7 +647,7 @@ func TestPublishNodeRemoveTopologyConvergesInventoryConfigAndManagedState(t *tes
 	candidate := upmplan.Plan{
 		Action: upmplan.ActionNodeRemove,
 		Target: upmplan.Target{Kind: "Node", Name: "k8s-4"},
-		Basis:  upmplan.Basis{ConfigDigest: config.Digest, ManagedStateDigest: managedDigest, InventoryDigest: inventoryResult.SemanticDigest},
+		Basis:  upmplan.Basis{ConfigDigest: config.Digest, EnvironmentConfigDigest: typedDigest, ManagedStateDigest: managedDigest, InventoryDigest: inventoryResult.SemanticDigest},
 	}
 
 	if err := New(&countingRunner{}).publishNodeRemoveTopology(runtime, candidate); err != nil {
@@ -690,6 +691,7 @@ func TestPublishNodeRemoveTopologyFailsClosedOnManagedStateDrift(t *testing.T) {
 	if err := os.WriteFile(configPath, configAfter, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	typedDigest := setTestEnvironmentConfigNodeCount(t, workspace, 4)
 	config := upmconfig.ParseFile(configPath)
 	stateStore := managedenv.NewStore(workspace)
 	expectedState, err := stateStore.Read()
@@ -714,7 +716,7 @@ func TestPublishNodeRemoveTopologyFailsClosedOnManagedStateDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := environmentRuntime{Deployment: deployment, Config: config.Config, Inventory: inventoryResult}
-	candidate := upmplan.Plan{Action: upmplan.ActionNodeRemove, Target: upmplan.Target{Kind: "Node", Name: "k8s-4"}, Basis: upmplan.Basis{ConfigDigest: config.Digest, ManagedStateDigest: "sha256:" + strings.Repeat("a", 64), InventoryDigest: inventoryResult.SemanticDigest}}
+	candidate := upmplan.Plan{Action: upmplan.ActionNodeRemove, Target: upmplan.Target{Kind: "Node", Name: "k8s-4"}, Basis: upmplan.Basis{ConfigDigest: config.Digest, EnvironmentConfigDigest: typedDigest, ManagedStateDigest: "sha256:" + strings.Repeat("a", 64), InventoryDigest: inventoryResult.SemanticDigest}}
 	if err := New(&countingRunner{}).publishNodeRemoveTopology(runtime, candidate); err == nil {
 		t.Fatal("Managed State drift unexpectedly allowed topology publication")
 	}
@@ -826,6 +828,7 @@ func newFailedDeployResidualDestroyFixture(t *testing.T, mutators ...func(*vm.Li
 	if err != nil {
 		t.Fatal(err)
 	}
+	bindTestPlanEnvironmentConfig(t, workspace, &plan)
 	if _, err := upmplan.NewStore(workspace).Save(plan); err != nil {
 		t.Fatal(err)
 	}
@@ -878,6 +881,7 @@ func newEnvironmentApplyFixture(t *testing.T, action string, onRun func(runner.C
 	if err != nil {
 		t.Fatal(err)
 	}
+	bindTestPlanEnvironmentConfig(t, workspace, &plan)
 	if _, err := upmplan.NewStore(workspace).Save(plan); err != nil {
 		t.Fatalf("save test Plan: %v", err)
 	}

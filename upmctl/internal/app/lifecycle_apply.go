@@ -103,6 +103,9 @@ func (s *Service) applyLifecyclePlan(ctx context.Context, cwd, workspace, planID
 	if appErr != nil {
 		return ApplyResult{}, appErr
 	}
+	if appErr := validatePlanEnvironmentConfig(deployment, candidate); appErr != nil {
+		return ApplyResult{}, appErr
+	}
 	if appErr := validateLifecycleApplyCapability(candidate); appErr != nil {
 		return ApplyResult{}, appErr
 	}
@@ -155,6 +158,9 @@ func (s *Service) applyLifecyclePlan(ctx context.Context, cwd, workspace, planID
 	managedDigest, err := managedStateDigest(deployment.StateFile)
 	if err != nil {
 		return ApplyResult{}, applyError("UPMCTL_MANAGED_STATE_INVALID", err.Error(), "repair Managed Environment state and generate a new Plan", 3)
+	}
+	if appErr := validatePlanEnvironmentConfig(deployment, candidate); appErr != nil {
+		return ApplyResult{}, appErr
 	}
 	if validation.Digest != candidate.Basis.ConfigDigest || managedDigest != candidate.Basis.ManagedStateDigest || observedDigest != candidate.Basis.ObservedStateDigest {
 		return ApplyResult{}, applyError("UPMCTL_PLAN_BASIS_DRIFT", "Config, Managed State, or observed-state basis changed after planning", "inspect the drift and generate a new Plan", 3)
@@ -610,6 +616,10 @@ func lifecycleEvidenceFromVMStart(result vmstart.Result) lifecycleCommandEvidenc
 }
 
 func appendLifecycleCommandReceipt(store *operation.Store, operationID, stepID string, command lifecycleCommandEvidence, clock func() time.Time) (operation.JournalEntry, error) {
+	return appendLifecycleCommandReceiptAtAttempt(store, operationID, 1, stepID, command, clock)
+}
+
+func appendLifecycleCommandReceiptAtAttempt(store *operation.Store, operationID string, attempt int, stepID string, command lifecycleCommandEvidence, clock func() time.Time) (operation.JournalEntry, error) {
 	stdoutDigest, err := upmdigest.Sum(command.Stdout)
 	if err != nil {
 		return operation.JournalEntry{}, err
@@ -618,7 +628,7 @@ func appendLifecycleCommandReceipt(store *operation.Store, operationID, stepID s
 	if err != nil {
 		return operation.JournalEntry{}, err
 	}
-	entry, _, err := store.Append(operationID, 1, clock(), operation.CommandCompleted{Type: operation.PayloadCommandCompleted, StepID: stepID, Outcome: command.Outcome, ExitCode: command.ExitCode, StdoutDigest: stdoutDigest, StderrDigest: stderrDigest, StdoutBytes: len(command.Stdout), StderrBytes: len(command.Stderr), StdoutTruncated: command.StdoutTruncated, StderrTruncated: command.StderrTruncated, FinishedAt: clock().UTC().Format(time.RFC3339Nano), FailureSummary: commandFailureSummary(command)})
+	entry, _, err := store.Append(operationID, attempt, clock(), operation.CommandCompleted{Type: operation.PayloadCommandCompleted, StepID: stepID, Outcome: command.Outcome, ExitCode: command.ExitCode, StdoutDigest: stdoutDigest, StderrDigest: stderrDigest, StdoutBytes: len(command.Stdout), StderrBytes: len(command.Stderr), StdoutTruncated: command.StdoutTruncated, StderrTruncated: command.StderrTruncated, FinishedAt: clock().UTC().Format(time.RFC3339Nano), FailureSummary: commandFailureSummary(command)})
 	return entry, err
 }
 

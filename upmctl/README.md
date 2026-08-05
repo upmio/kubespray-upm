@@ -1,6 +1,6 @@
 # upmctl
 
-`upmctl` 是 Kubespray UPM 的 Go 管理 CLI。当前 M1 交付包含受管 libvirt 环境接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期、验证与报告，以及基于 Plan/Approval/Preflight/Operation 的受控执行闭环。所有变更仍只通过固定的 Vagrant、Kubespray 和 kubectl 执行器，不能透传任意参数；`vm.stop`/`vm.restart` 仅允许普通 Worker `k8s-3..k8s-8`，lifecycle Operation 不支持 resume。声明式配置命令不创建 workspace、VM 或集群，也不调用外部工具；Addon 和 MCP 仍是明确预留能力。cancel 只阻止尚无 `STEP_RUNNING` 的 Operation，不发送信号或回滚目标环境。
+`upmctl` 是 Kubespray UPM 的 Go 管理 CLI。当前 M1 交付包含受管 libvirt 环境接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期、验证与报告，以及基于 Plan/Approval/Preflight/Operation 的受控执行闭环。所有变更仍只通过固定的 Vagrant、Kubespray 和 kubectl 执行器，不能透传任意参数；`vm.stop`/`vm.restart` 仅允许普通 Worker `k8s-3..k8s-8`，其 lifecycle Operation 不支持 resume；固定 `cluster.start/stop/restart` 支持基于 durable step receipt 的只读观察和按首个未证明步骤继续，未知回执、身份/拓扑漂移或不安全观察均 fail-closed。声明式配置命令不创建 workspace、VM 或集群，也不调用外部工具；Addon 和 MCP 仍是明确预留能力。cancel 只阻止尚无 `STEP_RUNNING` 的 Operation，不发送信号或回滚目标环境。
 
 规范入口：[specs/v1/README.md](specs/v1/README.md)。
 

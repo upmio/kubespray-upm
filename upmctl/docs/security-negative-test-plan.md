@@ -57,7 +57,7 @@
 | SEC-CAP-003 | LOCAL-AUTO | 对`k8s-1`、R3 `k8s-2`、非allowlist、漂移或不安全的ACTION_REQUIRED `vm.stop`/`vm.restart` Plan调用Approval Prepare/Grant或Apply | 相应lifecycle blocker（R3/范围外可为`UPMCTL_PLAN_ONLY_CAPABILITY`），exit 3；不创建越权Approval、Admission、Claim、Operation、lock或执行器副作用 | lifecycle admission/approval/readiness tests |
 | SEC-CAP-004 | LOCAL-AUTO/HOST-SAFE | 对不存在的 Plan 调用公开 `apply` | `UPMCTL_PLAN_NOT_FOUND`，exit 3；不进入 executor 或写 Operation/Claim | Apply tests；`host-safe-cli-coverage.sh` |
 | SEC-OP-001 | LOCAL-AUTO/HOST-SAFE | `operation get` 不存在的合法 ID；cancel/resume 畸形 ID | get=`UPMCTL_OPERATION_NOT_FOUND`/3；畸形 ID=`UPMCTL_USAGE`/2；无目标变更 | Operation CLI tests；`host-safe-cli-coverage.sh` |
-| SEC-OP-002 | LOCAL-AUTO | cancel在`STEP_RUNNING`后、lifecycle Operation resume、或不满足vm.start恢复边界的resume | 拒绝且不发信号、不rollback、不重放Vagrant或lifecycle命令 | Operation recovery/lifecycle tests |
+| SEC-OP-002 | LOCAL-AUTO | cancel在`STEP_RUNNING`后、普通Worker/node/environment Operation resume、或不满足vm.start/cluster receipt-bound恢复边界的resume | 拒绝且不发信号、不rollback、不重放Vagrant或生命周期命令 | Operation recovery/lifecycle/cluster tests |
 
 ## 4. 自动化执行
 

@@ -2,7 +2,7 @@
 
 本文面向在测试环境中使用 `upmctl` 的平台工程师、Kubernetes 工程师和运维工程师，说明 M1 当前已交付的观察、规划、审批、执行、验证和报告能力。
 
-> **重要边界**：当前版本提供 legacy 工作区安全接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期，以及 verify/report。cluster deploy/destroy、node add/remove 和 cluster start/stop/restart 均通过固定执行器串联 Vagrant、Kubespray 和 kubectl；每一步都必须重新观察并写入 Operation journal。`vm.stop` / `vm.restart` 仍只允许受管 libvirt 普通 Worker `k8s-3..k8s-8`，`k8s-1` 和 R3 `k8s-2` 的生命周期严格拒绝。所有变更必须由人类在本机控制 TTY 完成 Approval，再由用户明确请求 Apply；lifecycle Operation 不支持 resume。Addon、MCP、任意参数透传和通用 VM create/destroy 仍不支持。Plan 和 Approval 本身仍是控制面工件，不代表目标环境已经发生变更。
+> **重要边界**：当前版本提供 legacy 工作区安全接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期，以及 verify/report。cluster deploy/destroy、node add/remove 和 cluster start/stop/restart 均通过固定执行器串联 Vagrant、Kubespray 和 kubectl；每一步都必须重新观察并写入 Operation journal。`vm.stop` / `vm.restart` 仍只允许受管 libvirt 普通 Worker `k8s-3..k8s-8`，`k8s-1` 和 R3 `k8s-2` 的生命周期严格拒绝。所有变更必须由人类在本机控制 TTY 完成 Approval，再由用户明确请求 Apply；固定 cluster start/stop/restart 支持按持久化 receipt 和 fresh observation 的 action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。Addon、MCP、任意参数透传和通用 VM create/destroy 仍不支持。Plan 和 Approval 本身仍是控制面工件，不代表目标环境已经发生变更。
 
 ## 1. 开始之前
 
@@ -763,7 +763,7 @@ OPERATION_ID=$(jq -r '.data.operation.operationId' /tmp/upmctl-apply.json)
 upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json
 ```
 
-`PARTIAL` 或 `INTERRUPTED` 绝不是成功。不要重复 Apply、不要直接运行 Vagrant/virsh/kubectl。lifecycle Operation会保留已完成的cordon/驱逐现场，且不支持 `operation resume`；不得猜测、重放或自动补偿任一步骤。`operation cancel`只在第一个 `STEP_RUNNING` 前可用；Skill 不得自动调用cancel/resume。
+`PARTIAL` 或 `INTERRUPTED` 绝不是成功。不要重复 Apply、不要直接运行 Vagrant/virsh/kubectl。普通Worker lifecycle、node和environment Operation会保留现场且不支持 `operation resume`；固定 cluster start/stop/restart 只有在 durable step receipt、fresh identity/topology observation和同一环境fencing都成立时才可通过 action-specific `operation resume`继续，未知回执、漂移或不完整观察必须停止，不得猜测、重放或自动补偿任一步骤。`operation cancel`只在第一个 `STEP_RUNNING` 前可用；Skill 不得自动调用cancel/resume。
 
 ### 6.9 Lifecycle 执行证据与终态边界
 
@@ -871,7 +871,7 @@ Phase 3a 会使用以下本地控制状态：
 
 - 直接 VM start、stop、restart；受控 VM 进入/退出通过 Plan + Approval + Apply，`vm ssh` 仅为人类 TTY 观察入口；
 - Addon install/upgrade/uninstall；
-- `k8s-1`和R3 `k8s-2`的vm.stop/vm.restart执行，以及任何lifecycle Operation resume；
+- `k8s-1`和R3 `k8s-2`的vm.stop/vm.restart执行，以及普通Worker vm.stop/vm.restart、node、environment Operation resume；
 - MCP Server 和 MCP 写操作；
 - 通用 VM create/destroy、任意 Vagrant/Ansible/kubectl 参数透传，以及超出固定尾部规则的 node scale；
 - 回退执行 `libvirt_kubespray_setup.sh`、`upm_setup.sh` 或其他 legacy 脚本。

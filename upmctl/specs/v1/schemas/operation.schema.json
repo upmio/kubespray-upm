@@ -391,6 +391,7 @@
       "required": ["configDigest", "managedStateDigest", "observedStateDigest"],
       "properties": {
         "configDigest": { "$ref": "#/$defs/digest" },
+        "environmentConfigDigest": { "$ref": "#/$defs/digest" },
         "managedStateDigest": { "$ref": "#/$defs/digest" },
         "observedStateDigest": { "$ref": "#/$defs/digest" },
         "inventoryDigest": { "$ref": "#/$defs/digest" },

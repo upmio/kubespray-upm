@@ -96,6 +96,26 @@ latestRun:
     G6: VERIFIED_REAL_E2E
     G7: VERIFIED_READ_ONLY
     G8: REFUSAL_ONLY
+latestAttempt:
+  runId: release-gate-20260805-rc5-cluster-start-interrupted
+  verdict: NOT_RELEASE_READY
+  testRun: upmctl/doc/test-run-192.168.21.95-20260805-cluster-start-interrupted.md
+  binary: /root/upmctl-test/bin/upmctl-rc5-postcondition-20260805-test-linux-amd64
+  binarySha256: 3b644420411f1fb5059b0285efff5dfa059c236860cc8e4dae5c81751885e0a7
+  operationId: operation-e7b99f3742a67124ae46a0d8a722bf54b8b2b3d4bc3ae5553f9771a170beb1bb
+  status: INTERRUPTED_UNKNOWN
+  lastJournalSequence: 28
+  lastCompletedStep: cluster-07-start
+  remoteRecovery: PENDING_HOST_MANAGEMENT_AVAILABILITY
+  releaseImpact: "does not promote G5 or the overall release gate"
+localVerification:
+  clusterResumeSafety:
+    status: VERIFIED_LOCAL
+    testRun: upmctl/doc/test-run-192.168.21.95-20260805-local-cluster-resume-safety.md
+    scenarios: [identity-drift, unknown-receipt, concurrent-resume-fencing]
+    commands:
+      - "go test ./internal/app -run TestClusterStopResumeIdentityDriftFailsClosedBeforeRecoveryJournal -count=1"
+      - "go test -race ./..."
 groups:
   - id: G0
     name: cli-contract

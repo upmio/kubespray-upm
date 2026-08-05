@@ -37,6 +37,15 @@ type clusterVerifyEvidence struct {
 // whole-environment identity checked.  The application, not Vagrant's exit
 // code, decides whether a step is complete.
 func (s *Service) executeClusterWorkflow(ctx context.Context, cwd string, deployment upmcontext.Deployment, candidate upmplan.Plan, claim admission.PlanClaim, intent operation.Operation, request ApplyRequest, requestedAt time.Time, store *operation.Store, lease *envlock.Lease, clock func() time.Time) (ApplyResult, *Error) {
+	return s.executeClusterWorkflowFrom(ctx, cwd, deployment, candidate, claim, intent, request, requestedAt, store, lease, clock, 1, 0, 0, nil, true, true)
+}
+
+// executeClusterWorkflowFrom runs the immutable cluster workflow from the
+// first unproven step. A non-nil initial runtime is the fresh RECOVERY
+// observation supplied by the action-specific resume protocol; in that mode
+// the original Plan observed-state digest is intentionally not required to
+// match because earlier admitted steps have already changed power state.
+func (s *Service) executeClusterWorkflowFrom(ctx context.Context, cwd string, deployment upmcontext.Deployment, candidate upmplan.Plan, claim admission.PlanClaim, intent operation.Operation, request ApplyRequest, requestedAt time.Time, store *operation.Store, lease *envlock.Lease, clock func() time.Time, attempt, startIndex, completed int, initialRuntime *clusterRuntime, requirePlanBasis, verifyAdmission bool) (ApplyResult, *Error) {
 	if store == nil || lease == nil {
 		return ApplyResult{}, applyError("UPMCTL_OPERATION_INVALID", "cluster execution requires durable Operation and environment lease", "inspect the immutable admission state before retrying", 70)
 	}
@@ -44,32 +53,45 @@ func (s *Service) executeClusterWorkflow(ctx context.Context, cwd string, deploy
 	if !validation.Safe || !validation.Valid || !validation.Complete {
 		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "UPMCTL_CONFIG_INVALID", "config.rb is no longer safe and complete before cluster execution", []string{"no Vagrant command was run"}, clock)
 	}
-	initial, appErr := s.clusterRuntimeObservation(ctx, cwd, deployment, candidate, intent, true)
-	if appErr != nil {
-		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "CLUSTER_EXECUTION_OBSERVATION_FAILED", appErr.Message, []string{"fresh cluster identity observation failed before the first command"}, clock)
+	var initial clusterRuntime
+	if initialRuntime != nil {
+		initial = *initialRuntime
+	} else {
+		var appErr *Error
+		initial, appErr = s.clusterRuntimeObservation(ctx, cwd, deployment, candidate, intent, requirePlanBasis)
+		if appErr != nil {
+			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "CLUSTER_EXECUTION_OBSERVATION_FAILED", appErr.Message, []string{"fresh cluster identity observation failed before the first command"}, clock)
+		}
 	}
-	if initial.Digest != candidate.Basis.ObservedStateDigest {
+	if requirePlanBasis && initial.Digest != candidate.Basis.ObservedStateDigest {
 		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "UPMCTL_PLAN_BASIS_DRIFT", "cluster observed state changed before the first command", []string{"generate a new cluster Plan"}, clock)
 	}
-	if _, appErr := s.verifyClusterAdmission(initial.Deployment, initial.Config, candidate, initial.Observed); appErr != nil {
-		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", appErr.Code, appErr.Message, []string{"fresh cluster admission failed"}, clock)
+	if verifyAdmission {
+		if _, appErr := s.verifyClusterAdmission(initial.Deployment, initial.Config, candidate, initial.Observed); appErr != nil {
+			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", appErr.Code, appErr.Message, []string{"fresh cluster admission failed"}, clock)
+		}
 	}
 	if intent.Action == operation.ActionClusterRestart && !clusterBaselineBootIDsPresent(intent) {
 		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "UPMCTL_CLUSTER_BOOT_ID_UNAVAILABLE", "cluster restart requires a boot ID for every bound node", []string{"restore Kubernetes Node bootID observation"}, clock)
 	}
 
-	preStep := intent.Workflow[0]
-	pre := clusterObservationPayload("PRE_EXECUTION", initial, preStep.Resource, true, postconditionEvidence{}, clock())
-	if _, _, err := store.Append(intent.OperationID, 1, clock(), pre); err != nil {
-		return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
+	if startIndex < 0 || startIndex >= len(intent.Workflow) {
+		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "UPMCTL_OPERATION_INVALID", "cluster workflow step index is outside the immutable workflow", []string{"inspect the durable Operation journal"}, clock)
+	}
+	if initialRuntime == nil {
+		preStep := intent.Workflow[startIndex]
+		pre := clusterObservationPayload("PRE_EXECUTION", initial, preStep.Resource, true, postconditionEvidence{}, clock())
+		if _, _, err := store.Append(intent.OperationID, attempt, clock(), pre); err != nil {
+			return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
+		}
 	}
 	environment, err := s.mutationEnv()
 	if err != nil {
 		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "MUTATION_ENVIRONMENT_INVALID", "the fixed Vagrant mutation environment could not be established", []string{"no Vagrant command was run"}, clock)
 	}
 
-	completed := 0
-	for index, step := range intent.Workflow {
+	for index := startIndex; index < len(intent.Workflow); index++ {
+		step := intent.Workflow[index]
 		if err := lease.Validate(); err != nil {
 			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed at a cluster command boundary", []string{"do not replay the cluster workflow"}, clock)
 		}
@@ -88,7 +110,7 @@ func (s *Service) executeClusterWorkflow(ctx context.Context, cwd string, deploy
 		}
 
 		startedAt := clock()
-		if _, _, err := store.Append(intent.OperationID, 1, startedAt, operation.StepRunning{Type: operation.PayloadStepRunning, StepID: step.StepID, StepCode: step.StepCode, StartedAt: startedAt.UTC().Format(time.RFC3339Nano)}); err != nil {
+		if _, _, err := store.Append(intent.OperationID, attempt, startedAt, operation.StepRunning{Type: operation.PayloadStepRunning, StepID: step.StepID, StepCode: step.StepCode, StartedAt: startedAt.UTC().Format(time.RFC3339Nano)}); err != nil {
 			return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
 		}
 		if err := lease.Validate(); err != nil {
@@ -96,7 +118,7 @@ func (s *Service) executeClusterWorkflow(ctx context.Context, cwd string, deploy
 		}
 
 		command, commandErr := s.executeClusterStep(ctx, intent, step, runtime, environment)
-		receipt, receiptErr := appendLifecycleCommandReceipt(store, intent.OperationID, step.StepID, command, clock)
+		receipt, receiptErr := appendLifecycleCommandReceiptAtAttempt(store, intent.OperationID, attempt, step.StepID, command, clock)
 		if receiptErr != nil {
 			return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), receiptErr)
 		}
@@ -157,14 +179,14 @@ func (s *Service) executeClusterWorkflow(ctx context.Context, cwd string, deploy
 			complete = commandErr == nil && command.successfulExit() && clusterStepPostcondition(intent, step, postTarget) && healthOK && verification.Evidence.Complete
 		}
 		postPayload := clusterObservationPayload("POST_EXECUTION", post, step.Resource, complete, health, clock())
-		if _, _, err := store.Append(intent.OperationID, 1, clock(), postPayload); err != nil {
+		if _, _, err := store.Append(intent.OperationID, attempt, clock(), postPayload); err != nil {
 			return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
 		}
 		if err := lease.Validate(); err != nil {
 			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed before cluster step completion", []string{"inspect the durable Operation"}, clock)
 		}
 		if complete {
-			if _, _, err := store.Append(intent.OperationID, 1, clock(), operation.StepCompleted{Type: operation.PayloadStepCompleted, StepID: step.StepID, ObservationDigest: postPayload.ObservedStateDigest, ReceiptDigest: receipt.EntryDigest, CompletedAt: clock().UTC().Format(time.RFC3339Nano)}); err != nil {
+			if _, _, err := store.Append(intent.OperationID, attempt, clock(), operation.StepCompleted{Type: operation.PayloadStepCompleted, StepID: step.StepID, ObservationDigest: postPayload.ObservedStateDigest, ReceiptDigest: receipt.EntryDigest, CompletedAt: clock().UTC().Format(time.RFC3339Nano)}); err != nil {
 				return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
 			}
 			completed++
@@ -216,6 +238,13 @@ func (s *Service) clusterRuntimeObservation(ctx context.Context, cwd string, dep
 	managedDigest, managedErr := managedStateDigest(fresh.StateFile)
 	if !validation.Safe || !validation.Valid || !validation.Complete || validation.Digest != candidate.Basis.ConfigDigest || managedErr != nil || managedDigest != candidate.Basis.ManagedStateDigest {
 		return clusterRuntime{}, applyError("UPMCTL_PLAN_BASIS_DRIFT", "Config or Managed State changed during cluster execution", "do not continue; generate a new cluster Plan", 3)
+	}
+	typedBinding, typedErr := loadEnvironmentConfigBinding(fresh)
+	if typedErr != nil {
+		return clusterRuntime{}, typedErr
+	}
+	if candidate.Basis.EnvironmentConfigDigest == "" || typedBinding.Digest != candidate.Basis.EnvironmentConfigDigest {
+		return clusterRuntime{}, applyError("UPMCTL_ENVIRONMENT_CONFIG_DRIFT", "typed EnvironmentConfig changed during cluster execution", "do not continue; generate a new cluster Plan", 3)
 	}
 	observed, observeErr := s.observe(ctx, fresh, validation.Config)
 	if observeErr != nil {

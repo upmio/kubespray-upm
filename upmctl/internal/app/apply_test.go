@@ -315,6 +315,7 @@ func TestApplyPlanSameEnvironmentDifferentPlansAreMutuallyExclusive(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	bindTestPlanEnvironmentConfig(t, workspace, &secondPlan)
 	if _, err := upmplan.NewStore(workspace).Save(secondPlan); err != nil {
 		t.Fatal(err)
 	}

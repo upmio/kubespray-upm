@@ -120,11 +120,11 @@ requirements:
   UPMCTL-OP-001:
     status: in_progress
     phase: phase-3a-worker-vm-lifecycle
-    current_scope: immutable intent, append-only journal, projection, get, pre-step cancel, observation-only vm.start resume, and non-resumable Phase 3a lifecycle workflows
+    current_scope: immutable intent, append-only journal, projection, get, pre-step cancel, observation-only vm.start resume, receipt-bound fixed cluster start/stop/restart resume, and non-resumable Phase 3a worker lifecycle workflows
     specifications: [state-and-safety.md, cli-contract.md, implementation-plan.md, acceptance.md, schemas/operation.schema.json, schemas/operation-journal-entry.schema.json, schemas/operation-inspection.schema.json, schemas/apply-result.schema.json]
     acceptance: [AC-OP-001, AC-OP-002, AC-OP-003, AC-OP-004, AC-OP-005, AC-OP-006, AC-OP-007, AC-OP-008, AC-OP-009, AC-M1-OP-001, AC-M1-OP-002, AC-M1-OP-003, AC-M1-OP-004, AC-M1-OP-005, AC-M1-OP-006, AC-M1-OP-007]
-    implemented_scope: immutable baseline, hash-chain journal, fenced recovery attempts, environment lock, idempotent Apply, get, cancel, observation-only vm.start resume, and durable Phase 3a lifecycle receipts without replay
-    remaining_scope: action-specific recovery for future cluster and node operations; lifecycle resume remains deliberately unavailable
+    implemented_scope: immutable baseline, hash-chain journal, fenced recovery attempts, environment lock, idempotent Apply, get, cancel, observation-only vm.start resume, receipt-bound fixed cluster start/stop/restart resume, and durable Phase 3a lifecycle receipts without replay
+    remaining_scope: action-specific recovery for node and environment operations; fixed cluster start/stop/restart receipt-bound resume is implemented, while ordinary Worker lifecycle resume remains deliberately unavailable
     implementation: [upmctl/internal/operation, upmctl/internal/envlock, upmctl/internal/app/apply.go, upmctl/internal/app/lifecycle_apply.go, upmctl/internal/app/lifecycle_operation.go, upmctl/internal/app/recovery.go, upmctl/internal/cli/cli.go]
     tests: [upmctl/internal/operation/operation_test.go, upmctl/internal/envlock/envlock_test.go, upmctl/internal/app/apply_test.go, upmctl/internal/app/lifecycle_apply_test.go, upmctl/internal/app/recovery_test.go, upmctl/internal/cli/cli_test.go, upmctl/internal/contract/schema_contract_test.go, upmctl/internal/contract/lifecycle_schema_contract_test.go]
 

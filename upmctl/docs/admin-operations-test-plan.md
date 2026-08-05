@@ -41,7 +41,7 @@
 - `plan cluster deploy|destroy|start|stop|restart`、`plan node add|remove`；
 - `preflight`；
 - `approval grant/get/list/revoke`；
-- 受限普通Worker `k8s-3..k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`，以及 R3 cluster 和 R2 tail-worker node 的 `apply`、`operation get/cancel`；观察式 resume 仅适用于 `vm.start`；
+- 受限普通Worker `k8s-3..k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`，以及 R3 cluster 和 R2 tail-worker node 的 `apply`、`operation get/cancel`；观察式 resume 适用于 `vm.start`和固定 cluster start/stop/restart 的 action-specific receipt-bound 恢复；其它 lifecycle Operation 不支持 resume；
 - text、JSON、JSONL 输出和显式 `--log-file` 运行日志；
 - Release 安装、升级、回滚和卸载操作流程。
 
@@ -59,7 +59,7 @@ applyDecision=READY
 executionAvailable=true
 ```
 
-`vm.stop`/`vm.restart`的Plan本身不变更目标；只有受管libvirt普通Worker `k8s-3..k8s-8`的R2 Plan可在本地人类TTY Approval和fresh READY后进入固定workflow。`k8s-1`、R3 `k8s-2`、范围外、漂移或不安全lifecycle Plan必须BLOCKED并保持零目标副作用；lifecycle Operation不支持resume。
+`vm.stop`/`vm.restart`的Plan本身不变更目标；只有受管libvirt普通Worker `k8s-3..k8s-8`的R2 Plan可在本地人类TTY Approval和fresh READY后进入固定workflow。`k8s-1`、R3 `k8s-2`、范围外、漂移或不安全lifecycle Plan必须BLOCKED并保持零目标副作用；普通Worker lifecycle、node和environment Operation不支持resume，固定cluster start/stop/restart按Phase 3c的receipt-bound规则执行action-specific resume。
 
 ## 3. 管理员角色与功能故事
 

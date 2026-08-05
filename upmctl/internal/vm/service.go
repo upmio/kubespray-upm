@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
@@ -117,10 +118,11 @@ type domainObservation struct {
 }
 
 type Service struct {
-	runner            runner.Runner
-	vagrantExecutable string
-	virshExecutable   string
-	kubectlExecutable string
+	runner                runner.Runner
+	vagrantExecutable     string
+	virshExecutable       string
+	kubectlExecutable     string
+	sshObservationTimeout time.Duration
 }
 
 type sshProbeExpectation uint8
@@ -130,6 +132,13 @@ const (
 	sshProbeReachable
 	sshProbeUnavailable
 )
+
+// sshObservationTimeout bounds one Vagrant SSH metadata/probe invocation.
+// A parent observation may contain several managed machines; without a
+// per-call deadline an unresponsive guest or saturated libvirt host can hold
+// the entire lifecycle Operation forever, even though the caller's bounded
+// postcondition window has expired.
+const sshObservationTimeout = 30 * time.Second
 
 var (
 	machineNamePattern = regexp.MustCompile(`^k8s-[1-8]$`)
@@ -436,7 +445,7 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 		}
 		if states[name] != "" && machine.VagrantState != "not_created" && machine.VagrantState != "not created" && machine.VagrantState != "unknown" {
 			machine.Sources["ssh"] = "unavailable"
-			sshResult, sshErr := s.runner.Run(ctx, runner.Command{Executable: s.vagrantExecutable, Args: []string{"ssh-config", name}, Dir: deployment.Workspace})
+			sshResult, sshErr, sshTimedOut := s.runSSHObservation(ctx, runner.Command{Executable: s.vagrantExecutable, Args: []string{"ssh-config", name}, Dir: deployment.Workspace})
 			if sshErr == nil {
 				machine.Network.SSHHost, machine.Network.SSHPort = parseSSHConfig(sshResult.Stdout)
 				if machine.Network.SSHHost != "" && machine.Network.SSHPort > 0 {
@@ -446,7 +455,7 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 						machine.Network.Addresses = append(machine.Network.Addresses, machine.Network.SSHHost)
 					}
 					if expectation := expectedSSHProbe(machine); expectation != sshProbeNotApplicable {
-						probeResult, probeErr := s.runner.Run(ctx, runner.Command{
+						probeResult, probeErr, probeTimedOut := s.runSSHObservation(ctx, runner.Command{
 							Executable: s.vagrantExecutable,
 							Args:       []string{"ssh", name, "-c", "true"},
 							Dir:        deployment.Workspace,
@@ -467,7 +476,11 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 							// negative witness.
 							machine.Network.SSHState = "unavailable"
 							machine.Sources["ssh"] = "unavailable"
-							machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_FAILED", "ssh", name, "fixed read-only SSH reachability probe failed"))
+							findingCode, findingMessage := "SSH_PROBE_FAILED", "fixed read-only SSH reachability probe failed"
+							if probeTimedOut {
+								findingCode, findingMessage = "SSH_PROBE_TIMEOUT", "fixed read-only SSH reachability probe exceeded its bounded observation timeout"
+							}
+							machine.Findings = append(machine.Findings, newFinding(findingCode, "ssh", name, findingMessage))
 						} else if expectation == sshProbeUnavailable {
 							// Vagrant and libvirt have independently proved that the same
 							// identity is powered off. In that bounded case a probe that could
@@ -482,7 +495,11 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 						} else {
 							machine.Network.SSHState = "unavailable"
 							machine.Sources["ssh"] = "unavailable"
-							machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_FAILED", "ssh", name, "fixed read-only SSH reachability probe failed"))
+							findingCode, findingMessage := "SSH_PROBE_FAILED", "fixed read-only SSH reachability probe failed"
+							if probeTimedOut {
+								findingCode, findingMessage = "SSH_PROBE_TIMEOUT", "fixed read-only SSH reachability probe exceeded its bounded observation timeout"
+							}
+							machine.Findings = append(machine.Findings, newFinding(findingCode, "ssh", name, findingMessage))
 						}
 					}
 				}
@@ -495,7 +512,11 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 				// indeterminate running guest. Keep the finding explicit.
 				machine.Network.SSHState = "unavailable"
 				machine.Sources["ssh"] = "unavailable"
-				machine.Findings = append(machine.Findings, newFinding("SSH_PROBE_INFERRED_UNAVAILABLE", "ssh", name, "Vagrant ssh-config was unavailable, but Vagrant and libvirt both proved the VM is stopped"))
+				findingCode, findingMessage := "SSH_PROBE_INFERRED_UNAVAILABLE", "Vagrant ssh-config was unavailable, but Vagrant and libvirt both proved the VM is stopped"
+				if sshTimedOut {
+					findingCode, findingMessage = "SSH_CONFIG_TIMEOUT", "Vagrant ssh-config exceeded its bounded observation timeout; Vagrant and libvirt still proved the VM is stopped"
+				}
+				machine.Findings = append(machine.Findings, newFinding(findingCode, "ssh", name, findingMessage))
 			}
 		}
 		machine.Health = deriveHealth(machine, vagrantAvailable, kubernetesAvailable)
@@ -508,6 +529,23 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 	markDuplicateUUIDs(&list)
 
 	return list, nil
+}
+
+// runSSHObservation keeps one Vagrant SSH metadata/probe command from
+// monopolizing a whole multi-node observation. A timeout on this child
+// context is intentionally returned to the caller as an ordinary probe
+// failure; cancellation/deadline of the parent observation remains fatal and
+// is handled by the existing ctx.Err() checks.
+func (s *Service) runSSHObservation(ctx context.Context, command runner.Command) (runner.Result, error, bool) {
+	timeout := s.sshObservationTimeout
+	if timeout <= 0 {
+		timeout = sshObservationTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	result, err := s.runner.Run(probeCtx, command)
+	timedOut := probeCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+	return result, err, timedOut
 }
 
 func (s *Service) readKubernetesNodes(ctx context.Context, deployment upmcontext.Deployment) (map[string]Kubernetes, *Finding, bool, error) {

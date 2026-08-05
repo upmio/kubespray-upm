@@ -27,6 +27,7 @@ import (
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
 	upmdigest "github.com/upmio/kubespray-upm/upmctl/internal/digest"
 	upmdisruption "github.com/upmio/kubespray-upm/upmctl/internal/disruption"
+	"github.com/upmio/kubespray-upm/upmctl/internal/environmentconfig"
 	"github.com/upmio/kubespray-upm/upmctl/internal/envlock"
 	getenvironment "github.com/upmio/kubespray-upm/upmctl/internal/executor/environment"
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/kubectlmaintenance"
@@ -56,12 +57,13 @@ var (
 )
 
 type environmentRuntime struct {
-	Deployment upmcontext.Deployment
-	Config     upmconfig.Config
-	Observed   vm.List
-	Digest     string
-	Inventory  inventory.Result
-	Topology   topology.Binding
+	Deployment  upmcontext.Deployment
+	Config      upmconfig.Config
+	Declarative environmentconfig.EnvironmentConfig
+	Observed    vm.List
+	Digest      string
+	Inventory   inventory.Result
+	Topology    topology.Binding
 }
 
 // environmentMutationCandidate is intentionally stricter than the Plan
@@ -155,6 +157,9 @@ func (s *Service) applyNodeRemoveRecoveryPlan(ctx context.Context, cwd, workspac
 		return ApplyResult{}, applyError("UPMCTL_ENVIRONMENT_DRIFT", "Managed State identity changed while acquiring the recovery lock", "generate a new recovery Plan after restoring stable state", 3)
 	}
 	deployment := recoveryManagedDeployment(raw, state)
+	if appErr := validatePlanEnvironmentConfig(deployment, candidate); appErr != nil {
+		return ApplyResult{}, appErr
+	}
 	approved, err := approval.NewStore(deployment.Workspace).ReadByPlan(candidate.PlanID)
 	if err != nil {
 		return ApplyResult{}, applyError("UPMCTL_APPROVAL_MISSING", "a valid Approval is required before topology recovery", "grant Approval for this exact recovery Plan", 3)
@@ -250,6 +255,9 @@ func (s *Service) applyEnvironmentMutationPlan(ctx context.Context, cwd, workspa
 	if err := validateEnvironmentMutationCapability(initialPlan); err != nil {
 		return ApplyResult{}, err
 	}
+	if appErr := validatePlanEnvironmentConfig(initial, initialPlan); appErr != nil {
+		return ApplyResult{}, appErr
+	}
 
 	lease, err := envlock.Acquire(ctx, initial.Workspace, initial.EnvironmentID)
 	if err != nil {
@@ -274,6 +282,9 @@ func (s *Service) applyEnvironmentMutationPlan(ctx context.Context, cwd, workspa
 	}
 	if err := validateEnvironmentMutationCapability(candidate); err != nil {
 		return ApplyResult{}, err
+	}
+	if appErr := validatePlanEnvironmentConfig(deployment, candidate); appErr != nil {
+		return ApplyResult{}, appErr
 	}
 	approved, err := approval.NewStore(deployment.Workspace).ReadByPlan(candidate.PlanID)
 	if err != nil {
@@ -751,6 +762,15 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 			if _, err := s.updateEnvironmentNodeCount(runtime.Deployment, candidate, runtime.Config.NodeCount+1); err != nil {
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "CONFIG_UPDATE_FAILED", err.Error(), []string{"no Vagrant command was run"}, clock)
 			}
+			typedDigest, err := syncEnvironmentConfigNodeCount(runtime.Deployment, candidate, runtime.Config.NodeCount+1)
+			if err != nil {
+				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "FAILED", "NOT_STARTED", "ENVIRONMENT_CONFIG_UPDATE_FAILED", err.Error(), []string{"config.rb was not executed; repair the typed topology before retrying"}, clock)
+			}
+			// The immutable Operation and Plan retain the pre-mutation basis.
+			// This local candidate copy is only the expected post-publication
+			// digest used by subsequent observation boundaries in this one
+			// admitted workflow.
+			candidate.Basis.EnvironmentConfigDigest = typedDigest
 		}
 		command, commandErr := s.executeEnvironmentStep(ctx, step, runtime, intent, env)
 		receipt, receiptErr := appendLifecycleCommandReceipt(store, intent.OperationID, step.StepID, command, clock)
@@ -837,6 +857,11 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 		if step.StepCode == operation.StepCodeNodeRemoveVM && complete && command.successfulExit() {
 			if err := s.publishNodeRemoveTopology(runtime, candidate); err != nil {
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "TOPOLOGY_UPDATE_FAILED", err.Error(), []string{"the VM destroy receipt is durable; repair the generated topology through a new audited recovery"}, clock)
+			}
+			if typedBinding, typedErr := loadEnvironmentConfigBinding(runtime.Deployment); typedErr != nil {
+				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "ENVIRONMENT_CONFIG_UPDATE_FAILED", typedErr.Message, []string{"the VM destroy receipt is durable; repair the typed topology through a new audited recovery"}, clock)
+			} else {
+				candidate.Basis.EnvironmentConfigDigest = typedBinding.Digest
 			}
 			updated, updateErr := s.environmentRuntimeObservation(ctx, runtime.Deployment, candidate, false)
 			if updateErr != nil {
@@ -944,6 +969,9 @@ func (s *Service) publishNodeRemoveTopology(runtime environmentRuntime, candidat
 	updatedConfigDigest, err := s.updateEnvironmentNodeCount(runtime.Deployment, candidate, runtime.Config.NodeCount-1)
 	if err != nil {
 		return fmt.Errorf("update config.rb: %w", err)
+	}
+	if _, err := syncEnvironmentConfigNodeCount(runtime.Deployment, candidate, runtime.Config.NodeCount-1); err != nil {
+		return fmt.Errorf("update typed EnvironmentConfig: %w", err)
 	}
 	validation := upmconfig.ParseFile(runtime.Deployment.ConfigFile)
 	if !validation.Safe || !validation.Valid || !validation.Complete || validation.Config.NodeCount != runtime.Config.NodeCount-1 || validation.Digest != updatedConfigDigest {
@@ -1244,13 +1272,27 @@ func (s *Service) executeEnvironmentStep(ctx context.Context, step operation.Wor
 	case operation.StepCodeNodeAddFacts:
 		result, err = s.environmentExecutor.Facts(ctx, s.ansibleExecutable, runtime.Deployment.Workspace, runtime.Inventory.Path, runtime.Deployment.RepositoryRoot, requestEnv)
 	case operation.StepCodeNodeAddScale:
-		if runtime.Config.NetworkPlugin == "cilium" {
+		if runtime.Declarative.Spec.Kubernetes.CNI.Name == "cilium" {
+			cilium := runtime.Declarative.Spec.Kubernetes.CNI.Cilium
+			if cilium == nil {
+				return lifecycleCommandEvidence{Outcome: string(getenvironment.OutcomeStartError)}, fmt.Errorf("typed Cilium configuration is missing")
+			}
+			poolName, start, stop := "", "", ""
+			if cilium.LoadBalancer.PoolName != nil {
+				poolName = *cilium.LoadBalancer.PoolName
+			}
+			if cilium.LoadBalancer.Start != nil {
+				start = *cilium.LoadBalancer.Start
+			}
+			if cilium.LoadBalancer.Stop != nil {
+				stop = *cilium.LoadBalancer.Stop
+			}
 			result, err = s.environmentExecutor.ScaleCilium(ctx, s.ansibleExecutable, runtime.Deployment.Workspace, runtime.Inventory.Path, runtime.Deployment.RepositoryRoot, getenvironment.CiliumScaleOptions{
-				KubeProxyReplacement: runtime.Config.Cilium.KubeProxyReplacement,
-				LoadBalancerEnabled:  runtime.Config.Cilium.LoadBalancerEnabled,
-				PoolName:             runtime.Config.Cilium.PoolName,
-				Start:                runtime.Config.Cilium.Start,
-				Stop:                 runtime.Config.Cilium.Stop,
+				KubeProxyReplacement: cilium.KubeProxyReplacement,
+				LoadBalancerEnabled:  cilium.LoadBalancer.Enabled,
+				PoolName:             poolName,
+				Start:                start,
+				Stop:                 stop,
 			}, requestEnv)
 		} else {
 			result, err = s.environmentExecutor.Scale(ctx, s.ansibleExecutable, runtime.Deployment.Workspace, runtime.Inventory.Path, runtime.Deployment.RepositoryRoot, requestEnv)
@@ -1664,6 +1706,13 @@ func (s *Service) environmentRuntimeObservation(ctx context.Context, deployment 
 	if !validation.Safe || !validation.Valid || !validation.Complete {
 		return environmentRuntime{}, applyError("UPMCTL_CONFIG_INVALID", "config.rb is not safe and complete during environment execution", "repair config.rb before continuing", 3)
 	}
+	typedBinding, typedErr := loadEnvironmentConfigBinding(fresh)
+	if typedErr != nil {
+		return environmentRuntime{}, typedErr
+	}
+	if candidate.Basis.EnvironmentConfigDigest == "" || typedBinding.Digest != candidate.Basis.EnvironmentConfigDigest {
+		return environmentRuntime{}, applyError("UPMCTL_ENVIRONMENT_CONFIG_DRIFT", "typed EnvironmentConfig changed before environment execution", "generate a new Plan after reviewing the typed configuration", 3)
+	}
 	if requirePlanBasis && validation.Digest != candidate.Basis.ConfigDigest {
 		return environmentRuntime{}, applyError("UPMCTL_PLAN_BASIS_DRIFT", "config.rb changed before environment execution", "generate a new Plan after reviewing the configuration", 3)
 	}
@@ -1702,7 +1751,7 @@ func (s *Service) environmentRuntimeObservation(ctx context.Context, deployment 
 	if fresh.RepositoryRoot == "" {
 		fresh.RepositoryRoot = fresh.Workspace
 	}
-	return environmentRuntime{Deployment: fresh, Config: validation.Config, Observed: observed, Digest: digest, Inventory: inventoryResult, Topology: binding}, nil
+	return environmentRuntime{Deployment: fresh, Config: validation.Config, Declarative: typedBinding.Config, Observed: observed, Digest: digest, Inventory: inventoryResult, Topology: binding}, nil
 }
 
 // nodeRemoveRecoveryRuntimeObservation is the one observation path allowed to
@@ -1739,6 +1788,13 @@ func (s *Service) nodeRemoveRecoveryRuntimeObservation(ctx context.Context, depl
 	fresh.EnvironmentID = state.EnvironmentID
 	fresh.Status = state.Status
 	fresh.MachineIDs = state.Machines
+	typedBinding, typedErr := loadEnvironmentConfigBinding(fresh)
+	if typedErr != nil {
+		return environmentRuntime{}, typedErr
+	}
+	if candidate.Basis.EnvironmentConfigDigest == "" || typedBinding.Digest != candidate.Basis.EnvironmentConfigDigest {
+		return environmentRuntime{}, applyError("UPMCTL_ENVIRONMENT_CONFIG_DRIFT", "typed EnvironmentConfig changed before node.remove recovery", "generate a new recovery Plan after reviewing the typed configuration", 3)
+	}
 	observed, observeErr := s.observe(ctx, fresh, validation.Config)
 	if observeErr != nil {
 		return environmentRuntime{}, applyError("UPMCTL_VM_OBSERVE_FAILED", observeErr.Error(), "restore read-only Vagrant, libvirt and Kubernetes observation", 4)
@@ -1769,7 +1825,7 @@ func (s *Service) nodeRemoveRecoveryRuntimeObservation(ctx context.Context, depl
 	if bindErr != nil {
 		return environmentRuntime{}, applyError("UPMCTL_CLUSTER_TOPOLOGY_INVALID", bindErr.Error(), "restore the fixed Kubespray inventory before continuing", 3)
 	}
-	return environmentRuntime{Deployment: fresh, Config: validation.Config, Observed: observed, Digest: digest, Inventory: inventoryResult, Topology: binding}, nil
+	return environmentRuntime{Deployment: fresh, Config: validation.Config, Declarative: typedBinding.Config, Observed: observed, Digest: digest, Inventory: inventoryResult, Topology: binding}, nil
 }
 
 func loadNodeAddRecoveryInventory(workspace string, fullExpected []string, target string) (inventory.Result, error) {
@@ -1987,6 +2043,9 @@ func (s *Service) restoreNodeAddRecoveryState(runtime environmentRuntime, candid
 	}
 	if _, err := s.updateEnvironmentNodeCount(runtime.Deployment, candidate, validation.Config.NodeCount-1); err != nil {
 		return fmt.Errorf("restore config.rb: %w", err)
+	}
+	if _, err := syncEnvironmentConfigNodeCount(runtime.Deployment, candidate, validation.Config.NodeCount-1); err != nil {
+		return fmt.Errorf("restore typed EnvironmentConfig: %w", err)
 	}
 	stateStore := managedenv.NewStore(runtime.Deployment.Workspace)
 	expectedState, err := stateStore.Read()

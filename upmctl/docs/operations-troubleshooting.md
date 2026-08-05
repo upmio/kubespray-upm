@@ -259,6 +259,12 @@ kubectl --kubeconfig KUBECONFIG get nodes -o json
 
 对 Vagrant 和 libvirt 均为 running 的 VM，`ssh-config` 仅提供 endpoint 元数据；只有固定 `vagrant ssh NODE -c true` 成功后，CLI 才设置 `sshState=reachable`，该 VM 才可能判定为 `RUNNING_HEALTHY`。探针参数不可由用户替换，不读取 Guest 文件，不使用 `sudo`，也不执行其他 Guest 命令。
 
+每次 `ssh-config` 或固定 SSH 探针都有 30 秒的单调用上限。超时只把该 VM 的 SSH
+来源标记为不可用并继续保留其它只读证据，不会把一次无响应的 Guest 探针变成永久挂起；
+通常会附带 `SSH_CONFIG_TIMEOUT` 或 `SSH_PROBE_TIMEOUT` finding。父级 `--timeout` 仍然
+控制整次观察，父级被取消时命令返回 `UPMCTL_INTERRUPTED`。遇到超时应先检查测试主机
+负载、libvirt/Vagrant 锁和 Guest SSH 服务，不要绕过固定探针执行任意 SSH 命令。
+
 当某个依赖不存在、连接失败或输出不可解析时，命令不一定整体失败；它可能成功返回但将数据源标为 `unavailable`，并附带 `VAGRANT_*`、`SSH_*`、`LIBVIRT_*` 或 `KUBERNETES_*` finding。这些 finding 会使 Preflight 的观察安全检查无法通过。
 
 同一workspace上并发运行的`upmctl`命令会自动串行化其Vagrant访问。不要为了“加速”同时从多个终端运行`vm list`、`verify`、生命周期Apply或`vm ssh`；后来的命令会等待。若超过只读等待窗口，CLI返回`UPMCTL_VAGRANT_BUSY`（exit 3），可等待前一个命令结束后重试，或使用`--timeout`将等待显式限制为可取消的`UPMCTL_INTERRUPTED`。该协调不创建`.upmctl`工件，也不改变VM或Kubernetes状态。
@@ -411,7 +417,7 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED 或可信的 
 | `UPMCTL_NOT_IMPLEMENTED` | 3 | 调用直接 VM 生命周期、Addon、MCP 或其他当前未开放命令 | 运行 `capabilities`；不要回退到 legacy 脚本由 agent 自动执行 |
 | `UPMCTL_PLAN_ONLY_CAPABILITY` | 3 | 尝试 Approval 或 Apply 一个不在 M1 精确执行范围内的 `vm.stop` / `vm.restart` Plan（例如 R3 `k8s-2`） | 保存安全 Plan、Approval 和 Preflight；不得以底层命令绕过范围边界 |
 | `UPMCTL_ENVIRONMENT_COMMAND_OUTCOME_UNKNOWN` / `UPMCTL_ENVIRONMENT_POSTCONDITION_UNKNOWN` | 6/5 | cluster/node 固定命令超时、被取消或执行后现场无法证明 | 读取 `operation get`；保留 `PARTIAL`/`INTERRUPTED` 现场，不重放命令，按 Operation journal 进行人工恢复 |
-| `UPMCTL_LIFECYCLE_RESUME_UNAVAILABLE` | 3 | 对已开始或终态的lifecycle Operation请求resume | 读取immutable Operation journal；不得重放或补偿cordon、drain、halt、start或uncordon |
+| `UPMCTL_LIFECYCLE_RESUME_UNAVAILABLE` | 3 | 对已开始或终态的普通Worker vm.stop/vm.restart、node 或 environment Operation 请求resume | 读取immutable Operation journal；不得重放或补偿cordon、drain、halt、start、uncordon或环境步骤 |
 | `UPMCTL_LIFECYCLE_SCHEDULING_STATE_UNSUPPORTED` / `UPMCTL_LIFECYCLE_BOOT_ID_UNAVAILABLE` | 3 | 节点已cordoned，或fresh Node boot ID不足以安全执行 | 保留现场并修复观察/选择新的维护窗口；不要自动uncordon或重复Apply |
 | `UPMCTL_KUBECONFIG_INVALID` | 3 | 绑定 kubeconfig 缺失、不是安全普通文件，或在 canonicalization 中身份变化 | 恢复 digest-bound kubeconfig；不要手工改写 Plan 或绕过到裸 kubectl |
 | `UPMCTL_CONTEXT_NOT_FOUND` | 3 | 当前目录无法发现仓库/工作区 | 传递工作区绝对路径，运行 `context discover` |
@@ -462,7 +468,7 @@ Preflight 的 `data.blockers` 不是顶层错误 envelope，但同样是稳定�
 - 生命周期范围：R3 `k8s-2`、`k8s-1`、非 allowlist 或其他不满足 M1 门槛的目标返回相应 lifecycle blocker 或 `UPMCTL_PLAN_ONLY_CAPABILITY`；普通 Worker `k8s-3..k8s-8` 的 R2 Plan 可在 Approval 和 fresh READY 后执行。cluster/node 环境 Plan 还必须满足固定拓扑和尾部规则。
 - Approval：`UPMCTL_APPROVAL_MISSING`、`UPMCTL_APPROVAL_REVOKED`、`UPMCTL_APPROVAL_EXPIRED`、`UPMCTL_APPROVAL_INVALID`。
 
-`UPMCTL_PLAN_ONLY_CAPABILITY`不能通过修改环境消除：它明确表示目标不在当前 M1 lifecycle 执行范围内，而不是普通 Worker stop/restart 能力整体未发布。对所有受支持 Apply，环境锁和并发控制都是协议的一部分；若返回相关错误，应检查当前 Operation 和 lock，而不是绕过 CLI。`PARTIAL`/`INTERRUPTED` Operation 必须保留现场，不能重放；lifecycle Operation 仍不支持 resume。
+`UPMCTL_PLAN_ONLY_CAPABILITY`不能通过修改环境消除：它明确表示目标不在当前 M1 lifecycle 执行范围内，而不是普通 Worker stop/restart 能力整体未发布。对所有受支持 Apply，环境锁和并发控制都是协议的一部分；若返回相关错误，应检查当前 Operation 和 lock，而不是绕过 CLI。`PARTIAL`/`INTERRUPTED` Operation 必须保留现场，不能重复 Apply。普通Worker vm.stop/vm.restart、node和environment Operation不支持resume；固定cluster start/stop/restart只允许通过其持久化step receipt和fresh观察执行action-specific resume，遇到未知回执、身份/拓扑漂移或并发fencing失败必须停止，不得重放命令。
 
 ## 9. 支持包收集
 

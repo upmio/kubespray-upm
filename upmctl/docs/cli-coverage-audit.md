@@ -17,7 +17,7 @@
 | `plan vm start` | 已实现 | 无；仅 `ACTION_REQUIRED` 写不可变 Plan |
 | `config init --non-interactive` / `config validate --file` | 已实现（静态配置切片） | 只创建指定的此前不存在0600配置文件；不访问workspace、不创建控制状态、不调用外部工具 |
 | `apply` | 已实现但严格受限 | 批准后的 R1 `vm.start`、R2 Worker `vm.stop`/`vm.restart`、R3 cluster deploy/destroy/start/stop/restart，以及 R2 tail-worker node add/remove |
-| `operation get/cancel/resume` | 已实现但严格受限 | get无副作用；cancel仅在步骤开始前写终态；resume只重新观察且仅支持`vm.start`，lifecycle不支持resume |
+| `operation get/cancel/resume` | 已实现但严格受限 | get无副作用；cancel仅在步骤开始前写终态；resume只重新观察`vm.start`，或按durable receipt继续固定cluster start/stop/restart；普通Worker lifecycle、node和environment不支持resume |
 | `plan vm stop/restart` | 已实现，目标环境只读规划入口 | `ACTION_REQUIRED`本身不变更目标；仅eligible R2 Plan可在后续Approval、fresh READY和Apply后进入固定lifecycle workflow |
 | 直接 `vm start/stop/restart` | 未开放 | `UPMCTL_NOT_IMPLEMENTED`；必须走 Plan/Approval/Apply |
 | `vm ssh` | 已实现，人类 TTY only | 只打开观察式 SSH，会校验受管运行中 VM；不接受机器输出或自动化 TTY |
@@ -30,7 +30,7 @@
 不代表已经停机或重启。受管libvirt普通Worker `k8s-3..k8s-8`的R2 Plan可在本地人类TTY
 Approval和fresh `READY`后进入固定workflow：stop为`cordon -> drain -> halt`，restart
 追加`start -> health/new boot ID verification -> uncordon`。`k8s-1`、R3 `k8s-2`、范围外、
-漂移或不安全Plan必须在任何目标变更前阻断；lifecycle Operation不得resume、重放或补偿。
+漂移或不安全Plan必须在任何目标变更前阻断；普通Worker lifecycle、node和environment Operation不得resume、重放或补偿；cluster start/stop/restart resume遇到身份、拓扑或回执不确定时同样fail-closed。
 
 相反，符合全部条件的已批准 R1 普通 Worker `vm.start` Plan 可以在 fresh
 Preflight 中返回 `applyDecision=READY`、`executionAvailable=true` 和 exit `0`；

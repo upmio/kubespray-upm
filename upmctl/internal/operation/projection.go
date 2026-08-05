@@ -40,6 +40,13 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 	lastObservationAttempt := 0
 	var lastCommand *CommandCompleted
 	lastCommandReceiptDigest := ""
+	// A cluster recovery attempt may prove that a previously started command
+	// reached its postcondition after the process crashed before
+	// STEP_COMPLETED. Preserve that old durable receipt so the fresh recovery
+	// observation can advance exactly one immutable step without inventing a
+	// new command receipt or replaying Vagrant.
+	recoveryStepID := ""
+	recoveryReceiptDigest := ""
 	activeFencing := operation.Fencing
 	currentAttempt := 1
 	for index, entry := range entries {
@@ -74,6 +81,10 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 				return Inspection{}, fmt.Errorf("RECOVERY observation requires a new environment lease and increasing fencing token")
 			}
 			activeFencing = *observation.RecoveryFencing
+			if workflowMode && workflowStepInDoubt && lastCommandReceiptDigest != "" && lastCommand != nil {
+				recoveryStepID = lastCommand.StepID
+				recoveryReceiptDigest = lastCommandReceiptDigest
+			}
 			terminal = false
 			terminalStatus = ""
 			attemptStepStarted = false
@@ -140,6 +151,12 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 				if entry.Attempt < 2 || !attemptAdvanced {
 					return Inspection{}, fmt.Errorf("RECOVERY observation requires a later attempt")
 				}
+				// A fresh recovery observation is the precondition witness for
+				// continuing the first unproven cluster step. It is not a command
+				// receipt and never permits lifecycle/environment resume.
+				if workflowMode {
+					workflowPreExecutionObserved = true
+				}
 				result.Phase = "VERIFYING"
 			}
 			copy := payload
@@ -195,10 +212,14 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 				return Inspection{}, fmt.Errorf("STEP_COMPLETED requires an immutable workflow step")
 			}
 			expected := operation.Workflow[workflowIndex]
-			if payload.StepID != expected.StepID || !attemptStepStarted || !attemptCommandCompleted || !workflowStepSucceeded(operation, expected, lastCommand, lastObservation) || lastObservation == nil || !lastObservation.ObservationComplete || lastObservationAttempt != entry.Attempt || lastObservation.Phase != "POST_EXECUTION" {
+			if payload.StepID != expected.StepID {
 				return Inspection{}, fmt.Errorf("STEP_COMPLETED is out of order or does not match the active workflow step")
 			}
-			if expected.RequiredReceipt != ReceiptCommand || payload.ReceiptDigest != lastCommandReceiptDigest || payload.ObservationDigest != lastObservation.ObservedStateDigest {
+			recovered := entry.Attempt > 1 && !attemptStepStarted && !attemptCommandCompleted && lastObservation != nil && lastObservationAttempt == entry.Attempt && lastObservation.Phase == "RECOVERY" && recoveryStepID == payload.StepID && recoveryReceiptDigest != "" && payload.ReceiptDigest == recoveryReceiptDigest && payload.ObservationDigest == lastObservation.ObservedStateDigest && clusterRecoveryStepSucceeded(operation, expected, *lastObservation)
+			if !recovered && (!attemptStepStarted || !attemptCommandCompleted || !workflowStepSucceeded(operation, expected, lastCommand, lastObservation) || lastObservation == nil || !lastObservation.ObservationComplete || lastObservationAttempt != entry.Attempt || lastObservation.Phase != "POST_EXECUTION") {
+				return Inspection{}, fmt.Errorf("STEP_COMPLETED is out of order or does not match the active workflow step")
+			}
+			if expected.RequiredReceipt != ReceiptCommand || (!recovered && payload.ReceiptDigest != lastCommandReceiptDigest) || payload.ObservationDigest != lastObservation.ObservedStateDigest {
 				return Inspection{}, fmt.Errorf("STEP_COMPLETED receipt or observation binding is invalid")
 			}
 			workflowIndex++
@@ -209,6 +230,8 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			result.CurrentStep = ""
 			result.LastCompletedStep = payload.StepID
 			result.Recovery.ResumeAvailable = !nonResumableWorkflow(operation)
+			recoveryStepID = ""
+			recoveryReceiptDigest = ""
 		case OperationTerminal:
 			if !claimed && (payload.Status != "BLOCKED" && payload.Status != "FAILED" && payload.Status != "CANCELLED") {
 				return Inspection{}, fmt.Errorf("unclaimed operation has an invalid terminal status")
@@ -347,7 +370,16 @@ func observationTargetMatches(operation Operation, workflowIndex int, target Tar
 }
 
 func nonResumableWorkflow(operation Operation) bool {
-	return lifecycleWorkflow(operation) || isClusterAction(operation.Action) || isEnvironmentAction(operation.Action)
+	return lifecycleWorkflow(operation) || isEnvironmentAction(operation.Action)
+}
+
+func clusterRecoveryStepSucceeded(operation Operation, step WorkflowStep, observation ObservationRecorded) bool {
+	if !isClusterAction(operation.Action) || observation.Phase != "RECOVERY" || !observation.ObservationComplete {
+		return false
+	}
+	post := observation
+	post.Phase = "POST_EXECUTION"
+	return ClusterStepPostcondition(operation, step, post)
 }
 
 func successfulEnvironmentObservation(operation Operation, value *ObservationRecorded) bool {

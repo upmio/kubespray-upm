@@ -22,10 +22,31 @@ type fakeRunner struct {
 	errors   map[string]error
 }
 
+type contextBlockingRunner struct{}
+
+func (contextBlockingRunner) Run(ctx context.Context, _ runner.Command) (runner.Result, error) {
+	<-ctx.Done()
+	return runner.Result{Started: true, ExitCode: -1}, ctx.Err()
+}
+
 func (f *fakeRunner) Run(_ context.Context, command runner.Command) (runner.Result, error) {
 	f.commands = append(f.commands, command)
 	key := command.Executable + " " + fmt.Sprint(command.Args)
 	return f.results[key], f.errors[key]
+}
+
+func TestRunSSHObservationHasFixedTimeout(t *testing.T) {
+	started := time.Now()
+	_, err, timedOut := (&Service{runner: contextBlockingRunner{}, sshObservationTimeout: 5 * time.Millisecond}).runSSHObservation(context.Background(), runner.Command{Executable: "vagrant"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("runSSHObservation() error = %v, want deadline exceeded", err)
+	}
+	if !timedOut {
+		t.Fatal("runSSHObservation() timedOut = false, want true")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("runSSHObservation() took %s, fixed deadline was not enforced", elapsed)
+	}
 }
 
 func TestServiceListAggregatesVagrantLibvirtAndKubernetes(t *testing.T) {

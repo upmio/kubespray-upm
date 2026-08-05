@@ -12,6 +12,7 @@ import (
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
 	upmdigest "github.com/upmio/kubespray-upm/upmctl/internal/digest"
 	"github.com/upmio/kubespray-upm/upmctl/internal/envlock"
+	upminventory "github.com/upmio/kubespray-upm/upmctl/internal/inventory"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/vm"
@@ -73,6 +74,179 @@ func (s *Service) CancelOperation(ctx context.Context, cwd, workspace, operation
 	return inspectOperationAdmission(deployment, store, operationID, clock())
 }
 
+func isClusterLifecycleAction(action string) bool {
+	return action == operation.ActionClusterStart || action == operation.ActionClusterStop || action == operation.ActionClusterRestart
+}
+
+type clusterResumeBoundary struct {
+	WorkflowIndex int
+	Started       bool
+	Receipt       *operation.CommandCompleted
+	ReceiptDigest string
+}
+
+// clusterResumeBoundary derives only facts already present in the immutable
+// journal. It deliberately treats a STEP_RUNNING without a durable command
+// receipt as an unknown command boundary; resume will fail closed instead of
+// guessing whether Vagrant started.
+func deriveClusterResumeBoundary(inspection operation.Inspection) clusterResumeBoundary {
+	result := clusterResumeBoundary{}
+	for _, entry := range inspection.Journal.Entries {
+		switch payload := entry.Payload.(type) {
+		case operation.StepRunning:
+			result.Started = true
+			result.Receipt = nil
+			result.ReceiptDigest = ""
+		case operation.CommandCompleted:
+			if result.Started && result.WorkflowIndex < len(inspection.Operation.Workflow) && payload.StepID == inspection.Operation.Workflow[result.WorkflowIndex].StepID {
+				copy := payload
+				result.Receipt = &copy
+				result.ReceiptDigest = entry.EntryDigest
+			}
+		case operation.StepCompleted:
+			result.WorkflowIndex++
+			result.Started = false
+			result.Receipt = nil
+			result.ReceiptDigest = ""
+		}
+	}
+	return result
+}
+
+func clusterRecoveryObservationSafe(observed vm.List) bool {
+	if observed.Sources.Vagrant != "observed" || observed.Sources.Libvirt != "observed" {
+		return false
+	}
+	for _, finding := range observed.Findings {
+		if strings.Contains(finding.Code, "UNEXPECTED") || strings.Contains(finding.Code, "DUPLICATE") || strings.Contains(finding.Code, "INVALID") {
+			return false
+		}
+	}
+	for _, machine := range observed.Machines {
+		if machine.Managed && (machine.Health == "ORPHANED" || machine.Health == "INCONSISTENT" || machine.Health == "MISSING" || machine.Health == "UNKNOWN") {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) resumeClusterOperation(ctx context.Context, cwd string, deployment upmcontext.Deployment, candidate upmplan.Plan, inspection operation.Inspection, store *operation.Store, lease *envlock.Lease, clock func() time.Time) (operation.Inspection, *Error) {
+	intent := inspection.Operation
+	if !isClusterLifecycleAction(intent.Action) || inspection.Claim == nil {
+		return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_INVALID", "cluster recovery is missing its immutable Claim or action binding", "inspect the Plan, Approval, Claim, and Operation artifacts", 3)
+	}
+	boundary := deriveClusterResumeBoundary(inspection)
+	if boundary.WorkflowIndex < 0 || boundary.WorkflowIndex >= len(intent.Workflow) {
+		return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_INVALID", "cluster recovery has no remaining immutable workflow step", "inspect the terminal Operation instead of retrying it", 3)
+	}
+	step := intent.Workflow[boundary.WorkflowIndex]
+	currentAttempt := currentAttempt(inspection)
+	attempt := currentAttempt + 1
+
+	// Observe the complete bound environment before publishing the recovery
+	// event. Config, Managed State, VM UUIDs, Node UID/IP and inventory are
+	// checked under the newly acquired fencing lease; only the intended power
+	// fields may differ from the original Plan observation.
+	runtime, appErr := s.clusterRuntimeObservation(ctx, cwd, deployment, candidate, intent, false)
+	if appErr != nil {
+		return operation.Inspection{}, appErr
+	}
+	validation := upmconfig.ParseFile(runtime.Deployment.ConfigFile)
+	inventoryResult, inventoryErr := upminventory.Load(runtime.Deployment.Workspace, lifecycleExpectedNodeNames(validation.Config))
+	if inventoryErr != nil {
+		return operation.Inspection{}, lifecycleInventoryError(inventoryErr)
+	}
+	if inventoryResult.SemanticDigest != candidate.Basis.InventoryDigest {
+		return operation.Inspection{}, recoveryError("UPMCTL_CLUSTER_INVENTORY_DRIFT", "fresh Kubespray inventory does not match the immutable cluster Operation", "restore the bound inventory and generate a new cluster Plan", 3)
+	}
+	if !clusterRecoveryObservationSafe(runtime.Observed) {
+		return operation.Inspection{}, recoveryError("UPMCTL_CLUSTER_OBSERVATION_UNSAFE", "fresh cluster recovery observation contains an unsafe identity or source finding", "repair Vagrant/libvirt/Kubernetes observation before recovery", 3)
+	}
+
+	target, found := findMachine(runtime.Observed, step.Resource)
+	if !found || target.Identity.LibvirtUUID == "" {
+		return operation.Inspection{}, recoveryError("UPMCTL_CLUSTER_IDENTITY_DRIFT", "the recovery target is missing its bound libvirt identity", "do not replay Vagrant; repair the replaced or missing VM identity", 3)
+	}
+	if err := operation.ValidateClusterIdentityBaseline(intent, runtime.Observed); err != nil {
+		return operation.Inspection{}, recoveryError("UPMCTL_CLUSTER_IDENTITY_DRIFT", err.Error(), "do not replay the cluster workflow; repair identity and generate a new Plan", 3)
+	}
+
+	health := postconditionEvidence{}
+	if step.StepCode == operation.StepCodeClusterUp && s.clusterNodeHealth != nil {
+		health = s.clusterNodeHealth(ctx, runtime.Deployment, runtime.Config, step.Resource)
+	}
+	complete := clusterStepPostcondition(intent, step, target)
+	if boundary.Started && boundary.Receipt != nil && boundary.Receipt.Outcome == "EXITED" && boundary.Receipt.ExitCode != nil && *boundary.Receipt.ExitCode == 0 && !complete && step.StepCode == operation.StepCodeClusterUp {
+		var waitErr *Error
+		runtime, health, waitErr = s.waitForClusterUpPostcondition(ctx, cwd, runtime.Deployment, candidate, intent, step, lease, runtime, health, boundary.WorkflowIndex == len(intent.Workflow)-1)
+		if waitErr != nil {
+			return operation.Inspection{}, waitErr
+		}
+		target, found = findMachine(runtime.Observed, step.Resource)
+		complete = found && clusterStepPostcondition(intent, step, target)
+	}
+	if complete && boundary.WorkflowIndex == len(intent.Workflow)-1 {
+		verification, verifyErr := s.waitForClusterFullVerify(ctx, cwd, runtime.Deployment, candidate, intent, lease, runtime)
+		if verifyErr != nil {
+			return operation.Inspection{}, verifyErr
+		}
+		runtime = verification.Runtime
+		target, found = findMachine(runtime.Observed, step.Resource)
+		complete = found && clusterStepPostcondition(intent, step, target) && verification.Evidence.Complete
+		if step.StepCode == operation.StepCodeClusterUp && s.clusterNodeHealth != nil {
+			health = s.clusterNodeHealth(ctx, runtime.Deployment, runtime.Config, step.Resource)
+		}
+	}
+
+	recovery := clusterObservationPayload("RECOVERY", runtime, step.Resource, clusterRecoveryObservationSafe(runtime.Observed), health, clock())
+	recovery.RecoveryFencing = &operation.Fencing{LockID: lease.LockID, Token: lease.Token}
+	if _, _, err := store.Append(intent.OperationID, attempt, clock(), recovery); err != nil {
+		return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_JOURNAL_FAILED", err.Error(), "inspect the immutable recovery journal; do not replay Vagrant", 70)
+	}
+
+	if boundary.Started {
+		if boundary.Receipt == nil || boundary.Receipt.Outcome != "EXITED" || boundary.Receipt.ExitCode == nil || *boundary.Receipt.ExitCode != 0 {
+			return appendClusterRecoveryTerminal(store, intent, *inspection.Claim, attempt, clock, "INTERRUPTED", "MAY_HAVE_STARTED", "CLUSTER_COMMAND_OUTCOME_UNKNOWN", "the prior cluster command boundary is not a proven successful receipt", []string{"the fresh recovery observation is durable", "no Vagrant command was replayed"})
+		}
+		if !complete {
+			return appendClusterRecoveryTerminal(store, intent, *inspection.Claim, attempt, clock, "PARTIAL", "MAY_HAVE_STARTED", "CLUSTER_POSTCONDITION_NOT_PROVEN", "the prior cluster command receipt exists but its fresh postcondition is not proven", []string{"the fresh recovery observation is durable", "no Vagrant command was replayed"})
+		}
+		if _, _, err := store.Append(intent.OperationID, attempt, clock(), operation.StepCompleted{Type: operation.PayloadStepCompleted, StepID: step.StepID, ObservationDigest: recovery.ObservedStateDigest, ReceiptDigest: boundary.ReceiptDigest, CompletedAt: clock().UTC().Format(time.RFC3339Nano)}); err != nil {
+			return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_JOURNAL_FAILED", err.Error(), "inspect the immutable recovery journal; do not replay Vagrant", 70)
+		}
+	} else if !clusterStepPrecondition(intent, step, target) {
+		return appendClusterRecoveryTerminal(store, intent, *inspection.Claim, attempt, clock, "PARTIAL", "MAY_HAVE_STARTED", "CLUSTER_STEP_PRECONDITION_FAILED", "the next cluster step is not safe for the fresh recovery observation", []string{"the fresh recovery observation is durable", "no Vagrant command was replayed"})
+	}
+
+	completedSteps := boundary.WorkflowIndex + 1
+	if !boundary.Started {
+		completedSteps = boundary.WorkflowIndex
+	}
+	if boundary.Started && completedSteps >= len(intent.Workflow) {
+		return appendClusterRecoveryTerminal(store, intent, *inspection.Claim, attempt, clock, "SUCCEEDED", "STARTED", "CLUSTER_WORKFLOW_RECOVERED", "fresh recovery observation proved the remaining cluster step and full postcondition", []string{"no Vagrant command was replayed", "all cluster identities remained bound"})
+	}
+	result, applyErr := s.executeClusterWorkflowFrom(ctx, cwd, runtime.Deployment, candidate, *inspection.Claim, intent, ApplyRequest{RequestID: intent.RequestID, CLIVersion: intent.CLIVersion}, clock(), store, lease, clock, attempt, completedSteps, completedSteps, &runtime, false, false)
+	if applyErr != nil {
+		return operation.Inspection{}, recoveryError(applyErr.Code, applyErr.Message, applyErr.Remediation, applyErr.ExitCode)
+	}
+	return result.Operation, nil
+}
+
+func appendClusterRecoveryTerminal(store *operation.Store, intent operation.Operation, claim admission.PlanClaim, attempt int, clock func() time.Time, status, sideEffect, reason, message string, evidence []string) (operation.Inspection, *Error) {
+	if _, _, err := store.Append(intent.OperationID, attempt, clock(), operation.OperationTerminal{Type: operation.PayloadOperationTerminal, Status: status, SideEffectState: sideEffect, ReasonCode: reason, Message: message, CompletedAt: clock().UTC().Format(time.RFC3339Nano), Evidence: boundedEvidence(evidence)}); err != nil {
+		return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_JOURNAL_FAILED", err.Error(), "inspect the immutable recovery journal; do not replay Vagrant", 70)
+	}
+	inspection, err := store.Inspect(intent.OperationID, clock())
+	if err != nil {
+		return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_INVALID", err.Error(), "inspect the immutable Operation journal", 70)
+	}
+	attached, err := operation.AttachClaim(inspection, claim)
+	if err != nil {
+		return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_INVALID", err.Error(), "inspect the immutable Claim and Operation bindings", 70)
+	}
+	return attached, nil
+}
+
 // ResumeOperation implements the first M1 recovery slice: a PARTIAL or
 // INTERRUPTED vm.start is recovered by fresh observation only. No executor or
 // mutation runner is reachable from this method.
@@ -101,6 +275,16 @@ func (s *Service) ResumeOperation(ctx context.Context, cwd, workspace, operation
 	}
 	recoverableTerminal := inspection.Terminal != nil && (inspection.Status == "PARTIAL" || inspection.Status == "INTERRUPTED")
 	orphanedSideEffectBoundary := inspection.Terminal == nil && inspection.Status == "RUNNING" && inspection.SideEffectState != "NOT_STARTED"
+	if isClusterLifecycleAction(inspection.Operation.Action) {
+		if !inspection.Recovery.ResumeAvailable || (!recoverableTerminal && !orphanedSideEffectBoundary) {
+			return operation.Inspection{}, recoveryError("UPMCTL_OPERATION_NOT_AVAILABLE", "Only a recoverable cluster lifecycle side-effect boundary can be resumed", "inspect recovery.resumeAvailable and use the exact cluster Operation", 3)
+		}
+		candidate, _, bindingErr := validateRecoveryBindings(deployment, inspection)
+		if bindingErr != nil {
+			return operation.Inspection{}, bindingErr
+		}
+		return s.resumeClusterOperation(ctx, cwd, deployment, candidate, inspection, store, lease, clock)
+	}
 	if inspection.Operation.Action == operation.ActionVMStop || inspection.Operation.Action == operation.ActionVMRestart {
 		return operation.Inspection{}, recoveryError("UPMCTL_LIFECYCLE_RESUME_UNAVAILABLE", "Phase 3a lifecycle Operations never resume or replay a cordon, drain, halt, start, or uncordon boundary", "inspect the immutable journal and use a future action-specific recovery contract", 3)
 	}

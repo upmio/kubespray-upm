@@ -247,7 +247,7 @@ upmctl operation resume OPERATION_ID
 `NOT_STARTED`。步骤已开始时返回稳定冲突错误，不发送信号、不运行补偿命令、不删除资源，
 也不追加`CANCELLED`。终态幂等查询返回原投影。
 
-`operation resume`只支持`vm.start`的`PARTIAL`、`INTERRUPTED`或journal证明步骤已开始但进程在可信终态前崩溃的stale `RUNNING`。它取得同一锁、严格验证Operation/Claim及环境绑定后，以更高fencing token的`attempt=N+1`追加`RECOVERY`观察。`vm.start`恢复不再次调用Vagrant：已满足全部后置条件则收敛`SUCCEEDED`；运行但未健康时只做产品固定上限的有界等待；STOPPED、漂移、观察不足或超时不得重放命令，保守保持`PARTIAL/INTERRUPTED`或返回安全阻断。新attempt禁止以`STEP_RUNNING`开始。`vm.stop`和`vm.restart`的lifecycle Operation不支持resume，必须返回capability-unavailable；实现绝不猜测、重放或补偿`cordon`、`drain`、`halt`、`start`或`uncordon`边界。
+`operation resume`支持两类受控恢复：`vm.start`的`PARTIAL`、`INTERRUPTED`或journal证明步骤已开始但进程在可信终态前崩溃的stale `RUNNING`，以及固定`cluster.start/stop/restart`的同类未完成step边界。两者都取得同一锁、严格验证Operation/Claim及环境绑定后，以更高fencing token的`attempt=N+1`追加`RECOVERY`观察。`vm.start`恢复不再次调用Vagrant：已满足全部后置条件则收敛`SUCCEEDED`；运行但未健康时只做产品固定上限的有界等待；STOPPED、漂移、观察不足或超时不得重放命令，保守保持`PARTIAL/INTERRUPTED`或返回安全阻断。Cluster恢复必须依据每个step的durable command receipt和fresh VM/libvirt/SSH/Kubernetes/inventory观察：已证明完成的step只追加`STEP_COMPLETED`，仅第一个未证明step允许继续固定Vagrant命令；未知回执、身份/拓扑漂移、并发fencing或观察不足均不重放并保持安全终态。新attempt禁止以`STEP_RUNNING`开始。`vm.stop`和`vm.restart`的lifecycle Operation、node及environment Operation不支持resume，必须返回capability-unavailable；实现绝不猜测、重放或补偿`cordon`、`drain`、`halt`、`start`、`uncordon`或环境步骤边界。
 
 两个成功响应均返回`kind=OperationInspection`。合法幂等终态查询退出0；cancel冲突退出3；
 恢复后`SUCCEEDED`退出0、`PARTIAL`退出5、`INTERRUPTED`退出6；存储、完整性或观察基础设施

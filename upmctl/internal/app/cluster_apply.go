@@ -65,6 +65,9 @@ func (s *Service) applyClusterPlan(ctx context.Context, cwd, workspace, planID s
 	if appErr != nil {
 		return ApplyResult{}, appErr
 	}
+	if appErr := validatePlanEnvironmentConfig(deployment, candidate); appErr != nil {
+		return ApplyResult{}, appErr
+	}
 	if err := validateClusterApplyCapability(candidate); err != nil {
 		return ApplyResult{}, err
 	}
@@ -116,6 +119,9 @@ func (s *Service) applyClusterPlan(ctx context.Context, cwd, workspace, planID s
 	managedDigest, err := managedStateDigest(deployment.StateFile)
 	if err != nil {
 		return ApplyResult{}, applyError("UPMCTL_MANAGED_STATE_INVALID", err.Error(), "repair Managed Environment state and generate a new cluster Plan", 3)
+	}
+	if appErr := validatePlanEnvironmentConfig(deployment, candidate); appErr != nil {
+		return ApplyResult{}, appErr
 	}
 	if validation.Digest != candidate.Basis.ConfigDigest || managedDigest != candidate.Basis.ManagedStateDigest || observedDigest != candidate.Basis.ObservedStateDigest {
 		return ApplyResult{}, &Error{Code: "UPMCTL_PLAN_BASIS_DRIFT", Message: "Config, Managed State, or observed-state basis changed after cluster planning", Details: map[string]any{"planConfigDigest": candidate.Basis.ConfigDigest, "currentConfigDigest": validation.Digest, "planManagedStateDigest": candidate.Basis.ManagedStateDigest, "currentManagedStateDigest": managedDigest, "planObservedStateDigest": candidate.Basis.ObservedStateDigest, "currentObservedStateDigest": observedDigest}, Remediation: "inspect the drift and generate a new cluster Plan", ExitCode: 3}

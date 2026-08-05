@@ -470,7 +470,7 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 | TC-OPS-009 | OPS-10 / `CURRENT_REFUSAL_CONTRACT` / P0 | 检查 `.upmctl`、plans、approvals、admissions 目录和文件权限 | 新目录 0700、文件 0600、普通文件、当前用户所有；不安全身份被拒绝 |
 | TC-OPS-010 | OPS-09 / `CURRENT_IMPLEMENTED` / P1 | 按故障手册收集默认低敏支持包 | 包含版本、能力、context/config/status/vm、requestId、依赖和摘要；不含 kubeconfig/私钥/env/TTY 输入 |
 | TC-OPS-011 | OPS-10 / `CURRENT_IMPLEMENTED` / P0 | 对测试前后 `.vagrant`、domain UUID/磁盘、Node UID、工作区源文件做摘要/状态 diff | 除明确允许的 state/Plan/Approval/Revocation 外无差异；任何未知差异为 FAIL |
-| TC-OPS-012 | OPS-10 / `CURRENT_IMPLEMENTED` / P0 | 在测试中断后运行 operation get；对允许的 vm.start recovery 运行 resume | 不完整操作不被报告成功；Operation 可审计；resume 只重新观察，不重放 Vagrant |
+| TC-OPS-012 | OPS-10 / `CURRENT_IMPLEMENTED` / P0 | 在测试中断后运行 operation get；对允许的 vm.start 或固定 cluster start/stop/restart recovery 运行 resume | 不完整操作不被报告成功；Operation 可审计；vm.start 只重新观察，cluster 依据 durable receipt 从首个未证明步骤继续且不重放已完成 Vagrant |
 | TC-OPS-013 | OPS-10 / `CURRENT_IMPLEMENTED` / P0 | 对经授权 vm.start Apply 后重新观察 | VM running、Node Ready、UUID/UID 不变；结果与 Operation 后置条件一致 |
 | TC-OPS-014 | OPS-09 / `CURRENT_IMPLEMENTED` / P0 | 运行 `validate-test-environment.sh` 的只读模式和可用时 include-plan 模式 | 返回 0 PASS、3 BLOCKED、1 FAIL、2 脚本错误契约正确；报告目录全新、权限安全、evidence hash 可验证 |
 

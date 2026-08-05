@@ -20,6 +20,7 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
+	"github.com/upmio/kubespray-upm/upmctl/internal/environmentconfig"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
@@ -866,7 +867,7 @@ func managedWorkspace(t *testing.T, unsafe bool) string {
 	if unsafe {
 		configContents = append(configContents, []byte("\nsystem(\"touch /tmp/unsafe\")\n")...)
 	}
-	workspace := t.TempDir()
+	workspace := realAppTempDir(t)
 	vagrantfile := []byte("# trusted fixture\n")
 	if err := os.WriteFile(filepath.Join(workspace, "Vagrantfile"), vagrantfile, 0o600); err != nil {
 		t.Fatal(err)
@@ -900,6 +901,9 @@ func managedWorkspace(t *testing.T, unsafe bool) string {
 	if err := os.MkdirAll(filepath.Join(workspace, ".upmctl"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if !unsafe {
+		publishLegacyEnvironmentConfigFixture(t, workspace, "env-test", configContents)
+	}
 	if err := os.WriteFile(filepath.Join(workspace, ".upmctl", "state.json"), stateContents, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -923,7 +927,7 @@ func managedPlanWorkspace(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	configContents = []byte(strings.Replace(string(configContents), "$num_instances = 5", "$num_instances = 3", 1))
-	workspace := t.TempDir()
+	workspace := realAppTempDir(t)
 	vagrantfile := []byte("# trusted plan fixture\n")
 	kubeconfigContents := []byte("apiVersion: v1\nkind: Config\n")
 	kubeconfig := filepath.Join(workspace, "inventory", "sample", "artifacts", "admin.conf")
@@ -970,10 +974,62 @@ func managedPlanWorkspace(t *testing.T) (string, string) {
 	if err := os.MkdirAll(filepath.Join(workspace, ".upmctl"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	publishLegacyEnvironmentConfigFixture(t, workspace, "env-plan-test", configContents)
 	if err := os.WriteFile(filepath.Join(workspace, ".upmctl", "state.json"), stateContents, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return workspace, kubeconfig
+}
+
+func publishLegacyEnvironmentConfigFixture(t *testing.T, workspace, environmentID string, configContents []byte) {
+	t.Helper()
+	path := filepath.Join(workspace, "vagrant", "config.rb")
+	legacy := upmconfig.ParseFile(path)
+	if !legacy.Safe || !legacy.Valid || !legacy.Complete {
+		t.Fatalf("fixture legacy config invalid: %#v", legacy)
+	}
+	value, err := environmentConfigFromLegacy(environmentID, legacy.Config)
+	if err != nil {
+		t.Fatalf("convert legacy fixture config: %v", err)
+	}
+	if _, err := environmentconfig.PublishCanonical(environmentConfigPath(workspace), value); err != nil {
+		t.Fatalf("publish typed fixture config: %v", err)
+	}
+}
+
+func bindTestPlanEnvironmentConfig(t *testing.T, workspace string, plan *upmplan.Plan) {
+	t.Helper()
+	deployment, err := upmcontext.Discover(workspace, workspace)
+	if err != nil {
+		t.Fatalf("discover fixture deployment for typed Plan binding: %v", err)
+	}
+	if appErr := bindPlanEnvironmentConfig(deployment, plan); appErr != nil {
+		t.Fatalf("bind typed fixture Plan: %#v", appErr)
+	}
+}
+
+func setTestEnvironmentConfigNodeCount(t *testing.T, workspace string, count int) string {
+	t.Helper()
+	path := environmentConfigPath(workspace)
+	value, err := environmentconfig.LoadSource(path)
+	if err != nil {
+		t.Fatalf("read fixture typed topology: %v", err)
+	}
+	oldDigest, err := value.Digest()
+	if err != nil {
+		t.Fatalf("digest fixture typed topology: %v", err)
+	}
+	updated := value
+	updated.Spec.Topology.NodeCount = count
+	normalized, err := environmentconfig.Normalize(updated)
+	if err != nil {
+		t.Fatalf("normalize fixture typed topology: %v", err)
+	}
+	digest, err := environmentconfig.ReplaceCanonical(path, oldDigest, normalized)
+	if err != nil {
+		t.Fatalf("replace fixture typed topology: %v", err)
+	}
+	return digest
 }
 
 func managedLifecyclePlanWorkspace(t *testing.T) (string, string) {

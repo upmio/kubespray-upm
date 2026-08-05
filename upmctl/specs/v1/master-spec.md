@@ -2,7 +2,7 @@
 
 状态：`Accepted; source implementation is M1-complete for the fixed VM/cluster/node/verify/report surfaces; authorized destructive E2E and release packaging remain pending.`
 
-> 本文定义V1最终目标范围，不等同于正式发布证明。当前源代码交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；现阶段已实现普通Worker `k8s-3..k8s-8`的R1 `vm.start`、R2 `vm.stop`/`vm.restart`，固定拓扑cluster deploy/start/stop/restart/destroy，普通Worker尾部node add/remove，以及只读`verify`/`report generate`的受控Apply/证据闭环。所有变更仍必须经过本地人类TTY Approval和fresh Preflight；`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`仍仅限只读Plan，lifecycle Operation不支持resume。Addon执行和MCP Server仍未实现；上述源代码能力的破坏性真实E2E与正式Release证据仍待完成。
+> 本文定义V1最终目标范围，不等同于正式发布证明。当前源代码交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；现阶段已实现普通Worker `k8s-3..k8s-8`的R1 `vm.start`、R2 `vm.stop`/`vm.restart`，固定拓扑cluster deploy/start/stop/restart/destroy，普通Worker尾部node add/remove，以及只读`verify`/`report generate`的受控Apply/证据闭环。所有变更仍必须经过本地人类TTY Approval和fresh Preflight；`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`仍仅限只读Plan；固定cluster start/stop/restart支持按durable step receipt和fresh identity/topology observation执行action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。Addon执行和MCP Server仍未实现；上述源代码能力的破坏性真实E2E与正式Release证据仍待完成。
 
 第一阶段产品交付以 [M1: Administrator CLI](milestone-m1.md) 为准。M1优先完成
 Vagrant/libvirt虚拟机、Kubespray Kubernetes集群和普通Worker的完整管理员CLI闭环；Addon、

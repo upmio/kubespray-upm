@@ -20,6 +20,7 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/app"
 	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
 	upmdisruption "github.com/upmio/kubespray-upm/upmctl/internal/disruption"
+	"github.com/upmio/kubespray-upm/upmctl/internal/environmentconfig"
 	upminventory "github.com/upmio/kubespray-upm/upmctl/internal/inventory"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
@@ -278,7 +279,7 @@ func TestHelpCommandsAreStableOfflinePlainText(t *testing.T) {
 }
 
 func TestHelpOnlyWritesExplicitRuntimeLog(t *testing.T) {
-	workspace := t.TempDir()
+	workspace := cliRealTempDir(t)
 	logDirectory := t.TempDir()
 	logPath := filepath.Join(logDirectory, "runtime.jsonl")
 	runner := &cliCountingRunner{}
@@ -557,7 +558,7 @@ func TestPhase3aLifecycleHelpStatesExecutionBoundary(t *testing.T) {
 		},
 		{
 			args: []string{"help", "operation"},
-			want: []string{"Phase 3a; vm.start recovery only", "vm.stop and vm.restart Operations do not support resume"},
+			want: []string{"M1 durable Operation controls and action-specific recovery", "vm.stop/vm.restart, node,", "Fixed cluster start/stop/restart Operations use their durable per-step receipt"},
 		},
 	} {
 		t.Run(strings.Join(test.args, "_"), func(t *testing.T) {
@@ -1438,7 +1439,7 @@ func makeManagedPlanWorkspace(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	configContents = []byte(strings.Replace(string(configContents), "$num_instances = 5", "$num_instances = 3", 1))
-	workspace := t.TempDir()
+	workspace := cliRealTempDir(t)
 	vagrantfile := []byte("# trusted CLI plan fixture\n")
 	kubeconfigContents := []byte("apiVersion: v1\nkind: Config\n")
 	kubeconfig := filepath.Join(workspace, "inventory", "sample", "artifacts", "admin.conf")
@@ -1485,11 +1486,43 @@ func makeManagedPlanWorkspace(t *testing.T) (string, string) {
 	if err := os.MkdirAll(filepath.Join(workspace, ".upmctl"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	publishCLIEnvironmentConfigFixture(t, workspace, "env-cli-plan-test", 3)
 	if err := os.WriteFile(filepath.Join(workspace, ".upmctl", "state.json"), stateContents, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return workspace, kubeconfig
 }
+
+func publishCLIEnvironmentConfigFixture(t *testing.T, workspace, environmentID string, nodeCount int) {
+	t.Helper()
+	value := environmentconfig.EnvironmentConfig{
+		APIVersion: environmentconfig.APIVersion,
+		Kind:       environmentconfig.Kind,
+		Metadata:   environmentconfig.Metadata{EnvironmentID: environmentID},
+		Spec: environmentconfig.Spec{
+			Provider: "libvirt",
+			Topology: environmentconfig.Topology{Prefix: "k8s", NodeCount: nodeCount, ControlPlaneCount: 1, EtcdCount: 1, UPMServiceWorkerCount: 1},
+			Virtualization: environmentconfig.Virtualization{
+				GuestOS: "rockylinux9", TimeZone: "Asia/Shanghai",
+				Resources: environmentconfig.Resources{
+					ControlPlane:     environmentconfig.ResourceProfile{CPU: 4, MemoryMiB: 4096},
+					UPMServiceWorker: environmentconfig.ResourceProfile{CPU: 4, MemoryMiB: 4096},
+					Worker:           environmentconfig.ResourceProfile{CPU: 6, MemoryMiB: 8192},
+				},
+				DataDisks: environmentconfig.DataDisks{Enabled: true, CountPerWorker: 1, SizeGiB: intPointer(200), VolumeGroup: stringPointer("local_vg_dev"), CreateVolumeGroup: true},
+			},
+			Network:    environmentconfig.Network{Mode: "nat", NodeAddressStart: 101, DNSServers: []string{"8.8.8.8"}},
+			Kubernetes: environmentconfig.Kubernetes{Version: "1.36.1", CNI: environmentconfig.CNI{Name: "calico"}, Features: &environmentconfig.Features{CertManager: true, LocalPathProvisioner: false}},
+		},
+	}
+	if _, err := environmentconfig.PublishCanonical(filepath.Join(workspace, ".upmctl", "environment-config.json"), value); err != nil {
+		t.Fatalf("publish CLI typed EnvironmentConfig fixture: %v", err)
+	}
+}
+
+func intPointer(value int) *int { return &value }
+
+func stringPointer(value string) *string { return &value }
 
 // writeCLIInvalidM1Inventory remains syntactically safe and complete, but
 // deliberately omits k8s-1 from [kube_node]. This reaches the M1 topology
