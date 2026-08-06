@@ -17,6 +17,7 @@ CLI 能力按依赖关系分组，并为每组定义可重复的测试样例、�
 
 最近的真实变更记录：
 
+- [2026-08-06 发布自动化与固定 Go 工具链真实验证](test-run-192.168.21.95-20260806-release-automation.md)
 - [2026-08-06 Pipeline 24 候选制品 CD 只读验收](test-run-192.168.21.95-20260806-rc7-release.md#7-pipeline-24-只读-cd-验收)
 - [2026-08-05 rc5 发布前跟进验证](test-run-192.168.21.95-20260805-rc5-follow-up.md)
 - [2026-08-03 M1 Worker 增减与 Cilium scale](test-run-192.168.21.95-20260803-m1-node-scale-cilium.md)
