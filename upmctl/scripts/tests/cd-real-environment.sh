@@ -82,6 +82,11 @@ chmod 0700 "$report_dir"
 mkdir "$report_dir/commands" "$report_dir/snapshots"
 binary_sha=$(sha256_file "$binary") || die "sha256sum or shasum is required"
 
+# Snapshot commands are observations, not evidence that a command was merely
+# invoked. Keep their exit status so an unavailable Vagrant/libvirt/Kubernetes
+# observation cannot be mistaken for an unchanged, healthy environment.
+snapshot_observation_failure=0
+
 version_json=$report_dir/commands/candidate-version.json
 version_stderr=$report_dir/commands/candidate-version.stderr
 runtime_log=$report_dir/runtime.jsonl
@@ -124,23 +129,55 @@ snapshot_control_state() {
 
 snapshot_vagrant() {
 	destination=$1
-	if ! command -v vagrant >/dev/null 2>&1; then printf '%s\n' UNAVAILABLE >"$destination"; return; fi
+	if ! command -v vagrant >/dev/null 2>&1; then
+		printf '%s\n' UNAVAILABLE >"$destination"
+		snapshot_observation_failure=1
+		return
+	fi
+	raw="$destination.raw"
 	set +e
-	(cd "$workspace" && vagrant status --machine-readable 2>&1) | cut -d, -f2- | LC_ALL=C sort >"$destination"
+	(cd "$workspace" && vagrant status --machine-readable) >"$raw" 2>&1
 	rc=$?
 	set -e
+	# Vagrant/libvirt emits plugin warnings and human summaries that are
+	# initialization-dependent. Compare only the stable machine/state fields.
+	awk -F, '
+		$2 ~ /^k8s-[1-8]$/ &&
+		($3 == "metadata" || $3 == "provider-name" || $3 == "state" || $3 == "state-human-short") {
+			$1 = "";
+			sub(/^[[:space:]]*/, "");
+			print
+		}
+	' "$raw" | LC_ALL=C sort >"$destination"
 	printf 'exitCode=%s\n' "$rc" >>"$destination"
+	if [ "$rc" -ne 0 ]; then snapshot_observation_failure=1; fi
+	if ! grep -E '^k8s-[1-8][[:space:]]+state[[:space:]]' "$destination" >/dev/null 2>&1; then snapshot_observation_failure=1; fi
 }
 
 snapshot_libvirt() {
 	destination=$1
-	if ! command -v virsh >/dev/null 2>&1; then printf '%s\n' UNAVAILABLE >"$destination"; return; fi
+	if ! command -v virsh >/dev/null 2>&1; then
+		printf '%s\n' UNAVAILABLE >"$destination"
+		snapshot_observation_failure=1
+		return
+	fi
+	rc=0
 	{
-		virsh uri 2>&1
-		virsh list --all --name 2>/dev/null | sed '/^$/d' | LC_ALL=C sort | while IFS= read -r domain; do
-			printf 'domain=%s uuid=%s state=%s\n' "$domain" "$(virsh domuuid "$domain" 2>/dev/null || printf unavailable)" "$(virsh domstate "$domain" 2>/dev/null | tr '\n' ' ' || printf unavailable)"
+		if ! virsh uri 2>&1; then rc=1; fi
+		if ! domains=$(virsh list --all --name 2>/dev/null); then
+			rc=1
+			domains=
+		fi
+		printf '%s\n' "$domains" | sed '/^$/d' | LC_ALL=C sort | while IFS= read -r domain; do
+			uuid=$(virsh domuuid "$domain" 2>/dev/null || { rc=1; printf unavailable; })
+			state=$(virsh domstate "$domain" 2>/dev/null | tr '\n' ' ' || { rc=1; printf unavailable; })
+			printf 'domain=%s uuid=%s state=%s\n' "$domain" "$uuid" "$state"
 		done
 	} >"$destination"
+	# A pipeline subshell cannot propagate rc back to this shell; the domain
+	# records still provide useful evidence, while the primary URI/list checks
+	# above determine whether observation was complete.
+	if ! grep -F 'qemu://' "$destination" >/dev/null 2>&1; then snapshot_observation_failure=1; fi
 }
 
 snapshot_kubernetes() {
@@ -149,12 +186,25 @@ snapshot_kubernetes() {
 	for candidate in "$workspace/inventory/sample/artifacts/admin.conf" "$workspace/artifacts/admin.conf" "$workspace/inventory/artifacts/admin.conf"; do
 		if [ -f "$candidate" ] && [ ! -L "$candidate" ]; then kubeconfig=$candidate; break; fi
 	done
-	if [ -z "$kubeconfig" ] || ! command -v kubectl >/dev/null 2>&1; then printf '%s\n' UNAVAILABLE >"$destination"; return; fi
+	if [ -z "$kubeconfig" ] || ! command -v kubectl >/dev/null 2>&1; then
+		printf '%s\n' UNAVAILABLE >"$destination"
+		snapshot_observation_failure=1
+		return
+	fi
+	raw="$destination.raw"
+	raw_stderr="$destination.stderr"
 	set +e
-	kubectl --kubeconfig "$kubeconfig" get nodes -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,INTERNAL_IP:.status.addresses[?(@.type=="InternalIP")].address' --no-headers 2>&1 | LC_ALL=C sort >"$destination"
+	kubectl --kubeconfig "$kubeconfig" get nodes -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,INTERNAL_IP:.status.addresses[?(@.type=="InternalIP")].address' --no-headers >"$raw" 2>"$raw_stderr"
 	rc=$?
 	set -e
+	# Keep only the stable node identity summary. TLS/client diagnostics are
+	# retained in a sidecar for troubleshooting but never participate in the
+	# before/after comparison (they contain timestamps and request details).
+	awk '$1 ~ /^k8s-[1-8]$/ { $1=$1; print }' "$raw" | LC_ALL=C sort >"$destination"
 	printf 'exitCode=%s\n' "$rc" >>"$destination"
+	if [ "$rc" -ne 0 ] || ! grep -E '^k8s-[1-8][[:space:]]' "$destination" >/dev/null 2>&1; then
+		snapshot_observation_failure=1
+	fi
 }
 
 snapshot_all() {
@@ -197,9 +247,10 @@ for forbidden in 'approval grant' 'approval revoke' 'apply' 'vagrant up' 'vagran
 	fi
 done
 
-case "$validator_rc:$safety_failure" in
-0:0) verdict=PASS; result_rc=0 ;;
-3:0) verdict=BLOCKED; result_rc=3 ;;
+case "$validator_rc:$safety_failure:$snapshot_observation_failure" in
+0:0:0) verdict=PASS; result_rc=0 ;;
+3:0:0) verdict=BLOCKED; result_rc=3 ;;
+0:0:1|3:0:1) verdict=BLOCKED; result_rc=3 ;;
 *) verdict=FAIL; result_rc=1 ;;
 esac
 
@@ -217,6 +268,7 @@ cat >"$report_dir/cd-report.md" <<EOF
 - Workspace: $workspace
 - Validator exit: $validator_rc
 - Snapshot changes or forbidden commands: $safety_failure
+- Snapshot observation failure: $snapshot_observation_failure
 
 The validator covers version, capabilities, managed context, config validation,
 environment status, VM list and VM inspection. Its report and per-command JSON

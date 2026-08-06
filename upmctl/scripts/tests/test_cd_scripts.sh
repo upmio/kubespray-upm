@@ -50,8 +50,11 @@ EOF
 chmod 0755 "$bin_dir/upmctl"
 
 workspace=$temp/workspace
-mkdir -p "$workspace/.upmctl"
+mkdir -p "$workspace/.upmctl" "$workspace/inventory/sample/artifacts"
 printf 'fixture-state\n' >"$workspace/.upmctl/state.json"
+# The fake kubectl does not parse this file; its presence models the managed
+# workspace contract without placing credentials in the fixture.
+: >"$workspace/inventory/sample/artifacts/admin.conf"
 cat >"$temp/validator" <<'EOF'
 #!/bin/sh
 set -eu
@@ -75,7 +78,14 @@ chmod 0755 "$temp/validator"
 cat >"$bin_dir/vagrant" <<'EOF'
 #!/bin/sh
 case "$*" in
-'status --machine-readable') printf '1,k8s-3,state,running\n' ;;
+'status --machine-readable')
+	printf '%s [fog][WARNING] Unrecognized arguments: libvirt_ip_command\n' "$(date +%s)" >&2
+	printf 'Current machine states:\n\nk8s-3 running (libvirt)\n' >&2
+	printf '1,k8s-3,metadata,provider,libvirt\n'
+	printf '1,k8s-3,provider-name,libvirt\n'
+	printf '1,k8s-3,state,running\n'
+	printf '1,k8s-3,state-human-short,running\n'
+	;;
 *) exit 2 ;;
 esac
 EOF
@@ -92,7 +102,10 @@ EOF
 cat >"$bin_dir/kubectl" <<'EOF'
 #!/bin/sh
 case "$*" in
-*'get nodes'*) echo 'k8s-3 node-3 192.0.2.3' ;;
+*'get nodes'*)
+	printf 'E%s memcache warning with a volatile timestamp\n' "$(date +%s)" >&2
+	echo 'k8s-3 node-3 192.0.2.3'
+	;;
 *) exit 2 ;;
 esac
 EOF
