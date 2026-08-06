@@ -236,7 +236,12 @@ func legacyCIDR(prefix, netmask string) string {
 	if bits != 32 || ones == 0 {
 		return ""
 	}
-	return ip.String() + "/" + strconv.Itoa(ones)
+	// config.rb stores the first host address (for example 192.168.25)
+	// rather than the canonical network address.  Normalize it through the
+	// mask before comparing with the typed EnvironmentConfig; otherwise a
+	// valid 192.168.16.0/20 bridge is incorrectly rejected as 192.168.25.0/20.
+	mask := net.CIDRMask(ones, bits)
+	return ip.Mask(mask).String() + "/" + strconv.Itoa(ones)
 }
 
 func legacyDiskSizeGiB(value string) (int, bool) {
