@@ -1,0 +1,31 @@
+# ADR 0007：可复现工具链与 GitLab Release 自动交付
+
+## 状态
+
+已接受（v0.1.0 发布后生效；不回写已发布的 `upmctl-v0.1.0`）。
+
+## 背景
+
+v0.1.0 的候选包由 CI 生成，但 Release 资产曾需要人工补录；同时本机和 CI 的 Go patch
+版本可能不同，导致相同源码的 archive 字节不一致。发布资产需要长期稳定 URL，不能依赖短期
+CI artifact 保留期。
+
+## 决策
+
+1. `upmctl/.go-version` 和 `upmctl/go.mod` 的 `toolchain` 固定发布工具链为 Go `1.26.5`。
+   所有 CI Job 先运行 `scripts/check-go-toolchain.sh`，`make release` 也强制执行同一门禁；
+   `go 1.24.0` 仍表示最低语言/模块兼容版本。
+2. `release-candidate` 生成并验证多平台 archive；仅匹配 `upmctl-v<semver>` 的 Tag 进入
+   `gitlab-release`。
+3. `gitlab-release` 使用短生命周期 `CI_JOB_TOKEN` 将 archive 和外层 `SHA256SUMS` 上传到
+   Generic Package Registry，再通过 Releases API 创建或更新资产链接。重跑同一 Tag 采用
+   同名覆盖链接、保留已有描述的幂等 reconcile，不写入个人 Token。
+4. CI artifact 仅作为 Pipeline 内传递介质，Release 链接指向 Package Registry；真实环境验收
+   和人工批准仍是发布认证门禁，Release 自动化不授予 Apply 权限。
+
+## 后果
+
+- 同一源码、版本、commit、构建时间和 Go 工具链会得到可复现的发布输入；升级工具链必须显式
+  修改 `.go-version`、`go.mod`、文档并重新验证。
+- GitLab 项目必须允许 Job Token 写入 Package Registry，并保护 `upmctl-v*` Tag。
+- 已有 v0.1.0 的手工资产保持不变；后续 Tag 自动拥有长期资产链接。

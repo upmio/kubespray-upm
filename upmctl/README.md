@@ -141,6 +141,12 @@ make build-linux-amd64
 make release VERSION=0.1.0
 ```
 
+正式 GitLab 发布从干净提交创建 `upmctl-v<semver>` Tag。Tag Pipeline 会先运行
+`release-candidate`，再由 `gitlab-release` 校验同一批包并上传到 Generic Package Registry，
+自动创建或补齐 GitLab Release 资产链接；重跑同一 Tag 是幂等的，不会覆盖已有 Release 描述。
+Runner 必须使用 `upmctl/.go-version` 锁定的 Go `1.26.5`。详细权限、保留策略和排查步骤见
+[`docs/gitlab-ci.md`](docs/gitlab-ci.md)。
+
 `make release`生成：
 
 ```text

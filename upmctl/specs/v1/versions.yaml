@@ -23,6 +23,7 @@ api_compatibility:
 go:
   module: github.com/upmio/kubespray-upm/upmctl
   minimum: "1.24"
+  release_toolchain: "1.26.5"
 
 platform:
   host_os:

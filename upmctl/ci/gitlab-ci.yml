@@ -7,6 +7,7 @@
 stages:
   - verify
   - package
+  - release
   - deploy-test
   - environment-readonly
 
@@ -25,7 +26,7 @@ default:
     - cd "$CI_PROJECT_DIR/upmctl"
     - unset XDG_RUNTIME_DIR
     - export LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///system}"
-    - go version
+    - ./scripts/check-go-toolchain.sh
 
 variables:
   GOTOOLCHAIN: local
@@ -108,6 +109,27 @@ release-candidate:
   rules:
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH'
+
+# Publish only versioned upmctl tags. The job stores packages in GitLab's
+# Generic Package Registry (immutable, durable URLs) and reconciles the
+# matching Release asset links. CI_JOB_TOKEN is sufficient; no personal API
+# token or release secret is required.
+gitlab-release:
+  stage: release
+  interruptible: false
+  resource_group: "upmctl-release-${CI_COMMIT_TAG}"
+  needs:
+    - job: release-candidate
+      artifacts: true
+  script:
+    - version="${CI_COMMIT_TAG#upmctl-v}"
+    - test "$CI_COMMIT_TAG" != "$version"
+    - test -n "$version"
+    - go run ./scripts/gitlabrelease --dist dist --version "$version" --tag "$CI_COMMIT_TAG" --commit "$CI_COMMIT_SHA" --pipeline-url "$CI_PIPELINE_URL"
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
+      when: on_success
+    - when: never
 
 # Deploy only the candidate executable into the runner-owned staging directory.
 # It is versioned by commit and pipeline, checksum-verified, and never copied

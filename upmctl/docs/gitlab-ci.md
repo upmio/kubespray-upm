@@ -8,7 +8,8 @@
 
 - 使用专用的非 root Shell Runner，标签为 `upmctl-test`，并将 `concurrent` 设置为 `1`。
 - Runner 不加入 Docker socket，不使用 privileged executor，不以 GitLab 实例管理员身份运行。
-- 普通验证 Job 只运行 Go 单测、race、vet、契约审计、交付脚本 fixture 和交叉构建。
+- 普通验证 Job 只运行 Go 单测、race、vet、契约审计、交付脚本 fixture 和交叉构建；所有 Job
+  先执行 `scripts/check-go-toolchain.sh`，要求 Runner 使用仓库 `.go-version` 声明的 Go `1.26.5`。
 - `deploy-test-artifact` 是默认分支或 Tag 上的受保护手动 Job。它把 Linux amd64 候选二进制复制到
   `/var/lib/upmctl/ci/releases/<commit>/<pipeline>/`，校验 SHA-256、版本、commit 和平台；绝不覆盖
   `/usr/local/bin/upmctl`，也不写入受管工作区。
@@ -21,6 +22,10 @@
   同时设置 `UPMCTL_TEST_AUTO_APPROVAL=1`、精确 `UPMCTL_TEST_ENVIRONMENT_ID` 和私有 `--log-file` 时调用
   `approval grant --test-auto`。该 Job 必须保存 stdout、runtime.jsonl、Approval/Plan/Operation journal，
   并将 `resource_group` 锁定到专用测试环境；生产和普通构建仍要求人类直接控制 TTY。
+- `gitlab-release` 只在匹配 `upmctl-v<semver>` 的 Tag 上自动运行。它消费同一 Pipeline 的
+  `release-candidate` artifact，先校验外层 `SHA256SUMS`，再将三个平台包和 `SHA256SUMS`
+  上传到 GitLab Generic Package Registry，最后通过 `CI_JOB_TOKEN` 创建或幂等补齐对应
+  GitLab Release 的资产链接。它不覆盖已有 Release 描述，重跑同一 Tag 只补齐缺失/同名资产。
 
 ## 项目设置
 
@@ -50,16 +55,26 @@ GitLab 项目管理员应确认以下设置：
 | `build-linux-amd64` | 分支/MR | Linux amd64 可执行文件冒烟 |
 | `build-linux-amd64-test` | 仅隔离测试 Job | 带 `upmctl_test` 标签、不可用于生产的自动批准候选制品 |
 | `release-candidate` | 分支/MR/Tag | 可复现多平台候选制品和校验和 |
+| `gitlab-release` | `upmctl-v<semver>` Tag | 上传长期制品并创建/同步 GitLab Release |
 | `deploy-test-artifact` | 默认分支/Tag，手动 | 部署并校验版本化 Linux amd64 候选制品，产生 dotenv 路径 |
 | `cd-real-environment` | 默认分支/Tag，手动 | 用候选制品执行真实测试主机只读验收，保存完整报告 |
 
 `release-candidate` 的 Tag 版本优先使用 `upmctl-v<version>` 或 `upmctl-<version>`；普通分支使用
 `0.1.0-ci.<pipeline IID>`。正式发布仍须从已审核的干净提交创建 Tag，并由人类签署真实环境验收报告。
 
+正式 Tag Pipeline 成功后，可从项目 Releases 页面取得长期资产。资产实际存储在 Generic
+Package Registry 的 `upmctl/<version>/` 路径，Release 只保存其稳定链接；因此不依赖 30 天
+CI artifact 保留期。项目必须允许 Job Token 写入 Package Registry，并保护 `upmctl-v*` Tag。
+不要在 CI 变量中配置个人 Access Token；`gitlab-release` 只使用短生命周期的 `CI_JOB_TOKEN`。
+
 ## 常用排查
 
 - Pipeline `pending`：确认 Runner 在线、标签完全匹配 `upmctl-test`，并确认 Runner 没有被锁定到其他项目。
-- `go version` 失败或版本低于 1.24：在 Runner 主机安装 Go 1.24+，不要在 Job 中下载未知二进制。
+- `check-go-toolchain.sh` 失败：在 Runner 主机安装并选择仓库 `.go-version` 中声明的 Go `1.26.5`；
+  不要通过关闭 `GOTOOLCHAIN=local` 或下载未审计二进制绕过门禁。
+- `gitlab-release` 失败：先检查同一 Pipeline 的 `release-candidate` artifact、外层
+  `SHA256SUMS`、Job Token 对 Generic Package Registry/Release API 的权限，以及 Tag 是否受保护；
+  不要手工把临时 CI artifact 链接写进 Release。
 - `deploy-test-artifact` 未出现：确认当前是默认分支或 Tag，并检查 Runner 对 `/var/lib/upmctl/ci` 有写权限。
 - `cd-real-environment` 未出现：确认当前是默认分支或 Tag、Runner 的默认镜像可读，并确认上一个部署 Job 的 dotenv artifact 可用。
 - CD 报告为 `BLOCKED`：查看 `coverage/validation-report.md` 和 `dependencies.txt`；这表示环境前提不足，不是把阻塞改写成 PASS。

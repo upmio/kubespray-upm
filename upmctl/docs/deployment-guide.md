@@ -32,7 +32,7 @@
 | VM 编排 | Vagrant |
 | Kubernetes 编排 | Kubespray |
 | 容器运行时 | containerd |
-| Go 源码构建 | Go 1.24 或更高版本 |
+| Go 源码构建 | Go 1.26.5（由 `upmctl/.go-version` 和 `go.mod` 固定发布工具链） |
 
 Darwin/Linux都有控制TTY实现，开发者可以在macOS构建和运行基础命令；这不等同于三个制品都完成生产认证。`linux/amd64`的manifest标记为`rocky9-e2e-candidate`，只有绑定该不可变archive SHA-256的测试环境报告自动判定PASS并完成人工签署后，才能授予本次认证。`darwin/arm64`和`linux/arm64`标记为`experimental-build-only`。
 
@@ -49,7 +49,7 @@ Darwin/Linux都有控制TTY实现，开发者可以在macOS构建和运行基础
 | `kubectl` | 使用工作区绑定的 kubeconfig 查询 Node | 受管 VM 观察、Plan、Preflight |
 | `sha256sum` | 验证 Linux Release 文件 | 从 tarball 安装 |
 | `tar` | 解包 Release | 从 tarball 安装 |
-| `git`、Go 1.24+、`make`、Bash | 拉取、构建和运行门禁 | 仅源码安装 |
+| `git`、Go 1.26.5、`make`、Bash | 拉取、构建和运行门禁 | 仅源码安装 |
 
 `upmctl` 使用执行用户当前的 libvirt URI、Vagrant home、`PATH` 和网络环境。应由拥有该测试工作区及其 `.vagrant` 元数据、并能读取绑定 kubeconfig 的同一非 root 用户运行。不要给二进制设置 SUID、文件 capabilities，也不要日常使用 `sudo upmctl`；这样会改变 Vagrant/libvirt 上下文并产生 root 所有的控制状态。
 
@@ -157,6 +157,8 @@ git checkout <approved-tag-or-commit>
 git status --short
 
 cd upmctl
+cat .go-version                 # 1.26.5
+./scripts/check-go-toolchain.sh
 go version
 go env GOOS GOARCH
 make check
@@ -164,6 +166,9 @@ make build-linux-amd64
 ```
 
 `git status --short` 必须为空。`make check` 当前包括格式、vet、单元测试、race、契约测试、legacy Shell 回归和本机构建。Linux amd64 交叉构建输出默认为：
+
+`check-go-toolchain.sh` 是发布构建的强制前置条件；不要用其他 Go patch 版本生成正式 archive。`go.mod` 的 `go 1.24.0`
+仍表示最低语言/模块兼容版本，不是发布构建版本。
 
 ```text
 upmctl/bin/upmctl-linux-amd64

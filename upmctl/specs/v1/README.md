@@ -25,6 +25,7 @@ Master Spec -> Requirements -> Contracts/Schemas -> Acceptance -> Implementation
 | [integrations.md](integrations.md) | Legacy Shell、Vagrant、Kubespray、kubectl 和 Helm 集成 |
 | [codex-skill.md](codex-skill.md) | Codex Skill 的固定工作流和禁用能力 |
 | [mcp-reservation.md](mcp-reservation.md) | MCP V1 预留接口 |
+| [adr/0007-reproducible-release-pipeline.md](adr/0007-reproducible-release-pipeline.md) | 可复现工具链与 GitLab Release 自动交付 |
 | [acceptance.md](acceptance.md) | 场景验收和发布门禁 |
 | [implementation-plan.md](implementation-plan.md) | 分阶段开发计划 |
 | [traceability.yaml](traceability.yaml) | 需求到代码、测试和 legacy 来源的追踪 |

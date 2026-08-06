@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cd-scripts test-release-gate-docs release-gate-status test-cli-audit \
+.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cd-scripts test-release-gate-docs release-gate-status test-cli-audit toolchain-check \
 	build build-linux-amd64 release release-artifacts release-darwin-arm64 \
 	build-linux-amd64-test release-linux-amd64 release-linux-arm64 release-checksums release-smoke clean check
 
@@ -65,6 +65,9 @@ test-cli-audit: build
 	sh -n ./scripts/tests/audit-cli-contract.sh ./scripts/tests/host-safe-cli-coverage.sh
 	UPMCTL_BIN='$(abspath $(BINARY))' ./scripts/tests/audit-cli-contract.sh
 
+toolchain-check:
+	./scripts/check-go-toolchain.sh
+
 build:
 	mkdir -p $$(dirname $(BINARY))
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -o $(BINARY) ./cmd/upmctl
@@ -83,6 +86,7 @@ build-linux-amd64-test:
 # Build release archives through a recursive target so dist is cleaned exactly
 # once before the platform targets are allowed to run in parallel.
 release:
+	$(MAKE) toolchain-check
 	rm -rf $(DIST_DIR)
 	$(MAKE) release-artifacts VERSION='$(VERSION)' GIT_COMMIT='$(GIT_COMMIT)' SOURCE_DATE_EPOCH='$(SOURCE_DATE_EPOCH)' BUILD_DATE='$(BUILD_DATE)'
 	./scripts/write-checksums.sh '$(DIST_DIR)' '$(DIST_DIR)/SHA256SUMS'
