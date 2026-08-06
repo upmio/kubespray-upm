@@ -104,5 +104,34 @@ CoreDNS 维护摘要 SHA-256 为 `87183fa72367e1b9a8281fc0daa15ed4cc34900a25d40b
 - G0–G3、G7、G8：既有只读/边界证据保持有效。
 - 本记录不包含任何密码、token、challenge 原文或 kubeconfig 内容。
 
+## 7. Pipeline 24 只读 CD 验收
+
+为验证交付制品而不是源码副本，GitLab Pipeline 24 在测试主机的专用 Shell
+Runner 上完成了候选制品部署和只读 CD 门禁。Pipeline 23 的失败根因已确认是
+CI 镜像中的过期 `admin.conf` 和快照中包含 Vagrant 初始化警告、Kubernetes
+TLS 时间戳；本次修复只规范化比较字段，并在观察命令失败时 fail-closed。
+
+| 项目 | 结果 |
+| --- | --- |
+| Pipeline / commit | `24` / `1f8d8a329422d7dc4a619694a78ea91ad8d3f26d` |
+| deploy Job | `182`，`success` |
+| CD Job | `183`，`success` |
+| 候选版本 / 平台 | `0.1.0-ci.7` / `linux/amd64` |
+| 测试主机制品 | `/var/lib/upmctl/ci/releases/1f8d8a329422d7dc4a619694a78ea91ad8d3f26d/24/upmctl` |
+| 候选制品 SHA-256 | `2e710da03f404c1b0f91e84a12f13a106c4b3a96162f9512e942b734bddf952b` |
+| CD 报告 | GitLab Job 183 artifact `cd-real-report-24/cd-report.md` |
+| Validator | exit `0`，7/7 PASS，0 FAIL，0 BLOCKED |
+| 前后快照 | `.upmctl`、Vagrant、libvirt、Kubernetes 均 `UNCHANGED` |
+| 观察安全门禁 | `snapshotObservationFailure=0`，禁止命令未出现 |
+
+本轮只读上下文维护在 CI 专用镜像完成：旧文件备份于
+`/var/lib/upmctl/ci/maintenance/20260806-cd-preflight`（root-only），同步了当前
+已验证的 Vagrant 元数据和绑定 kubeconfig；没有修改正式工作区、VM、Node 或
+Kubernetes 对象。Runner 观察到 Vagrant 2.4.9、vagrant-libvirt 0.12.2、libvirt
+`qemu:///system`，并成功读取 7 个 libvirt 域和 7 个 Kubernetes Node。
+
+Pipeline 24 的 CD 结果解除首发前唯一的 CI/CD 阻塞；正式 tag 仍须从最终干净提交
+重新构建并通过正式版本的三平台 release smoke。
+
 该记录完成候选制品的真实功能发布门禁；正式 `upmctl-v0.1.0` 仍必须经过本地全量
 质量门禁、干净提交、三平台正式制品 smoke、GitLab CI/CD 成功后才可创建和推送 tag。

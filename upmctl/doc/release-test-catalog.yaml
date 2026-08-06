@@ -79,6 +79,25 @@ latestRun:
       coreDnsSummarySha256: 87183fa72367e1b9a8281fc0daa15ed4cc34900a25d40bbf859eee8d121d24a9
       containerdLog: /root/upmctl-test/reports/release-gate-20260806-rc7/containerd-restart-remediation.log
       containerdLogSha256: 6ae97c4202d1a97b54e020e47e89e4bd499012e2051ed77b91b3e4f2dfc7bc1c
+    ciReadOnly:
+      pipelineId: 24
+      commit: 1f8d8a329422d7dc4a619694a78ea91ad8d3f26d
+      deployJobId: 182
+      cdJobId: 183
+      candidateVersion: 0.1.0-ci.7
+      candidatePlatform: linux/amd64
+      candidateSha256: 2e710da03f404c1b0f91e84a12f13a106c4b3a96162f9512e942b734bddf952b
+      deployedBinary: /var/lib/upmctl/ci/releases/1f8d8a329422d7dc4a619694a78ea91ad8d3f26d/24/upmctl
+      reportArtifact: cd-real-report-24
+      verdict: PASS
+      validatorExit: 0
+      snapshotObservationFailure: 0
+      snapshotComparison:
+        controlState: UNCHANGED
+        vagrant: UNCHANGED
+        libvirt: UNCHANGED
+        kubernetes: UNCHANGED
+      maintenanceBackup: /var/lib/upmctl/ci/maintenance/20260806-cd-preflight
     supplementalEvidence:
       vmLifecycleTestAuto:
         testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-vm-lifecycle-testauto.md
