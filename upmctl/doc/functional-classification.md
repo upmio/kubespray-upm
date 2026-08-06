@@ -12,9 +12,9 @@
 | G1 | 基础环境 | `context discover`、`config validate`、`config init`、`environment adopt`、`status` | G0 | adopt 只写 `.upmctl/state.json` | `VERIFIED_READ_ONLY`；TTY adopt 需单独记录 |
 | G2 | 核心观测 | `vm list/status/inspect`、`node list/status`、Vagrant/libvirt/Kubernetes 关联 | G1 | 无 | `VERIFIED_READ_ONLY` |
 | G3 | 所有变更共同门禁 | `plan`、`plan get/validate`、`preflight`、TTY Approval、Claim、lock、Operation journal | G1、G2 | 只写不可变控制工件；Approval 需要人类 TTY | `VERIFIED_READ_ONLY`；cluster.deploy Approval/Apply 已有真实证据 |
-| G4 | 单 VM 生命周期 | 普通 Worker `vm.start`、`vm.stop`、`vm.restart`、受限 `vm ssh` | G2、G3、node-health/disruption | VM/Kubernetes 状态变化 | `IMPLEMENTED_NOT_REAL_E2E`；需要授权维护窗口复测 |
-| G5 | 固定集群生命周期 | `cluster deploy/destroy/start/stop/restart` | G2、G3、Vagrant/Kubespray | 全部 VM/集群状态变化 | `cluster.deploy` 和 `cluster.destroy` 已有 `VERIFIED_REAL_E2E`；`cluster.stop` 已成功；rc5 的当前拓扑 `cluster.restart` 真实 Apply 因 k8s-7 containerd 残留 Cilium reservation 进入 `PARTIAL`，修复后只读 verify 已恢复 `VERIFIED`，仍需从健康 ACTIVE 重新完成独立成功闭环 |
-| G6 | Kubernetes Worker 增减 | `node add/remove`，仅连续下一个或最高普通 Worker | G2、G3、Kubespray facts/scale/remove、drain 安全检查 | VM、Node、配置拓扑变化 | `VERIFIED_REAL_E2E`（2026-08-03 `k8s-8` add/remove）；并发读写修复待候选制品远端回归 |
+| G4 | 单 VM 生命周期 | 普通 Worker `vm.start`、`vm.stop`、`vm.restart`、受限 `vm ssh` | G2、G3、node-health/disruption | VM/Kubernetes 状态变化 | `VERIFIED_REAL_E2E`（2026-08-06 rc7，人类 TTY 对 k8s-5/k8s-6 完成 stop/start/restart） |
+| G5 | 固定集群生命周期 | `cluster deploy/destroy/start/stop/restart` | G2、G3、Vagrant/Kubespray | 全部 VM/集群状态变化 | `VERIFIED_REAL_E2E`（2026-08-06 rc7，stop/start/restart 均独立成功；start 的 PARTIAL 通过同一 Operation 安全恢复） |
+| G6 | Kubernetes Worker 增减 | `node add/remove`，仅连续下一个或最高普通 Worker | G2、G3、Kubespray facts/scale/remove、drain 安全检查 | VM、Node、配置拓扑变化 | `VERIFIED_REAL_E2E`（2026-08-03 `k8s-8` add/remove；候选制品远端回归已完成） |
 | G7 | 健康与交付证据 | `verify`、`report generate`、release smoke、CD read-only、Skill 执行约束 | G2、G3 | 无（报告只读） | `VERIFIED_READ_ONLY` |
 | G8 | 明确关闭/预留 | Addon lifecycle、MCP Server、任意 VM create/destroy、直接 VM mutation、force/透传、控制面/服务节点扩缩 | — | 不应有副作用 | `REFUSAL_ONLY` / `NOT_SUPPORTED` |
 
@@ -78,9 +78,9 @@ G8 关闭边界横切所有变更入口，必须持续回归
 当前 `192.168.21.95` 已有 G0/G1/G2/G7/G8 的只读证据，并在
 [2026-07-29 恢复清理与重新部署记录](test-run-192.168.21.95-20260729-m1-recovery-deploy.md)
 中完成了固定拓扑 `cluster.destroy` 和 `cluster.deploy` 的真实 Apply、Operation 及最终
-`verify/report`。G4 全部变更和 G5 的 start/stop/restart 仍必须按动作分别记录；G6
-的 `k8s-8` add/remove 已有独立真实记录，但历史 G5 `PARTIAL` 不能被后续成功动作
-覆盖，任何动作也不能由 deploy 或只读报告代替。
+`verify/report`；[2026-08-06 rc7 记录](test-run-192.168.21.95-20260806-rc7-release.md)
+补齐了 G4 和 G5 的人类 TTY 变更闭环。历史 `PARTIAL`/中断 Operation 仍被保留为审计
+证据，不能被后续成功动作覆盖，也不能由 deploy 或只读报告代替。
 
 ## 5. 追溯入口
 

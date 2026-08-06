@@ -24,36 +24,61 @@ policy:
 environment:
   host: 192.168.21.95
   workspace: /root/kubespray-upm-current/vagrant_setup_scripts/kubespray-upm
-  binary: /root/upmctl-test/bin/upmctl-rc5-test-linux-amd64
+  binary: /root/upmctl-test/bin/upmctl-v0.1.0-rc7-linux-amd64
   provider: libvirt
   topology: "k8s-1 control-plane/etcd, k8s-2 service worker, k8s-3..k8s-7 ordinary workers"
 latestRun:
-  runId: release-gate-20260804-rc5-cluster-restart-partial
-  verdict: NOT_RELEASE_READY
-  binaryVersion: 0.1.0-rc5-test
-  binarySha256: 59a9dec818507935bb5fa376af7c133dac16fa53248de7bc4bff5d4c057fe1c4
-  releaseArtifact: upmctl_0.1.0-rc5_linux_amd64.tar.gz
-  releaseArtifactSha256: 099b40b814fe05fffdedcab222994cda6e47ac1f18e63ccd1ed893e3e8793082
+  runId: release-gate-20260806-rc7
+  verdict: PASS
+  binaryVersion: 0.1.0-rc7
+  binarySha256: c28d8b949ef1896f3fa761346acd2fce8933ffc38548a6296ffbbfebeadd9308
+  releaseArtifact: /root/upmctl-test/bin/upmctl-v0.1.0-rc7-linux-amd64
+  releaseArtifactSha256: c28d8b949ef1896f3fa761346acd2fce8933ffc38548a6296ffbbfebeadd9308
   managedState: ACTIVE
   managedStateSha256: a96bb3f30cf691a57225f5065c1177602ce648fbfa64720bdcabe38ff9a9a232
   readOnlyReport: /root/upmctl-test/reports/release-gate-readonly-20260724T153042Z
   hostSafeReport: /root/upmctl-test/reports/release-gate-host-safe-20260724T153820Z
   realEvidence:
-    testRun: upmctl/doc/test-run-192.168.21.95-20260804-cluster-restart-rc5.md
+    testRun: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
     operationIds:
       nodeAdd: operation-800f7684cbf50600322f9f31486a7bb87980975b663878db96e38803371eb124
       nodeRemove: operation-e1841e5a0ab8aa19bd1d26721459e595f058502763a71c9dc986623e490c20d8
-      clusterRestartPartial: operation-f382ad785d537ce745079f1713ba386a17176dc240af3370ba89b287d9973589
+      vmStop: operation-9ed31091142790048c0d39cf5415212259db46dce3b11c284b307ccf209b4ed6
+      vmStart: operation-876cba1b713733257620047f7c3d923e2df7f143e2f2c375033970f6a96d556a
+      vmRestart: operation-a936a477781397e77d8c0cc3a889b4d216a7abcf0f64c5df97d33471bcf6ee0c
+      clusterRestart: operation-fbceca677d0ab5d33caaffa6c8f8c8c7a11702e2f78d7eac689cd0b7696f068c
+      clusterStop: operation-560c2757cea333c3b0d23f37d6977c35d43dd6cf307dd18ac1ea904d3d453d21
+      clusterStart: operation-d86f4a007d6d72d356d9702f56b124d0729cc2ee120ae7628a271078184a1f3a
+      clusterRestartHistoricalPartial: operation-f382ad785d537ce745079f1713ba386a17176dc240af3370ba89b287d9973589
     planIds:
       nodeAdd: plan-2b63240690fb6aa6b823b4b5e418f24811bcf386af672fa9f81da63329d161ff
       nodeRemove: plan-9b040d1066122c7b4438b874ce71ad3d74cbfb99224a3de3706e85a54dacc373
       clusterRestartPartial: plan-ed594b4d0e50e14e90e169582d9df400d9fc8ba8e246b9cd35acefb0e63254b0
+      vmStop: plan-60390d49944bd414cd4b536e91daf8f7b099ae1d47d137ffe63e85c3fdcee736
+      vmStart: plan-ff3b1d0d3ea9d50ac44d3509a3aabd48a7f1272384ec38da12897524f25fe0a4
+      vmRestart: plan-75638dc93ec19f04e7c19ee2888b27dae101b741a1bc35010b70bb0b4fb219f1
+      clusterRestart: plan-d278dc1b871c937973ae55361cfd727d4ecbc8b5a2ce339b61013404b5dc839a
+      clusterStop: plan-be8d83965ff61d003d55d4d4d73920768593919285aca1faeca01a1b226c63f1
+      clusterStart: plan-0f12f08a2b0a6ba384fce9483a21f02c10711a0f006304037bc0447da151af40
     auditLog: /var/log/upmctl/runtime.jsonl
-    auditLogSha256: 79675d1a9358fe09f7f09e22e6be38f9010226f59ab43937a6219a76a8e9baf7
+    auditLogSha256: 7de8c3a144f07c7ea0a1ac0a5832e31d97ce0259de7736bdc47baf63a67f02ad
+    verification:
+      reportDir: /root/upmctl-test/reports/release-gate-20260806-rc7
+      verify: /root/upmctl-test/reports/release-gate-20260806-rc7/verify.json
+      verifySha256: f86e7e5bd4fae5502a8f3bcbbcb12e22907593ebd2858e17723eb94aec6379c5
+      report: /root/upmctl-test/reports/release-gate-20260806-rc7/report-generate.json
+      reportSha256: ca1fb0423dbfe97cc33d791e1fe60164c7485868a752afa5d06c6fe718af7df8
+      summary: /root/upmctl-test/reports/release-gate-20260806-rc7/summary.json
+      summarySha256: cc2885e525bfff89e1f0fd720a1c2c4fdd54ce1ef3c97d0725dc0d409487a7c5
     remediation:
       log: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/cilium-remediation-20260804.log
       logSha256: f72831d53ff8ada947959711f9c0bb0af0f765b5e7ced8a2ac8aa92de27ca0cc
       postRemediationVerify: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/verify-post-remediation.json
+    environmentMaintenance:
+      coreDnsReportDir: /root/upmctl-test/reports/release-gate-20260806-rc7/core-dns-remediation
+      coreDnsSummarySha256: 87183fa72367e1b9a8281fc0daa15ed4cc34900a25d40bbf859eee8d121d24a9
+      containerdLog: /root/upmctl-test/reports/release-gate-20260806-rc7/containerd-restart-remediation.log
+      containerdLogSha256: 6ae97c4202d1a97b54e020e47e89e4bd499012e2051ed77b91b3e4f2dfc7bc1c
     supplementalEvidence:
       vmLifecycleTestAuto:
         testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-vm-lifecycle-testauto.md
@@ -91,23 +116,33 @@ latestRun:
     G1: VERIFIED_READ_ONLY
     G2: VERIFIED_READ_ONLY
     G3: VERIFIED_READ_ONLY
-    G4: PENDING_AUTHORIZED_E2E
-    G5: PARTIAL_REAL_E2E
+    G4: VERIFIED_REAL_E2E
+    G5: VERIFIED_REAL_E2E
     G6: VERIFIED_REAL_E2E
     G7: VERIFIED_READ_ONLY
     G8: REFUSAL_ONLY
 latestAttempt:
-  runId: release-gate-20260805-rc5-cluster-start-interrupted
-  verdict: NOT_RELEASE_READY
-  testRun: upmctl/doc/test-run-192.168.21.95-20260805-cluster-start-interrupted.md
-  binary: /root/upmctl-test/bin/upmctl-rc5-postcondition-20260805-test-linux-amd64
-  binarySha256: 3b644420411f1fb5059b0285efff5dfa059c236860cc8e4dae5c81751885e0a7
-  operationId: operation-e7b99f3742a67124ae46a0d8a722bf54b8b2b3d4bc3ae5553f9771a170beb1bb
-  status: INTERRUPTED_UNKNOWN
-  lastJournalSequence: 28
-  lastCompletedStep: cluster-07-start
-  remoteRecovery: PENDING_HOST_MANAGEMENT_AVAILABILITY
-  releaseImpact: "does not promote G5 or the overall release gate"
+  runId: release-gate-20260806-rc7
+  verdict: PASS
+  testRun: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+  binary: /root/upmctl-test/bin/upmctl-v0.1.0-rc7-linux-amd64
+  binarySha256: c28d8b949ef1896f3fa761346acd2fce8933ffc38548a6296ffbbfebeadd9308
+  operationIds: [operation-9ed31091142790048c0d39cf5415212259db46dce3b11c284b307ccf209b4ed6, operation-876cba1b713733257620047f7c3d923e2df7f143e2f2c375033970f6a96d556a, operation-a936a477781397e77d8c0cc3a889b4d216a7abcf0f64c5df97d33471bcf6ee0c, operation-560c2757cea333c3b0d23f37d6977c35d43dd6cf307dd18ac1ea904d3d453d21, operation-fbceca677d0ab5d33caaffa6c8f8c8c7a11702e2f78d7eac689cd0b7696f068c, operation-d86f4a007d6d72d356d9702f56b124d0729cc2ee120ae7628a271078184a1f3a]
+  status: SUCCEEDED
+  journalIntegrity: VALID
+  releaseImpact: "promotes G4 and G5; historical partial and interrupted attempts remain below"
+historicalAttempts:
+  - runId: release-gate-20260805-rc5-cluster-start-interrupted
+    verdict: NOT_RELEASE_READY
+    testRun: upmctl/doc/test-run-192.168.21.95-20260805-cluster-start-interrupted.md
+    binary: /root/upmctl-test/bin/upmctl-rc5-postcondition-20260805-test-linux-amd64
+    binarySha256: 3b644420411f1fb5059b0285efff5dfa059c236860cc8e4dae5c81751885e0a7
+    operationId: operation-e7b99f3742a67124ae46a0d8a722bf54b8b2b3d4bc3ae5553f9771a170beb1bb
+    status: INTERRUPTED_UNKNOWN
+    lastJournalSequence: 28
+    lastCompletedStep: cluster-07-start
+    remoteRecovery: PENDING_HOST_MANAGEMENT_AVAILABILITY
+    releaseImpact: "historical evidence only; does not override the rc7 successful recovery"
 localVerification:
   clusterResumeSafety:
     status: VERIFIED_LOCAL
@@ -285,7 +320,7 @@ groups:
     name: vm-lifecycle
     relation: mutation
     capabilities: [plan.vm.start, plan.vm.stop, plan.vm.restart, executor.vm.start, vm.mutate]
-    defaultStatus: IMPLEMENTED_NOT_REAL_E2E
+    defaultStatus: VERIFIED_REAL_E2E
     cases:
       - id: G4-001
         story: "普通 Worker vm.start 从停止到 Ready"
@@ -296,6 +331,8 @@ groups:
         requiresApproval: true
         expected: "fixed vagrant up without provision; UUID/UID/IP retained; Node Ready"
         evidence: [plan, approval, preflight, operation, before-after-identity, verify]
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
       - id: G4-002
         story: "普通 Worker vm.stop 固定 cordon→drain→halt"
         level: DESTRUCTIVE_E2E
@@ -305,6 +342,8 @@ groups:
         requiresApproval: true
         expected: "PDB/PV/LocalPV safety checks; VM stopped; cordon preserved; identity unchanged"
         evidence: [disruption, receipts, domain-state, node-state]
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
       - id: G4-003
         story: "普通 Worker vm.restart 证明新 boot ID 后 uncordon"
         level: DESTRUCTIVE_E2E
@@ -314,6 +353,8 @@ groups:
         requiresApproval: true
         expected: "halt then no-provision up; bootID changed; all nodes healthy; scheduling restored"
         evidence: [before-after-bootID, operation, node-schedulable, verify]
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
       - id: G4-004
         story: "k8s-1/k8s-2、直接 vm 命令和 resume 边界"
         level: HOST_SAFE
@@ -326,7 +367,7 @@ groups:
     name: cluster-lifecycle
     relation: mutation
     capabilities: [plan.cluster.lifecycle, plan.cluster.deploy-destroy, cluster.deploy, plan.apply]
-    defaultStatus: PARTIAL_REAL_E2E
+    defaultStatus: VERIFIED_REAL_E2E
     cases:
       - id: G5-001
         story: "固定拓扑 cluster.deploy 从 DESTROYED 到 ACTIVE"
@@ -359,14 +400,14 @@ groups:
         requiresApproval: true
         expected: "stop all domains safely; start k8s-1/API first; restart boot IDs/full verify"
         evidence: [ordered-journal, domain-states, node-bootIDs, verify]
-        status: PARTIAL_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260804-cluster-restart-rc5.md
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
 
   - id: G6
     name: node-scale
     relation: mutation
     capabilities: [plan.node.add-remove, node.scale]
-    defaultStatus: PENDING_AUTHORIZED_E2E
+    defaultStatus: VERIFIED_REAL_E2E
     cases:
       - id: G6-001
         story: "添加下一个连续普通 Worker"
