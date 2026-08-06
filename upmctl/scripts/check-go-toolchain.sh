@@ -19,7 +19,8 @@ case "$expected" in
 esac
 
 actual=$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)
-if [ "$actual" != "go$expected" ]; then
+actual_version=${actual%% *}
+if [ "$actual_version" != "go$expected" ]; then
 	printf '%s\n' "Go toolchain mismatch: expected go$expected, found ${actual:-unavailable}" >&2
 	printf '%s\n' "install/select the pinned toolchain before building release artifacts" >&2
 	exit 1
