@@ -100,6 +100,9 @@ func main() {
 	if err != nil {
 		fatalf("load checksums: %v", err)
 	}
+	if err := validateReleaseEntries(entries, version); err != nil {
+		fatalf("validate release assets: %v", err)
+	}
 	if err := verifyChecksums(dist, entries); err != nil {
 		fatalf("verify release checksums: %v", err)
 	}
@@ -115,7 +118,7 @@ func main() {
 		apiBase:    apiBase,
 		projectID:  projectID,
 		token:      token,
-		client:     &http.Client{Timeout: 2 * time.Minute},
+		client:     releaseHTTPClient(),
 		packageURL: fmt.Sprintf("%s/projects/%s/packages/generic/%s/%s", apiBase, url.PathEscape(projectID), packageFormat, url.PathEscape(version)),
 	}
 	links := make([]assetLink, 0, len(files))
@@ -139,6 +142,41 @@ func main() {
 	fmt.Printf("GitLab Release %s published with %d package assets\n", tag, len(links))
 }
 
+func releaseHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 2 * time.Minute,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func validateReleaseEntries(entries []checksumEntry, version string) error {
+	expected := map[string]struct{}{
+		fmt.Sprintf("upmctl_%s_darwin_arm64.tar.gz", version): {},
+		fmt.Sprintf("upmctl_%s_linux_amd64.tar.gz", version):  {},
+		fmt.Sprintf("upmctl_%s_linux_arm64.tar.gz", version):  {},
+	}
+	if len(entries) != len(expected) {
+		return fmt.Errorf("expected exactly %d platform archives, found %d", len(expected), len(entries))
+	}
+	for _, entry := range entries {
+		if _, ok := expected[entry.Filename]; !ok {
+			return fmt.Errorf("unexpected release archive %q", entry.Filename)
+		}
+		delete(expected, entry.Filename)
+	}
+	if len(expected) != 0 {
+		missing := make([]string, 0, len(expected))
+		for filename := range expected {
+			missing = append(missing, filename)
+		}
+		sort.Strings(missing)
+		return fmt.Errorf("missing release archives: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 func (p *publisher) ensurePackage(path, filename string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -148,27 +186,19 @@ func (p *publisher) ensurePackage(path, filename string) error {
 		return fmt.Errorf("release asset is not a regular file: %s", filename)
 	}
 	assetURL := p.packageURL + "/" + url.PathEscape(filename)
-	status, err := p.requestStatus(http.MethodHead, assetURL, nil, "")
+	remoteDigest, found, err := p.packageDigest(assetURL)
 	if err != nil {
 		return err
 	}
-	if status >= 200 && status < 300 {
-		return nil
-	}
-	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed && status != http.StatusNotImplemented {
-		return fmt.Errorf("check package URL: HTTP %d", status)
-	}
-	if status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented {
-		status, err = p.requestStatus(http.MethodGet, assetURL, nil, "")
+	if found {
+		localDigest, err := fileDigest(path)
 		if err != nil {
 			return err
 		}
-		if status >= 200 && status < 300 {
-			return nil
+		if localDigest != remoteDigest {
+			return fmt.Errorf("existing package checksum mismatch for %s: local %s, remote %s", filename, localDigest, remoteDigest)
 		}
-		if status != http.StatusNotFound {
-			return fmt.Errorf("check package URL: HTTP %d", status)
-		}
+		return nil
 	}
 
 	file, err := os.Open(path)
@@ -196,6 +226,43 @@ func (p *publisher) ensurePackage(path, filename string) error {
 		return fmt.Errorf("upload package: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
 	}
 	return nil
+}
+
+func (p *publisher) packageDigest(assetURL string) (string, bool, error) {
+	req, err := p.newRequest(http.MethodGet, assetURL, nil, "")
+	if err != nil {
+		return "", false, err
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", false, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", false, fmt.Errorf("check package URL: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, resp.Body); err != nil {
+		return "", false, err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), true, nil
+}
+
+func fileDigest(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (p *publisher) reconcileRelease(tag, version, generatedDescription string, links []assetLink) error {
@@ -270,19 +337,6 @@ func (p *publisher) sendRelease(method, endpoint string, payload releaseRequest,
 		}
 	}
 	return fmt.Errorf("GitLab Release API: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
-}
-
-func (p *publisher) requestStatus(method, endpoint string, body io.Reader, contentType string) (int, error) {
-	req, err := p.newRequest(method, endpoint, body, contentType)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode, nil
 }
 
 func (p *publisher) newRequest(method, endpoint string, body io.Reader, contentType string) (*http.Request, error) {
@@ -388,19 +442,29 @@ func verifyChecksums(dist string, entries []checksumEntry) error {
 }
 
 func readDescription(path, version, tag, commit, pipelineURL, checksumsPath string) (string, error) {
+	var notes []byte
 	if path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "", err
 		}
-		return string(data), nil
+		notes = data
 	}
 	data, err := os.ReadFile(checksumsPath)
 	if err != nil {
 		return "", err
 	}
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "# %s v%s\n\n", productName, version)
+	if len(notes) > 0 {
+		builder.Write(notes)
+		if notes[len(notes)-1] != '\n' {
+			builder.WriteByte('\n')
+		}
+		builder.WriteByte('\n')
+	} else {
+		fmt.Fprintf(&builder, "# %s v%s\n\n", productName, version)
+	}
+	builder.WriteString("## Build provenance\n\n")
 	fmt.Fprintf(&builder, "Built from commit `%s`.\n\n", commit)
 	if pipelineURL != "" {
 		fmt.Fprintf(&builder, "CI pipeline: %s\n\n", pipelineURL)

@@ -6,13 +6,26 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func testResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     make(http.Header),
+	}
+}
 
 func TestMergeLinksReplacesByNameAndSorts(t *testing.T) {
 	got := mergeLinks(
@@ -57,6 +70,21 @@ func TestLoadAndVerifyChecksums(t *testing.T) {
 	}
 }
 
+func TestValidateReleaseEntriesRequiresExactPlatformSet(t *testing.T) {
+	entries := []checksumEntry{
+		{Filename: "upmctl_0.1.1_darwin_arm64.tar.gz"},
+		{Filename: "upmctl_0.1.1_linux_amd64.tar.gz"},
+		{Filename: "upmctl_0.1.1_linux_arm64.tar.gz"},
+	}
+	if err := validateReleaseEntries(entries, "0.1.1"); err != nil {
+		t.Fatalf("valid platform set: %v", err)
+	}
+	entries[2].Filename = "upmctl_0.1.1_windows_amd64.zip"
+	if err := validateReleaseEntries(entries, "0.1.1"); err == nil || !strings.Contains(err.Error(), "unexpected release archive") {
+		t.Fatalf("unexpected platform error = %v", err)
+	}
+}
+
 func TestReadDescriptionIncludesChecksums(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, checksumFile)
@@ -83,13 +111,16 @@ func TestPublisherUploadsAndCreatesRelease(t *testing.T) {
 	}
 
 	var uploaded, created bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if got := r.Header.Get("JOB-TOKEN"); got != "secret" {
 			t.Errorf("JOB-TOKEN = %q, want secret", got)
 		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/packages/") && r.Header.Get("Accept-Encoding") != "identity" {
+			t.Errorf("Accept-Encoding = %q, want identity", r.Header.Get("Accept-Encoding"))
+		}
 		switch {
-		case r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/"+assetName):
-			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+assetName):
+			return testResponse(http.StatusNotFound, ""), nil
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/"+assetName):
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -99,9 +130,9 @@ func TestPublisherUploadsAndCreatesRelease(t *testing.T) {
 				t.Errorf("upload body = %q, want asset", body)
 			}
 			uploaded = true
-			w.WriteHeader(http.StatusCreated)
+			return testResponse(http.StatusCreated, ""), nil
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/upmctl-v0.1.0"):
-			w.WriteHeader(http.StatusNotFound)
+			return testResponse(http.StatusNotFound, ""), nil
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/releases"):
 			var payload releaseRequest
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -111,19 +142,18 @@ func TestPublisherUploadsAndCreatesRelease(t *testing.T) {
 				t.Errorf("unexpected release payload: %#v", payload)
 			}
 			created = true
-			w.WriteHeader(http.StatusCreated)
+			return testResponse(http.StatusCreated, ""), nil
 		default:
-			http.NotFound(w, r)
+			return testResponse(http.StatusNotFound, ""), nil
 		}
-	}))
-	defer server.Close()
+	})}
 
 	p := &publisher{
-		apiBase:    server.URL + "/api/v4",
+		apiBase:    "https://gitlab.example.test/api/v4",
 		projectID:  "42",
 		token:      "secret",
-		client:     server.Client(),
-		packageURL: server.URL + "/api/v4/projects/42/packages/generic/upmctl/0.1.0",
+		client:     client,
+		packageURL: "https://gitlab.example.test/api/v4/projects/42/packages/generic/upmctl/0.1.0",
 	}
 	if err := p.ensurePackage(assetPath, assetName); err != nil {
 		t.Fatal(err)
@@ -134,5 +164,93 @@ func TestPublisherUploadsAndCreatesRelease(t *testing.T) {
 	}
 	if !uploaded || !created {
 		t.Fatalf("uploaded=%v created=%v, want both true", uploaded, created)
+	}
+}
+
+func TestPackageDigestRejectsRedirect(t *testing.T) {
+	requests := 0
+	client := releaseHTTPClient()
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		response := testResponse(http.StatusFound, "")
+		response.Header.Set("Location", "https://objects.example.test/release.tar.gz")
+		response.Request = r
+		return response, nil
+	})
+	p := &publisher{token: "secret", client: client}
+	_, _, err := p.packageDigest("https://gitlab.example.test/package.tar.gz")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Fatalf("packageDigest redirect error = %v, want HTTP 302", err)
+	}
+	if requests != 1 {
+		t.Fatalf("redirect requests = %d, want 1", requests)
+	}
+}
+
+func TestReconcileExistingReleasePreservesDescriptionAndMergesLinks(t *testing.T) {
+	var updated releaseRequest
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.Method {
+		case http.MethodGet:
+			body := `{"name":"existing","tag_name":"upmctl-v0.1.1","description":"signed notes","assets":{"links":[{"name":"README","url":"https://example.test/readme"}]}}`
+			return testResponse(http.StatusOK, body), nil
+		case http.MethodPut:
+			if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
+				t.Fatalf("decode update: %v", err)
+			}
+			return testResponse(http.StatusOK, ""), nil
+		default:
+			return testResponse(http.StatusMethodNotAllowed, ""), nil
+		}
+	})}
+	p := &publisher{apiBase: "https://gitlab.example.test/api/v4", projectID: "42", token: "secret", client: client}
+	desired := []assetLink{{Name: "SHA256SUMS", URL: "https://example.test/SHA256SUMS"}}
+	if err := p.reconcileRelease("upmctl-v0.1.1", "0.1.1", "generated", desired); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != "existing" || updated.Description != "signed notes" || len(updated.Assets.Links) != 2 {
+		t.Fatalf("unexpected release update: %#v", updated)
+	}
+}
+
+func TestPublisherReusesOnlyMatchingPackage(t *testing.T) {
+	dir := t.TempDir()
+	assetName := "upmctl_0.1.1_linux_amd64.tar.gz"
+	assetPath := filepath.Join(dir, assetName)
+	if err := os.WriteFile(assetPath, []byte("matching"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	remote := []byte("matching")
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return testResponse(http.StatusOK, string(remote)), nil
+	})}
+	p := &publisher{token: "secret", client: client, packageURL: "https://gitlab.example.test/packages"}
+	if err := p.ensurePackage(assetPath, assetName); err != nil {
+		t.Fatalf("matching package: %v", err)
+	}
+	remote = []byte("different")
+	if err := p.ensurePackage(assetPath, assetName); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("mismatching package error = %v, want checksum mismatch", err)
+	}
+}
+
+func TestReadDescriptionAppendsProvenanceToReleaseNotes(t *testing.T) {
+	dir := t.TempDir()
+	notes := filepath.Join(dir, "notes.md")
+	checksums := filepath.Join(dir, checksumFile)
+	if err := os.WriteFile(notes, []byte("# Release notes\n\nFixed release gating.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(checksums, []byte("abc  package.tar.gz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readDescription(notes, "0.1.1", "upmctl-v0.1.1", "def456", "http://gitlab/pipeline/2", checksums)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# Release notes", "Fixed release gating.", "## Build provenance", "def456", "abc  package.tar.gz"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("description missing %q: %s", want, got)
+		}
 	}
 }

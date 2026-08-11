@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cd-scripts test-release-gate-docs release-gate-status test-cli-audit toolchain-check \
+.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs release-gate-status test-cli-audit toolchain-check \
 	build build-linux-amd64 release release-artifacts release-darwin-arm64 \
 	build-linux-amd64-test release-linux-amd64 release-linux-arm64 release-checksums release-smoke clean check
 
@@ -54,6 +54,9 @@ test-delivery-validation:
 
 test-cd-scripts:
 	./scripts/tests/test_cd_scripts.sh
+
+test-ci-release-gate:
+	./scripts/tests/test_gitlab_release_gate.sh
 
 test-release-gate-docs:
 	./scripts/tests/test-release-gate-docs.sh
@@ -112,4 +115,4 @@ release-smoke: release-checksums
 clean:
 	rm -rf bin dist coverage.out
 
-check: fmt-check vet test test-race test-contract test-legacy test-delivery-validation test-cd-scripts test-release-gate-docs release-gate-status build
+check: fmt-check vet test test-race test-contract test-legacy test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs release-gate-status build

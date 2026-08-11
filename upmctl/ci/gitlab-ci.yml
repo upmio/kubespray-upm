@@ -59,7 +59,7 @@ cli-contract:
 delivery-fixtures:
   stage: verify
   script:
-    - make test-delivery-validation test-cd-scripts test-release-gate-docs
+    - make test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs
 
 release-gate-status:
   stage: verify
@@ -79,7 +79,11 @@ build-linux-amd64:
   stage: package
   script:
     - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")"
-    - version="0.1.0-ci.${CI_PIPELINE_IID}"
+    - |
+      case "$CI_COMMIT_TAG" in
+        upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
+        *) version="0.1.1-ci.${CI_PIPELINE_IID}" ;;
+      esac
     - make build-linux-amd64 VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
     - ./bin/upmctl-linux-amd64 version --output json
   artifacts:
@@ -97,7 +101,7 @@ release-candidate:
       case "$CI_COMMIT_TAG" in
         upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
         upmctl-*) version="${CI_COMMIT_TAG#upmctl-}" ;;
-        *) version="0.1.0-ci.${CI_PIPELINE_IID}" ;;
+        *) version="0.1.1-ci.${CI_PIPELINE_IID}" ;;
       esac
       test -n "$version"
     - make release VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
@@ -121,11 +125,27 @@ gitlab-release:
   needs:
     - job: release-candidate
       artifacts: true
+    - job: go-test
+      artifacts: false
+    - job: go-race
+      artifacts: false
+    - job: go-vet
+      artifacts: false
+    - job: cli-contract
+      artifacts: false
+    - job: delivery-fixtures
+      artifacts: false
+    - job: release-gate-status
+      artifacts: false
+    - job: skill-static-contract
+      artifacts: false
   script:
     - version="${CI_COMMIT_TAG#upmctl-v}"
     - test "$CI_COMMIT_TAG" != "$version"
     - test -n "$version"
-    - go run ./scripts/gitlabrelease --dist dist --version "$version" --tag "$CI_COMMIT_TAG" --commit "$CI_COMMIT_SHA" --pipeline-url "$CI_PIPELINE_URL"
+    - description_file="docs/releases/${CI_COMMIT_TAG}.md"
+    - test -f "$description_file"
+    - go run ./scripts/gitlabrelease --dist dist --version "$version" --tag "$CI_COMMIT_TAG" --commit "$CI_COMMIT_SHA" --pipeline-url "$CI_PIPELINE_URL" --description-file "$description_file"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
       when: on_success
@@ -137,13 +157,44 @@ gitlab-release:
 deploy-test-artifact:
   stage: deploy-test
   needs:
-    - build-linux-amd64
+    - job: release-candidate
+      artifacts: true
+    - job: go-test
+      artifacts: false
+    - job: go-race
+      artifacts: false
+    - job: go-vet
+      artifacts: false
+    - job: cli-contract
+      artifacts: false
+    - job: delivery-fixtures
+      artifacts: false
+    - job: release-gate-status
+      artifacts: false
+    - job: skill-static-contract
+      artifacts: false
+    - job: gitlab-release
+      artifacts: false
+      optional: true
   script:
     - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")"
-    - version="0.1.0-ci.${CI_PIPELINE_IID}"
+    - |
+      case "$CI_COMMIT_TAG" in
+        upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
+        upmctl-*) version="${CI_COMMIT_TAG#upmctl-}" ;;
+        *) version="0.1.1-ci.${CI_PIPELINE_IID}" ;;
+      esac
+    - archive="$CI_PROJECT_DIR/upmctl/dist/upmctl_${version}_linux_amd64.tar.gz"
+    - test -f "$archive"
+    - (cd "$CI_PROJECT_DIR/upmctl/dist" && grep "  $(basename "$archive")$" SHA256SUMS | sha256sum -c -)
+    - stage_dir="$(mktemp -d)"
+    - trap 'rm -rf "$stage_dir"' EXIT
+    - tar -xzf "$archive" -C "$stage_dir"
+    - candidate="$stage_dir/upmctl_${version}_linux_amd64/upmctl"
+    - test -x "$candidate"
     - report_dir="$CI_PROJECT_DIR/upmctl/deployment-report-${CI_PIPELINE_ID}"
     - mkdir -p "$CI_PROJECT_DIR/upmctl"
-    - ./scripts/ci/deploy-test-artifact.sh --artifact "$CI_PROJECT_DIR/upmctl/bin/upmctl-linux-amd64" --deployment-root "${UPMCTL_TEST_DEPLOYMENT_ROOT:-/var/lib/upmctl/ci}" --commit "$CI_COMMIT_SHA" --pipeline-id "$CI_PIPELINE_ID" --version "$version" --report-dir "$report_dir"
+    - ./scripts/ci/deploy-test-artifact.sh --artifact "$candidate" --deployment-root "${UPMCTL_TEST_DEPLOYMENT_ROOT:-/var/lib/upmctl/ci}" --commit "$CI_COMMIT_SHA" --pipeline-id "$CI_PIPELINE_ID" --version "$version" --report-dir "$report_dir"
     - test "$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")" = "$epoch"
   artifacts:
     when: always

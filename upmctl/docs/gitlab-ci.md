@@ -25,7 +25,8 @@
 - `gitlab-release` 只在匹配 `upmctl-v<semver>` 的 Tag 上自动运行。它消费同一 Pipeline 的
   `release-candidate` artifact，先校验外层 `SHA256SUMS`，再将三个平台包和 `SHA256SUMS`
   上传到 GitLab Generic Package Registry，最后通过 `CI_JOB_TOKEN` 创建或幂等补齐对应
-  GitLab Release 的资产链接。它不覆盖已有 Release 描述，重跑同一 Tag 只补齐缺失/同名资产。
+  GitLab Release 的资产链接。它显式等待全部 verify Job，且对 Registry 中已有的
+  同名资产重新计算 SHA-256；不覆盖已有 Release 描述，只在内容一致时幂等补齐链接。
 
 ## 项目设置
 
@@ -50,7 +51,7 @@ GitLab 项目管理员应确认以下设置：
 | `go-race` | 分支/MR | race 检查 |
 | `go-vet` | 分支/MR | 静态检查 |
 | `cli-contract` | 分支/MR | 构建后执行离线 CLI 契约审计 |
-| `delivery-fixtures` | 分支/MR | 测试验证脚本的 fixture 回归 |
+| `delivery-fixtures` | 分支/MR | 测试验证脚本 fixture 与正式发布 DAG 门禁 |
 | `skill-static-contract` | 分支/MR | Skill 文件结构和 front matter 门禁 |
 | `build-linux-amd64` | 分支/MR | Linux amd64 可执行文件冒烟 |
 | `build-linux-amd64-test` | 仅隔离测试 Job | 带 `upmctl_test` 标签、不可用于生产的自动批准候选制品 |
@@ -60,7 +61,7 @@ GitLab 项目管理员应确认以下设置：
 | `cd-real-environment` | 默认分支/Tag，手动 | 用候选制品执行真实测试主机只读验收，保存完整报告 |
 
 `release-candidate` 的 Tag 版本优先使用 `upmctl-v<version>` 或 `upmctl-<version>`；普通分支使用
-`0.1.0-ci.<pipeline IID>`。正式发布仍须从已审核的干净提交创建 Tag，并由人类签署真实环境验收报告。
+`0.1.1-ci.<pipeline IID>`。正式发布仍须从已审核的干净提交创建 Tag，并由人类签署真实环境验收报告。
 
 正式 Tag Pipeline 成功后，可从项目 Releases 页面取得长期资产。资产实际存储在 Generic
 Package Registry 的 `upmctl/<version>/` 路径，Release 只保存其稳定链接；因此不依赖 30 天

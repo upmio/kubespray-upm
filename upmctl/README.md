@@ -131,14 +131,14 @@ M1 已开放环境变更工作流：`cluster deploy/destroy` 通过固定 Vagran
 ## 构建、发布与安装
 
 本地构建会把版本、Git commit和可重复的UTC构建时间写入二进制。默认版本为
-`0.1.0-dev`，默认构建时间取当前源码提交时间；正式发布时应显式设置版本：
+`0.1.1-dev`，默认构建时间取当前源码提交时间；正式发布时应显式设置版本：
 
 ```bash
 make fmt
 make check
 make test-race
 make build-linux-amd64
-make release VERSION=0.1.0
+make release VERSION=0.1.1
 ```
 
 正式 GitLab 发布从干净提交创建 `upmctl-v<semver>` Tag。Tag Pipeline 会先运行
@@ -150,9 +150,9 @@ Runner 必须使用 `upmctl/.go-version` 锁定的 Go `1.26.5`。详细权限、
 `make release`生成：
 
 ```text
-dist/upmctl_0.1.0_darwin_arm64.tar.gz
-dist/upmctl_0.1.0_linux_amd64.tar.gz
-dist/upmctl_0.1.0_linux_arm64.tar.gz
+dist/upmctl_0.1.1_darwin_arm64.tar.gz
+dist/upmctl_0.1.1_linux_amd64.tar.gz
+dist/upmctl_0.1.1_linux_arm64.tar.gz
 dist/SHA256SUMS
 ```
 
@@ -187,8 +187,8 @@ header。相同源码和相同`VERSION`、`GIT_COMMIT`、`SOURCE_DATE_EPOCH`输�
 ```bash
 shasum -a 256 -c SHA256SUMS       # macOS
 sha256sum -c SHA256SUMS            # Linux
-tar -xzf upmctl_0.1.0_darwin_arm64.tar.gz
-cd upmctl_0.1.0_darwin_arm64
+tar -xzf upmctl_0.1.1_darwin_arm64.tar.gz
+cd upmctl_0.1.1_darwin_arm64
 ./install.sh --prefix "$HOME/.local"
 "$HOME/.local/bin/upmctl" version
 ```

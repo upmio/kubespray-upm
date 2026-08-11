@@ -87,7 +87,7 @@ tarball 解包后必须在唯一顶层目录中包含`upmctl`、`install.sh`、`
 先把 tarball 和 `SHA256SUMS` 放在一个空目录中，并验证下载结果：
 
 ```bash
-VERSION=0.1.0
+VERSION=0.1.1
 ARCHIVE="upmctl_${VERSION}_linux_amd64.tar.gz"
 
 grep "  ${ARCHIVE}$" SHA256SUMS | sha256sum -c -
@@ -174,7 +174,7 @@ make build-linux-amd64
 upmctl/bin/upmctl-linux-amd64
 ```
 
-Makefile 的开发构建默认保留 `0.1.0-dev/unknown` 构建信息。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
+Makefile 的开发构建默认保留 `0.1.1-dev/unknown` 构建信息。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
 
 ```bash
 VERSION=<approved-version>
