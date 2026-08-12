@@ -53,8 +53,7 @@ go-vet:
 cli-contract:
   stage: verify
   script:
-    - make build
-    - UPMCTL_BIN="$CI_PROJECT_DIR/upmctl/bin/upmctl" ./scripts/tests/audit-cli-contract.sh
+    - make test-cli-audit
 
 delivery-fixtures:
   stage: verify
