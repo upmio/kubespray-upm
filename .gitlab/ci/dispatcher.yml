@@ -11,6 +11,16 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
 
+# This superset keeps the dispatcher valid on bootstrap-only branches and on
+# product branches that conditionally include the upmctl pipeline below.
+stages:
+  - bootstrap
+  - verify
+  - package
+  - release
+  - deploy-test
+  - environment-readonly
+
 include:
   # The local include path is one existence gate; the rule is the other. This
   # keeps bootstrap-only branches valid while enabling the product pipeline
@@ -21,12 +31,15 @@ include:
           - upmctl/go.mod
 
 bootstrap-shell:
-  # .pre is available with both GitLab's implicit stages and the explicit
-  # stages declared by the upmctl product pipeline.
-  stage: .pre
+  stage: bootstrap
   tags:
     - upmctl-test
   interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
   script:
     - bash -n vagrant_setup_scripts/libvirt_kubespray_setup.sh
     - bash -n vagrant_setup_scripts/tests/test_network_wizard.sh
