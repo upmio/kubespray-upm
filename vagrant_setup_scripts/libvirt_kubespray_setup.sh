@@ -2305,7 +2305,7 @@ setup_python_environment() {
             log_error "Failed to update pyenv"
             exit 1
         fi
-        if ! pyenv install "$PYTHON_VERSION"; then
+        if ! install_python_with_retry; then
             log_error "Failed to install Python $PYTHON_VERSION using pyenv"
             exit 1
         fi
@@ -2332,6 +2332,30 @@ update_pyenv_with_retry() {
         fi
 
         log_warn "pyenv update failed; retrying in ${retry_delay}s"
+        sleep "$retry_delay"
+        retry_delay=$((retry_delay * 2))
+        attempt=$((attempt + 1))
+    done
+
+    return 1
+}
+
+install_python_with_retry() {
+    local attempt=1
+    local max_attempts=3
+    local retry_delay=5
+
+    while ((attempt <= max_attempts)); do
+        log_info "Installing Python $PYTHON_VERSION using pyenv (attempt ${attempt}/${max_attempts})..."
+        if pyenv install "$PYTHON_VERSION"; then
+            return 0
+        fi
+
+        if ((attempt == max_attempts)); then
+            break
+        fi
+
+        log_warn "Python $PYTHON_VERSION installation failed; retrying in ${retry_delay}s"
         sleep "$retry_delay"
         retry_delay=$((retry_delay * 2))
         attempt=$((attempt + 1))

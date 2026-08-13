@@ -910,6 +910,88 @@ test_python_environment_stops_after_pyenv_update_retry_limit() (
     [[ $(<"$temp_root/install-attempts") == 0 ]]
 )
 
+test_python_environment_retries_transient_python_install_failure() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    printf '0\n' >"$temp_root/update-attempts"
+    printf '0\n' >"$temp_root/install-attempts"
+
+    command_exists() { [[ $1 == pyenv ]]; }
+    setup_pyenv_environment() { return 0; }
+    sleep() { printf '%s\n' "$1" >>"$temp_root/sleeps"; }
+    pyenv() {
+        case "$*" in
+        "versions --bare")
+            return 0
+            ;;
+        "update")
+            local attempts
+            attempts=$(<"$temp_root/update-attempts")
+            printf '%s\n' "$((attempts + 1))" >"$temp_root/update-attempts"
+            return 0
+            ;;
+        "install $PYTHON_VERSION")
+            local attempts
+            attempts=$(<"$temp_root/install-attempts")
+            attempts=$((attempts + 1))
+            printf '%s\n' "$attempts" >"$temp_root/install-attempts"
+            ((attempts >= 2))
+            ;;
+        *)
+            return 2
+            ;;
+        esac
+    }
+
+    setup_python_environment >/dev/null 2>&1
+    [[ $(<"$temp_root/update-attempts") == 1 ]]
+    [[ $(<"$temp_root/install-attempts") == 2 ]]
+    [[ $(<"$temp_root/sleeps") == 5 ]]
+)
+
+test_python_environment_stops_after_python_install_retry_limit() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    printf '0\n' >"$temp_root/update-attempts"
+    printf '0\n' >"$temp_root/install-attempts"
+
+    command_exists() { [[ $1 == pyenv ]]; }
+    setup_pyenv_environment() { return 0; }
+    sleep() { printf '%s\n' "$1" >>"$temp_root/sleeps"; }
+    error_exit() { exit 1; }
+    pyenv() {
+        case "$*" in
+        "versions --bare")
+            return 0
+            ;;
+        "update")
+            local attempts
+            attempts=$(<"$temp_root/update-attempts")
+            printf '%s\n' "$((attempts + 1))" >"$temp_root/update-attempts"
+            return 0
+            ;;
+        "install $PYTHON_VERSION")
+            local attempts
+            attempts=$(<"$temp_root/install-attempts")
+            printf '%s\n' "$((attempts + 1))" >"$temp_root/install-attempts"
+            return 1
+            ;;
+        *)
+            return 2
+            ;;
+        esac
+    }
+
+    if (setup_python_environment) >/dev/null 2>&1; then
+        return 1
+    fi
+    [[ $(<"$temp_root/update-attempts") == 1 ]]
+    [[ $(<"$temp_root/install-attempts") == 3 ]]
+    [[ $(paste -sd, "$temp_root/sleeps") == 5,10 ]]
+)
+
 run_test "interactive VM network defaults to NAT" test_interactive_vm_network_defaults_to_nat
 run_test "interactive VM network can select Bridge" test_interactive_vm_network_can_select_bridge
 run_test "-y uses safe NAT default" test_auto_confirm_uses_safe_vm_network_default
@@ -946,5 +1028,7 @@ run_test "pyenv install retries a masked transient raw failure" test_pyenv_insta
 run_test "pyenv install stops after retry limit" test_pyenv_install_stops_after_retry_limit
 run_test "Python setup retries a transient pyenv update failure" test_python_environment_retries_pyenv_update_transient_failure
 run_test "Python setup stops after pyenv update retry limit" test_python_environment_stops_after_pyenv_update_retry_limit
+run_test "Python setup retries a transient Python install failure" test_python_environment_retries_transient_python_install_failure
+run_test "Python setup stops after Python install retry limit" test_python_environment_stops_after_python_install_retry_limit
 
 printf '1..%d\n' "$tests_run"
