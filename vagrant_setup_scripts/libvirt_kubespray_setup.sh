@@ -2321,6 +2321,9 @@ install_pyenv() {
     local curl_cmd
     local curl_options
     local temp_script
+    local attempt=1
+    local max_attempts=3
+    local retry_delay=5
 
     log_info "Installing pyenv..."
 
@@ -2374,9 +2377,32 @@ install_pyenv() {
     # Execute the downloaded script with proxy environment variables
     log_info "Executing pyenv installer script..."
 
-    if ! bash "$temp_script"; then
-        rm -f "$temp_script"
-        log_error "Failed to execute pyenv installer script"
+    while ((attempt <= max_attempts)); do
+        log_info "Running pyenv installer (attempt ${attempt}/${max_attempts})..."
+        if bash "$temp_script" && pyenv_installation_is_valid; then
+            break
+        fi
+
+        # The upstream installer uses a curl-to-bash pipeline without pipefail,
+        # so a failed download can still return success. Treat the installed
+        # executables as part of the attempt's success condition.
+        rm -rf "$HOME/.pyenv"
+        if ((attempt == max_attempts)); then
+            break
+        fi
+
+        log_warn "pyenv installer did not produce a valid installation; retrying in ${retry_delay}s"
+        sleep "$retry_delay"
+        retry_delay=$((retry_delay * 2))
+        attempt=$((attempt + 1))
+    done
+
+    # Clean up temporary script file
+    rm -f "$temp_script"
+
+    # Verify pyenv installation
+    if ! pyenv_installation_is_valid; then
+        log_error "Failed to execute pyenv installer after ${max_attempts} attempts"
         log_error "This could be due to:"
         log_error "  1. Network connectivity issues during script execution"
         log_error "  2. Proxy configuration problems for git/curl operations in script"
@@ -2393,22 +2419,20 @@ install_pyenv() {
         log_error "  2. Verify proxy settings if behind corporate firewall"
         log_error "  3. Try manual installation: git clone https://github.com/pyenv/pyenv.git ~/.pyenv"
         log_error "  4. Check system dependencies: git, curl, build tools"
+        log_error "pyenv installation is incomplete after installation"
         error_exit "pyenv installation failed"
-    fi
-
-    # Clean up temporary script file
-    rm -f "$temp_script"
-
-    # Verify pyenv installation
-    if [ ! -d "$HOME/.pyenv" ]; then
-        log_error "pyenv installation directory not found after installation"
-        error_exit "pyenv installation verification failed"
     fi
 
     # Configure shell environment
     setup_pyenv_environment
 
     log_info "pyenv installation completed successfully"
+}
+
+pyenv_installation_is_valid() {
+    [ -x "$HOME/.pyenv/bin/pyenv" ] &&
+        [ -x "$HOME/.pyenv/plugins/pyenv-update/bin/pyenv-update" ] &&
+        [ -x "$HOME/.pyenv/plugins/pyenv-virtualenv/bin/pyenv-virtualenv" ]
 }
 
 setup_pyenv_environment() {

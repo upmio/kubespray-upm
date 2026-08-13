@@ -668,6 +668,166 @@ test_vagrant_plugin_install_stops_after_retry_limit() (
     [[ $(paste -sd, "$temp_root/sleeps") == 5,10 ]]
 )
 
+test_pyenv_install_retries_masked_transient_raw_failure() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    mkdir -p "$temp_root/bin" "$temp_root/home"
+    printf '0\n' >"$temp_root/raw-attempts"
+
+    cat >"$temp_root/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+output_file=""
+url=""
+while (($# > 0)); do
+    case "$1" in
+    -o)
+        output_file="$2"
+        shift 2
+        ;;
+    http://* | https://*)
+        url="$1"
+        shift
+        ;;
+    *)
+        shift
+        ;;
+    esac
+done
+
+case "$url" in
+https://pyenv.run)
+    cat >"$output_file" <<'INSTALLER'
+#!/usr/bin/env bash
+set -e
+curl -fsSL https://raw.githubusercontent.com/pyenv/pyenv-installer/master/bin/pyenv-installer | bash
+INSTALLER
+    ;;
+https://raw.githubusercontent.com/*)
+    attempts=$(<"$PYENV_TEST_STATE")
+    attempts=$((attempts + 1))
+    printf '%s\n' "$attempts" >"$PYENV_TEST_STATE"
+    if ((attempts == 1)); then
+        printf '%s\n' 'mkdir -p "$HOME/.pyenv"'
+        printf '%s\n' 'touch "$HOME/.pyenv/partial"'
+        printf '%s\n' 'curl: (56) Recv failure: Connection reset by peer' >&2
+        exit 56
+    fi
+    if [[ -e $HOME/.pyenv/partial ]]; then
+        printf '%s\n' 'partial pyenv installation was not cleaned' >&2
+        exit 99
+    fi
+    cat <<'SUCCESS'
+mkdir -p "$HOME/.pyenv/bin"
+mkdir -p "$HOME/.pyenv/plugins/pyenv-update/bin"
+mkdir -p "$HOME/.pyenv/plugins/pyenv-virtualenv/bin"
+touch "$HOME/.pyenv/bin/pyenv"
+touch "$HOME/.pyenv/plugins/pyenv-update/bin/pyenv-update"
+touch "$HOME/.pyenv/plugins/pyenv-virtualenv/bin/pyenv-virtualenv"
+chmod +x "$HOME/.pyenv/bin/pyenv"
+chmod +x "$HOME/.pyenv/plugins/pyenv-update/bin/pyenv-update"
+chmod +x "$HOME/.pyenv/plugins/pyenv-virtualenv/bin/pyenv-virtualenv"
+SUCCESS
+    ;;
+*)
+    printf 'unexpected curl URL: %s\n' "$url" >&2
+    exit 2
+    ;;
+esac
+EOF
+    chmod +x "$temp_root/bin/curl"
+
+    export HOME="$temp_root/home"
+    export PATH="$temp_root/bin:$PATH"
+    export PYENV_TEST_STATE="$temp_root/raw-attempts"
+    HTTP_PROXY=""
+    HTTPS_PROXY=""
+    LOG_FILE="$temp_root/setup.log"
+    install_packages() { return 0; }
+    setup_pyenv_environment() { return 0; }
+    sleep() { printf '%s\n' "$1" >>"$temp_root/sleeps"; }
+
+    install_pyenv >/dev/null 2>&1
+    [[ $(<"$temp_root/raw-attempts") == 2 ]]
+    [[ $(<"$temp_root/sleeps") == 5 ]]
+    [[ -x $HOME/.pyenv/bin/pyenv ]]
+    [[ -x $HOME/.pyenv/plugins/pyenv-update/bin/pyenv-update ]]
+    [[ -x $HOME/.pyenv/plugins/pyenv-virtualenv/bin/pyenv-virtualenv ]]
+    [[ ! -e $HOME/.pyenv/partial ]]
+)
+
+test_pyenv_install_stops_after_retry_limit() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    mkdir -p "$temp_root/bin" "$temp_root/home"
+    printf '0\n' >"$temp_root/raw-attempts"
+
+    cat >"$temp_root/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+output_file=""
+url=""
+while (($# > 0)); do
+    case "$1" in
+    -o)
+        output_file="$2"
+        shift 2
+        ;;
+    http://* | https://*)
+        url="$1"
+        shift
+        ;;
+    *)
+        shift
+        ;;
+    esac
+done
+
+case "$url" in
+https://pyenv.run)
+    cat >"$output_file" <<'INSTALLER'
+#!/usr/bin/env bash
+set -e
+curl -fsSL https://raw.githubusercontent.com/pyenv/pyenv-installer/master/bin/pyenv-installer | bash
+INSTALLER
+    ;;
+https://raw.githubusercontent.com/*)
+    attempts=$(<"$PYENV_TEST_STATE")
+    printf '%s\n' "$((attempts + 1))" >"$PYENV_TEST_STATE"
+    printf '%s\n' 'curl: (28) Operation timed out with 0 bytes received' >&2
+    exit 28
+    ;;
+*)
+    printf 'unexpected curl URL: %s\n' "$url" >&2
+    exit 2
+    ;;
+esac
+EOF
+    chmod +x "$temp_root/bin/curl"
+
+    export HOME="$temp_root/home"
+    export PATH="$temp_root/bin:$PATH"
+    export PYENV_TEST_STATE="$temp_root/raw-attempts"
+    HTTP_PROXY=""
+    HTTPS_PROXY=""
+    LOG_FILE="$temp_root/setup.log"
+    install_packages() { return 0; }
+    setup_pyenv_environment() { return 0; }
+    sleep() { printf '%s\n' "$1" >>"$temp_root/sleeps"; }
+    error_exit() { exit 1; }
+
+    if (install_pyenv) >/dev/null 2>&1; then
+        return 1
+    fi
+    [[ $(<"$temp_root/raw-attempts") == 3 ]]
+    [[ $(paste -sd, "$temp_root/sleeps") == 5,10 ]]
+    [[ ! -e $HOME/.pyenv ]]
+)
+
 run_test "interactive VM network defaults to NAT" test_interactive_vm_network_defaults_to_nat
 run_test "interactive VM network can select Bridge" test_interactive_vm_network_can_select_bridge
 run_test "-y uses safe NAT default" test_auto_confirm_uses_safe_vm_network_default
@@ -700,5 +860,7 @@ run_test "legacy Bridge host interface is persisted" test_legacy_bridge_host_int
 run_test "containerd image save receives proxy_env" test_containerd_save_uses_proxy_environment
 run_test "vagrant-libvirt install retries a transient failure" test_vagrant_plugin_install_retries_transient_failure
 run_test "vagrant-libvirt install stops after retry limit" test_vagrant_plugin_install_stops_after_retry_limit
+run_test "pyenv install retries a masked transient raw failure" test_pyenv_install_retries_masked_transient_raw_failure
+run_test "pyenv install stops after retry limit" test_pyenv_install_stops_after_retry_limit
 
 printf '1..%d\n' "$tests_run"
