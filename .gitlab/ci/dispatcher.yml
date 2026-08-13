@@ -1,0 +1,33 @@
+# Project CI dispatcher for the upmio fork.
+#
+# Keep this entrypoint independent from the upstream root CI configuration:
+# that pipeline requires the ffci container runner, while this project uses the
+# dedicated upmctl-test shell runner.
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+
+include:
+  # The local include path is one existence gate; the rule is the other. This
+  # keeps bootstrap-only branches valid while enabling the product pipeline
+  # only on branches that carry both the upmctl module and its CI definition.
+  - local: /upmctl/ci/gitlab-ci.yml
+    rules:
+      - exists:
+          - upmctl/go.mod
+
+bootstrap-shell:
+  # .pre is available with both GitLab's implicit stages and the explicit
+  # stages declared by the upmctl product pipeline.
+  stage: .pre
+  tags:
+    - upmctl-test
+  interruptible: true
+  script:
+    - bash -n vagrant_setup_scripts/libvirt_kubespray_setup.sh
+    - bash -n vagrant_setup_scripts/tests/test_network_wizard.sh
+    - bash vagrant_setup_scripts/tests/test_network_wizard.sh
