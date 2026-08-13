@@ -2260,11 +2260,31 @@ install_vagrant_libvirt_plugin() {
         log_info "No proxy configuration needed for vagrant plugin installation"
     fi
 
-    # Install plugin
-    log_info "Installing vagrant-libvirt plugin..."
-    vagrant plugin install vagrant-libvirt
+    # Plugin sources are remote and occasionally reset long-lived TLS
+    # connections. Retry only the idempotent install command, with a bounded
+    # wait, so a transient source failure does not abort an otherwise valid
+    # host bootstrap.
+    local max_attempts=3
+    local retry_delay=5
+    local attempt=1
+    while [[ $attempt -le $max_attempts ]]; do
+        log_info "Installing vagrant-libvirt plugin (attempt $attempt/$max_attempts)..."
+        if vagrant plugin install vagrant-libvirt; then
+            log_info "Vagrant libvirt plugin installation completed"
+            return 0
+        fi
 
-    log_info "Vagrant libvirt plugin installation completed"
+        if [[ $attempt -eq $max_attempts ]]; then
+            error_exit "Failed to install vagrant-libvirt plugin after $max_attempts attempts"
+        fi
+
+        log_warn "vagrant-libvirt plugin installation failed; retrying in ${retry_delay}s"
+        sleep "$retry_delay"
+        retry_delay=$((retry_delay * 2))
+        attempt=$((attempt + 1))
+    done
+
+    return 1
 }
 
 setup_python_environment() {

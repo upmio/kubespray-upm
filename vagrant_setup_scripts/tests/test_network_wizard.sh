@@ -600,6 +600,74 @@ test_containerd_save_uses_proxy_environment() (
     grep -Fq 'environment: "{{ proxy_env if container_manager == '\''containerd'\'' else omit }}"' <<<"$save_task"
 )
 
+test_vagrant_plugin_install_retries_transient_failure() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    printf '0\n' >"$temp_root/install-attempts"
+
+    safe_sudo() { return 0; }
+    is_rhel_system() { return 0; }
+    install_packages() { return 0; }
+    sleep() { printf '%s\n' "$1" >>"$temp_root/sleeps"; }
+    vagrant() {
+        case "$*" in
+        "plugin list")
+            return 0
+            ;;
+        "plugin install vagrant-libvirt")
+            local attempts
+            attempts=$(<"$temp_root/install-attempts")
+            attempts=$((attempts + 1))
+            printf '%s\n' "$attempts" >"$temp_root/install-attempts"
+            ((attempts >= 2))
+            ;;
+        *)
+            return 1
+            ;;
+        esac
+    }
+
+    install_vagrant_libvirt_plugin >/dev/null 2>&1
+    [[ $(<"$temp_root/install-attempts") == 2 ]]
+    [[ $(<"$temp_root/sleeps") == 5 ]]
+)
+
+test_vagrant_plugin_install_stops_after_retry_limit() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    printf '0\n' >"$temp_root/install-attempts"
+
+    safe_sudo() { return 0; }
+    is_rhel_system() { return 0; }
+    install_packages() { return 0; }
+    sleep() { printf '%s\n' "$1" >>"$temp_root/sleeps"; }
+    error_exit() { exit 1; }
+    vagrant() {
+        case "$*" in
+        "plugin list")
+            return 0
+            ;;
+        "plugin install vagrant-libvirt")
+            local attempts
+            attempts=$(<"$temp_root/install-attempts")
+            printf '%s\n' "$((attempts + 1))" >"$temp_root/install-attempts"
+            return 1
+            ;;
+        *)
+            return 1
+            ;;
+        esac
+    }
+
+    if (install_vagrant_libvirt_plugin) >/dev/null 2>&1; then
+        return 1
+    fi
+    [[ $(<"$temp_root/install-attempts") == 3 ]]
+    [[ $(paste -sd, "$temp_root/sleeps") == 5,10 ]]
+)
+
 run_test "interactive VM network defaults to NAT" test_interactive_vm_network_defaults_to_nat
 run_test "interactive VM network can select Bridge" test_interactive_vm_network_can_select_bridge
 run_test "-y uses safe NAT default" test_auto_confirm_uses_safe_vm_network_default
@@ -630,5 +698,7 @@ run_test "generated worker resources round-trip through config.rb" test_generate
 run_test "existing cluster resources are preserved" test_existing_cluster_resource_config_is_preserved
 run_test "legacy Bridge host interface is persisted" test_legacy_bridge_host_interface_is_persisted
 run_test "containerd image save receives proxy_env" test_containerd_save_uses_proxy_environment
+run_test "vagrant-libvirt install retries a transient failure" test_vagrant_plugin_install_retries_transient_failure
+run_test "vagrant-libvirt install stops after retry limit" test_vagrant_plugin_install_stops_after_retry_limit
 
 printf '1..%d\n' "$tests_run"
