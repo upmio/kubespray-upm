@@ -1,8 +1,9 @@
 # GitLab CI 运维说明
 
 本项目的 GitLab CI 负责验证、打包、部署候选制品并在测试主机执行只读 CD 验收。GitLab 项目配置将 CI 配置路径指向
-`upmctl/ci/gitlab-ci.yml`，因此不会执行仓库根目录 Kubespray 上游的 `ffci`/Vagrant 流水线。
-这样可以在不改写上游目录结构的前提下，让 `upmctl` 的代码、规格、Skill 和制品独立交付。
+`.gitlab/ci/dispatcher.yml`；dispatcher 先运行仓库 bootstrap 检查，并在分支包含 `upmctl/go.mod` 时条件包含
+`/upmctl/ci/gitlab-ci.yml`。仓库根目录的 Kubespray 上游 `.gitlab-ci.yml` 不是该项目流水线入口，因而不会执行其
+`ffci`/Vagrant 流水线。这样可以在不改写上游目录结构的前提下，让 `upmctl` 的代码、规格、Skill 和制品独立交付。
 
 ## Runner 安全边界
 
@@ -17,22 +18,33 @@
   `cd-real-environment.sh`。它对 Vagrant/libvirt/Kubernetes 做只读观察，比较前后快照，并保存每个命令
   的 stdout/stderr、运行日志和证据摘要；不会执行 `environment adopt`、Approval grant/revoke、Apply、
   `vm start/stop/restart` 或任何底层变更。
-- 真实变更型 E2E 默认不接入非交互 CI。若需要在一次性、隔离的测试窗口中运行变更型 E2E，必须另建
+- 真实变更型 E2E 默认不接入非交互 CI。发布结论中的破坏性 E2E 必须使用正常候选制品，并由人类在本地控制 TTY
+  完成 reason/challenge、fresh Preflight 和 Approval；`--test-auto` 证据只能作为故障注入或执行器回归的补充，
+  不能替代人类 TTY 证据，也不能把 release catalog 中的待验收案例提升为 `PASS`。若需要在一次性、隔离的测试窗口中运行补充型变更回归，必须另建
   受保护的手动 Job，使用 `make build-linux-amd64-test` 生成带 `upmctl_test` 标签的候选制品，并只在
   同时设置 `UPMCTL_TEST_AUTO_APPROVAL=1`、精确 `UPMCTL_TEST_ENVIRONMENT_ID` 和私有 `--log-file` 时调用
   `approval grant --test-auto`。该 Job 必须保存 stdout、runtime.jsonl、Approval/Plan/Operation journal，
-  并将 `resource_group` 锁定到专用测试环境；生产和普通构建仍要求人类直接控制 TTY。
+  并将 `resource_group` 锁定到专用测试环境；该结果始终标记为 supplemental，生产、普通构建和正式发布验收仍要求人类直接控制 TTY。
 - `gitlab-release` 只在匹配 `upmctl-v<semver>` 的 Tag 上自动运行。它消费同一 Pipeline 的
   `release-candidate` artifact，先校验外层 `SHA256SUMS`，再将三个平台包和 `SHA256SUMS`
   上传到 GitLab Generic Package Registry，最后通过 `CI_JOB_TOKEN` 创建或幂等补齐对应
   GitLab Release 的资产链接。它显式等待全部 verify Job，且对 Registry 中已有的
   同名资产重新计算 SHA-256；不覆盖已有 Release 描述，只在内容一致时幂等补齐链接。
+  发布前还会获取 GitLab 默认分支并验证 Tag commit 是其祖先，禁止从未合并的 feature
+  commit 直接创建正式 Release。
+- `release-gate-status` 要求 G0..G8 完整且分别处于明确的 release-complete 状态，并校验
+  `realEvidence.releaseBinding` 中的发布版本、已测二进制版本/SHA-256、真实 E2E 记录和
+  `testedSourceCommit`。当前提交可以是该已测提交的后代，但 `.go-version`、`go.mod`、
+  `go.sum`、`cmd/`、`internal/` 或 `vendor/` 任一路径发生变化都会阻断；因此发布文档、CI
+  和门禁测试的收口提交无需伪装成已破坏性重验的 runtime commit，同时其差异仍可由
+  Pipeline 单独审计。最终 Tag archive 的 SHA-256 在 `release-candidate` 生成后由
+  `gitlab-release` 校验，不能预先写回产生该 archive 的同一个提交。
 
 ## 项目设置
 
 GitLab 项目管理员应确认以下设置：
 
-1. CI/CD 配置文件路径：`upmctl/ci/gitlab-ci.yml`。
+1. CI/CD 配置文件路径：`.gitlab/ci/dispatcher.yml`；dispatcher 条件包含 `/upmctl/ci/gitlab-ci.yml`。
 2. Runner 标签：`upmctl-test`，只允许运行该项目。
 3. 项目可见性：Private。
 4. `UPMCTL_TEST_WORKSPACE`：保护变量，值为测试环境中已接管的 workspace 绝对路径；若不设置，192.168.21.95
@@ -54,7 +66,7 @@ GitLab 项目管理员应确认以下设置：
 | `delivery-fixtures` | 分支/MR | 测试验证脚本 fixture 与正式发布 DAG 门禁 |
 | `skill-static-contract` | 分支/MR | Skill 文件结构和 front matter 门禁 |
 | `build-linux-amd64` | 分支/MR | Linux amd64 可执行文件冒烟 |
-| `build-linux-amd64-test` | 仅隔离测试 Job | 带 `upmctl_test` 标签、不可用于生产的自动批准候选制品 |
+| `build-linux-amd64-test` | 仅隔离补充测试 Job | 带 `upmctl_test` 标签、不可用于生产或正式发布验收的自动批准候选制品 |
 | `release-candidate` | 分支/MR/Tag | 可复现多平台候选制品和校验和 |
 | `gitlab-release` | `upmctl-v<semver>` Tag | 上传长期制品并创建/同步 GitLab Release |
 | `deploy-test-artifact` | 默认分支/Tag，手动 | 部署并校验版本化 Linux amd64 候选制品，产生 dotenv 路径 |

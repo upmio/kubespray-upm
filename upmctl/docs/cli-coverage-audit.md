@@ -6,7 +6,7 @@
 
 ## 当前结论
 
-当前代码基线是 `phase-m1-environment-lifecycle`：`upmctl` 已公开受管环境接管、配置、VM/节点观察、Plan、Preflight、TTY Approval、Operation，以及 VM、cluster 和 node 的固定执行闭环；verify/report 是只读结果面。Addon、MCP、通用 VM create/destroy 和任意参数透传仍未开放。源码和 fixture 测试通过不等于远端真实破坏性 E2E 已完成，真实目标变更必须单独记录授权和证据。
+当前代码基线是已完成的 `phase-m1-environment-lifecycle`：`upmctl` 已公开受管环境接管、配置、VM/节点观察、Plan、Preflight、TTY Approval、Operation，以及 VM、cluster 和 node 的固定执行闭环；verify/report 是只读结果面。Addon、MCP、通用 VM create/destroy 和任意参数透传仍未开放。canonical release catalog 的最新完整记录为 `PASS`，其中 G4/G5/G6 已由正常候选制品和人类本地控制 TTY 完成真实 E2E。该结论绑定记录中的commit、制品SHA-256和测试环境；后续制品仍须保存自身的授权、回归和交付证据。
 
 机器可读的命令、风险和用例清单见
 [cli-coverage-matrix.yaml](cli-coverage-matrix.yaml)。该矩阵区分“命令路径可用”
@@ -70,18 +70,17 @@ Preflight。它不是有效 Apply、Operation 恢复或 M1 lifecycle-Plan 执行
 
 ### R1 vm.start
 
-要验证实际启动，需要专用、可恢复的测试 fixture：一个已停止的隔离普通 Worker、
-完整的受管绑定、人工 TTY Approval 和明确的目标变更授权。验收必须保存 Plan、
-Approval、Preflight、Operation、前后 VM/libvirt/Kubernetes 身份摘要以及最终
-状态；不得把 exit `0` 单独解释为 VM 已健康。
+canonical release gate 已在专用、可恢复的普通 Worker 上完成实际启动，并保存人类
+TTY Approval、Plan、Preflight、Operation、前后 VM/libvirt/Kubernetes 身份摘要及最终
+状态。后续候选重验仍必须使用同样证据，且不得把 exit `0` 单独解释为 VM 已健康。
 
 ### Phase 3a vm.stop/vm.restart
 
-本轮已验收源代码中的规划、Approval/Preflight接线、固定executor、durable journal、
-故障注入和拒绝边界；inventory、拓扑、Pod/PDB/PV/PVC/StorageClass/VolumeAttachment
-证据仍必须进入Plan。`k8s-1`单节点lifecycle必须BLOCKED，R3 `k8s-2`必须保持
-`UPMCTL_PLAN_ONLY_CAPABILITY`和零目标副作用。真实停止/重启只能在明确授权维护窗口的
-可恢复Worker上执行；在该证据存在前，不得声称测试环境E2E通过。
+canonical release gate 已在明确授权维护窗口中使用人类本地控制TTY完成普通Worker的
+`vm.stop`、`vm.start`和`vm.restart`真实E2E，并验证Operation journal、身份、boot ID、
+cordon和最终健康。inventory、拓扑、Pod/PDB/PV/PVC/StorageClass/VolumeAttachment证据仍
+必须进入每个新Plan；`k8s-1`单节点lifecycle必须BLOCKED，R3 `k8s-2`必须保持
+`UPMCTL_PLAN_ONLY_CAPABILITY`和零目标副作用。历史成功证据不能替代新制品的适用回归。
 
 ### Kubernetes Worker node.add/node.remove
 
@@ -92,11 +91,12 @@ Approval、Preflight、Operation、前后 VM/libvirt/Kubernetes 身份摘要以�
 当前支持边界仍是一次一台、连续下一个或最高编号普通 Worker；控制面、服务节点、
 任意节点名和不安全存储场景继续阻断。
 
-真实运行期间观察到一次只读 `operation get` 与 immutable control-state publication
-并发时的瞬时 `UPMCTL_OPERATION_INVALID`，随后重试成功；本地已增加 bounded retry
-和回归测试，修复制品的远端并发回归仍是发布前待办。
+真实运行期间曾观察到一次只读 `operation get` 与 immutable control-state publication
+并发时的瞬时 `UPMCTL_OPERATION_INVALID`，随后重试成功；bounded retry、回归测试和
+修复制品的远端只读回归均已完成。后续 mutation 并发场景仍应保留原始 journal 并按
+候选制品范围复验，但不再作为 canonical M1 release gate 的未完成项。
 
-## 仍需完成的交付门禁
+## 已完成的交付门禁与持续要求
 
 固定拓扑 `cluster.destroy` 和 `cluster.deploy` 已在 192.168.21.95 完成真实清理、重建
 和最终健康验收，详见
@@ -104,17 +104,17 @@ Approval、Preflight、Operation、前后 VM/libvirt/Kubernetes 身份摘要以�
 部署完成瞬间的 `verify=BLOCKED`、Vagrant 探测不可用和后续顺序重试均已原样记录；只读
 等待不改变环境，最终交付仍以一致的 `status/vm list/node list/verify/report` 为准。
 
-1. 在专用测试环境完成R2 `vm.stop`和`vm.restart`的授权Apply、Operation查询、前后
-   UUID/UID/InternalIP/boot ID/cordon/健康证据及失败边界验证；host-safe测试不能替代它。
-2. 保持R1 `vm.start`的授权Apply、Operation查询、失败恢复和
-   前后身份/健康证据；host-safe 测试不能替代它。
-3. 继续保持 direct VM、Addon、MCP 和任意参数透传的 fail-closed 测试；对尚未完成的 cluster
-   start/restart 验证 Claim、Operation、逐步 receipt、postcondition 和最终 Managed State
-   更新；`cluster.start` 已有 `PARTIAL` 证据，不得覆盖结论。
-4. 将 control-state 并发读写修复制品部署到测试主机，完成一次真实写入期间的
-   `operation get` 回归，并把结果追加到新的 test-run 记录；在此之前不把瞬时错误修复
-   宣称为远端发布证据。
+1. G4 已完成 `vm.stop`、`vm.start`、`vm.restart` 的人类TTY授权Apply、Operation查询和
+   前后身份/健康证据；G5 已完成cluster stop/start/restart并保留安全resume及历史PARTIAL
+   证据；G6 已完成尾部Worker add/remove。host-safe或`test-auto`结果不能替代这些证据。
+2. 每个最终候选和正式制品仍须绑定干净commit、archive SHA-256、Pipeline、本地质量门禁、
+   适用的真实环境回归与人工签署；canonical `PASS`不能自动认证内容发生变化的制品。
+3. 继续保持direct VM、Addon、MCP和任意参数透传的fail-closed测试，不得把稳定拒绝扩大为
+   已交付的Addon、MCP或通用平台能力。
+4. control-state bounded retry 已有本地和远端只读回归；后续涉及并发写入的候选仍应核对
+   Operation journal、snapshot和错误边界，不能以重试隐藏真实损坏。
 5. 使用disposable workspace或快照进行重复验收；`upmctl`没有reset/unadopt，
    不得在生产工作区直接删除 `.upmctl` 伪造初始状态。
 
-正确发布表述应区分：本地代码/fixture 已通过；远端只读串联已通过；破坏性 cluster/node/VM E2E 是否执行必须按授权窗口和证据单独声明。
+正确发布表述应区分：canonical M1 release gate 已`PASS`；具体新制品是否完成绑定其
+commit/SHA-256的回归与发布流水线；Addon、MCP和其他不支持能力仍只通过fail-closed边界。

@@ -1,9 +1,9 @@
 spec_version: 1.1.0
 api_version: upmctl.upm.io/v1alpha1
-product_status: development
+product_status: m1-release-candidate
 
 api_compatibility:
-  current_phase: Phase 3c source-complete (cluster lifecycle and environment mutation Apply implemented; authorized destructive E2E pending)
+  current_phase: M1 complete (canonical human-TTY destructive release gate PASS; formal publication remains artifact-gated)
   v1_frozen: false
   rc_extension_exception: true
   exception_scope:
