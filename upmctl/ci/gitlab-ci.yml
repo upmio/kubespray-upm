@@ -132,9 +132,12 @@ release-candidate:
     - git -C "$CI_PROJECT_DIR" cat-file -e "${source_commit}^{commit}"
     - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$source_commit")"
     - make release VERSION="$version" GIT_COMMIT="$source_commit" SOURCE_DATE_EPOCH="$epoch"
+    - printf 'UPMCTL_RELEASE_SOURCE_COMMIT=%s\n' "$source_commit" > dist/release-source.env
   artifacts:
     when: always
     expire_in: 30 days
+    reports:
+      dotenv: upmctl/dist/release-source.env
     paths:
       - upmctl/dist/
   rules:
@@ -223,9 +226,10 @@ gitlab-release:
     - version="${CI_COMMIT_TAG#upmctl-v}"
     - test "$CI_COMMIT_TAG" != "$version"
     - test -n "$version"
+    - test -n "$UPMCTL_RELEASE_SOURCE_COMMIT"
     - description_file="docs/releases/${CI_COMMIT_TAG}.md"
     - test -f "$description_file"
-    - go run ./scripts/gitlabrelease --dist dist --version "$version" --tag "$CI_COMMIT_TAG" --commit "$CI_COMMIT_SHA" --pipeline-url "$CI_PIPELINE_URL" --description-file "$description_file"
+    - go run ./scripts/gitlabrelease --dist dist --version "$version" --tag "$CI_COMMIT_TAG" --commit "$UPMCTL_RELEASE_SOURCE_COMMIT" --pipeline-url "$CI_PIPELINE_URL" --description-file "$description_file"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
       when: on_success

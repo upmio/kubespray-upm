@@ -16,6 +16,7 @@ abort "tag release-candidate must read the tested artifact binding" unless candi
 abort "tag release-candidate must require both tested archives to bind one source commit" unless candidate_commands.include?("upmctlLinuxAmd64Archive") && candidate_commands.include?("bootstrapLinuxAmd64Archive")
 abort "tag release-candidate must derive the epoch from the tested source commit" unless candidate_commands.include?('show -s --format=%ct "$source_commit"')
 abort "tag release-candidate must embed the tested source commit" unless candidate_commands.include?('GIT_COMMIT="$source_commit"')
+abort "release-candidate must export the tested source commit as dotenv evidence" unless candidate_commands.include?('UPMCTL_RELEASE_SOURCE_COMMIT=%s') && candidate.dig("artifacts", "reports", "dotenv") == "upmctl/dist/release-source.env"
 abort "branch release-candidate must retain the CI-qualified version" unless candidate_commands.include?('version="0.1.2-ci.${CI_PIPELINE_IID}"')
 
 gate = config.fetch("release-artifact-gate")
@@ -33,6 +34,8 @@ abort "release-artifact-gate must bind the tag commit" unless gate_commands.incl
 release_needs = config.fetch("gitlab-release").fetch("needs")
 release_gate = release_needs.find { |entry| entry.is_a?(Hash) && entry["job"] == "release-artifact-gate" }
 abort "gitlab-release must wait for release-artifact-gate" unless release_gate && release_gate["artifacts"] == false
+release_commands = config.fetch("gitlab-release").fetch("script").join("\n")
+abort "gitlab-release provenance must use the tested runtime source commit" unless release_commands.include?('--commit "$UPMCTL_RELEASE_SOURCE_COMMIT"') && !release_commands.include?('--commit "$CI_COMMIT_SHA"')
 
 status_commands = config.fetch("release-gate-status").fetch("script").join("\n")
 abort "verify release-gate-status must not claim complete archive binding" if status_commands.include?("REQUIRE_COMPLETE=1") || status_commands.include?("--checksums")
