@@ -113,7 +113,7 @@ set -eu
 printf 'virsh:%s\n' "$*" >>"$FAKE_CALLS"
 case "$*" in
 '--version') echo '10.5.0' ;;
-'uri') echo 'qemu:///system' ;;
+'--connect qemu:///system uri') echo 'qemu:///system' ;;
 *) exit 2 ;;
 esac
 EOF
@@ -142,6 +142,7 @@ run_validator --workspace "$workspace" --report-dir "$readonly_report" >"$temp/r
 grep -F 'validation: PASS' "$temp/readonly.out" >/dev/null || fail "read-only validation did not pass"
 grep -F 'Verdict: **PASS**' "$readonly_report/validation-report.md" >/dev/null || fail "read-only report verdict is missing"
 grep -F 'vm-inspect' "$readonly_report/command-results.tsv" >/dev/null || fail "vm inspect evidence is missing"
+grep -F 'virsh:--connect qemu:///system uri' "$calls" >/dev/null || fail "validator omitted fixed libvirt URI"
 if grep -F 'plan vm start' "$calls" >/dev/null; then
 	fail "default validation invoked Plan generation"
 fi

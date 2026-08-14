@@ -1074,21 +1074,21 @@ func managedTestAdoption() map[string]any {
 func newPlanFixtureRunner(kubeconfig string) *planFixtureRunner {
 	results := map[string]runner.Result{
 		"vagrant [status --machine-readable]":                         {Stdout: "1,k8s-1,state,running\n2,k8s-2,state,running\n3,k8s-3,state,poweroff\n"},
-		"virsh [list --all --name]":                                   {Stdout: "fixture_k8s-1\nfixture_k8s-2\nfixture_k8s-3\n"},
+		"virsh [--connect qemu:///system list --all --name]":          {Stdout: "fixture_k8s-1\nfixture_k8s-2\nfixture_k8s-3\n"},
 		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {Stdout: `{"items":[{"metadata":{"name":"k8s-1","uid":"node-uid-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"k8s-2","uid":"node-uid-2"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`},
 	}
 	uuids := map[int]string{1: "11111111-1111-4111-8111-111111111111", 2: "22222222-2222-4222-8222-222222222222", 3: "33333333-3333-4333-8333-333333333333"}
 	for index := 1; index <= 3; index++ {
 		name := fmt.Sprintf("k8s-%d", index)
 		uuid := uuids[index]
-		results["virsh [domuuid fixture_"+name+"]"] = runner.Result{Stdout: uuid + "\n"}
+		results["virsh [--connect qemu:///system domuuid fixture_"+name+"]"] = runner.Result{Stdout: uuid + "\n"}
 		state := "running"
 		if index == 3 {
 			state = "shut off"
 		}
-		results["virsh [domstate "+uuid+"]"] = runner.Result{Stdout: state + "\n"}
-		results["virsh [dominfo "+uuid+"]"] = runner.Result{Stdout: "Name: fixture_" + name + "\nCPU(s): 4\nMax memory: 4194304 KiB\n"}
-		results["virsh [domblklist "+uuid+" --details]"] = runner.Result{Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/" + name + ".img\n"}
+		results["virsh [--connect qemu:///system domstate "+uuid+"]"] = runner.Result{Stdout: state + "\n"}
+		results["virsh [--connect qemu:///system dominfo "+uuid+"]"] = runner.Result{Stdout: "Name: fixture_" + name + "\nCPU(s): 4\nMax memory: 4194304 KiB\n"}
+		results["virsh [--connect qemu:///system domblklist "+uuid+" --details]"] = runner.Result{Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/" + name + ".img\n"}
 		results["vagrant [ssh-config "+name+"]"] = runner.Result{Stdout: fmt.Sprintf("HostName 192.168.100.%d\nPort 22\n", 100+index)}
 		if index != 3 {
 			results["vagrant [ssh "+name+" -c true]"] = runner.Result{Started: true, ExitCode: 0}
@@ -1108,7 +1108,7 @@ func newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable string) *planFi
 	canonicalKubeconfig = filepath.Clean(canonicalKubeconfig)
 	fixture.results["vagrant [status --machine-readable]"] = runner.Result{Stdout: "1,k8s-1,state,running\n2,k8s-2,state,running\n3,k8s-3,state,running\n"}
 	fixture.results["kubectl [--kubeconfig "+kubeconfig+" get nodes -o json]"] = runner.Result{Stdout: lifecycleNodeList()}
-	fixture.results["virsh [domstate 33333333-3333-4333-8333-333333333333]"] = runner.Result{Stdout: "running\n"}
+	fixture.results["virsh [--connect qemu:///system domstate 33333333-3333-4333-8333-333333333333]"] = runner.Result{Stdout: "running\n"}
 	fixture.results["vagrant [ssh k8s-3 -c true]"] = runner.Result{Started: true, ExitCode: 0}
 
 	queries := []struct {
@@ -1205,7 +1205,8 @@ func assertReadOnlyCommands(t *testing.T, commands []runner.Command) {
 			allowed = len(command.Args) >= 1 && (command.Args[0] == "status" || command.Args[0] == "ssh-config" ||
 				(len(command.Args) == 4 && command.Args[0] == "ssh" && command.Args[2] == "-c" && command.Args[3] == "true"))
 		case "virsh":
-			allowed = len(command.Args) >= 1 && (command.Args[0] == "list" || command.Args[0] == "domuuid" || command.Args[0] == "domstate" || command.Args[0] == "dominfo" || command.Args[0] == "domblklist")
+			allowed = len(command.Args) >= 3 && command.Args[0] == "--connect" && command.Args[1] == "qemu:///system" &&
+				(command.Args[2] == "list" || command.Args[2] == "domuuid" || command.Args[2] == "domstate" || command.Args[2] == "dominfo" || command.Args[2] == "domblklist")
 		case "kubectl":
 			allowed = len(command.Args) >= 3 && command.Args[2] == "get"
 		}
