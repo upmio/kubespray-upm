@@ -590,16 +590,6 @@ load_existing_kubernetes_network_configuration
 EOF
 )
 
-test_containerd_save_uses_proxy_environment() (
-    local save_task
-    save_task=$(awk '
-        /^    - name: Download_container \| Save and compress image$/ { in_save_task = 1 }
-        in_save_task && /^    - name:/ && $0 !~ /Save and compress image$/ { exit }
-        in_save_task { print }
-    ' "$TEST_DIR/../../roles/download/tasks/download_container.yml")
-    grep -Fq 'environment: "{{ proxy_env if container_manager == '\''containerd'\'' else omit }}"' <<<"$save_task"
-)
-
 test_vagrant_plugin_install_retries_transient_failure() (
     local temp_root
     temp_root=$(mktemp -d)
@@ -1021,7 +1011,6 @@ run_test "NAT and Bridge templates use the same worker resources" test_resource_
 run_test "generated worker resources round-trip through config.rb" test_generated_resource_profile_round_trip
 run_test "existing cluster resources are preserved" test_existing_cluster_resource_config_is_preserved
 run_test "legacy Bridge host interface is persisted" test_legacy_bridge_host_interface_is_persisted
-run_test "containerd image save receives proxy_env" test_containerd_save_uses_proxy_environment
 run_test "vagrant-libvirt install retries a transient failure" test_vagrant_plugin_install_retries_transient_failure
 run_test "vagrant-libvirt install stops after retry limit" test_vagrant_plugin_install_stops_after_retry_limit
 run_test "pyenv install retries a masked transient raw failure" test_pyenv_install_retries_masked_transient_raw_failure

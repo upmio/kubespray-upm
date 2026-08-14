@@ -43,6 +43,7 @@ test-contract:
 
 test-legacy:
 	bash ../vagrant_setup_scripts/tests/test_network_wizard.sh
+	bash ../vagrant_setup_scripts/tests/test_kubespray_core_integration.sh
 
 # Separately runnable source gate for the packaged Codex Skill. The validator
 # is provided by the official skill-creator bundled with the local Codex SDK.

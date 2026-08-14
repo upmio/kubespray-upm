@@ -81,6 +81,16 @@ fi
 		-archive "$package.tar.gz"
 )
 
+if ! (
+	cd "$root"
+	bash ./tests/test_network_wizard.sh
+) >"$temp/bootstrap-self-test.stdout" 2>"$temp/bootstrap-self-test.stderr"; then
+	cat "$temp/bootstrap-self-test.stdout"
+	cat "$temp/bootstrap-self-test.stderr" >&2
+	echo "bootstrap archive self-test failed outside the repository" >&2
+	exit 1
+fi
+
 echo "bootstrap release builder test passed"
 
 symlink_dist="$temp/symlink-dist"
