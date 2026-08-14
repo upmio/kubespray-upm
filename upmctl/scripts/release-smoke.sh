@@ -186,8 +186,10 @@ EOF
 		}
 		"$root/install.sh" --prefix "$prefix" | grep -F "already installed" >/dev/null
 
-		printf 'previous binary\n' >"$prefix/bin/upmctl"
-		chmod 0755 "$prefix/bin/upmctl"
+		previous_fixture="$prefix/bin/.upmctl.previous"
+		printf 'previous binary\n' >"$previous_fixture"
+		chmod 0755 "$previous_fixture"
+		mv "$previous_fixture" "$prefix/bin/upmctl"
 		if "$root/install.sh" --prefix "$prefix" >/dev/null 2>&1; then
 			echo "installer overwrote a different binary without --replace" >&2
 			exit 1
