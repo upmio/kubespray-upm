@@ -35,12 +35,15 @@ bootstrap-shell:
   tags:
     - upmctl-test
   interruptible: true
+  before_script: []
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "push"'
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
   script:
+    - bash -n vagrant_setup_scripts/tests/test_ci_dispatcher.sh
+    - bash vagrant_setup_scripts/tests/test_ci_dispatcher.sh
     - bash -n vagrant_setup_scripts/libvirt_kubespray_setup.sh
     - bash -n vagrant_setup_scripts/tests/test_network_wizard.sh
     - bash vagrant_setup_scripts/tests/test_network_wizard.sh
