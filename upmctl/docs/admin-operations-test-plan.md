@@ -158,7 +158,7 @@ Phase 2b2b2 没有 `environment reset` 命令。若为测试 adoption 必须删�
 - Vagrant、vagrant-libvirt、virsh、kubectl 版本和 libvirt URI；
 - 精确工作区 canonical path；
 - `.vagrant/machines/*/libvirt/id` 的名称和摘要，不复制私密内容；
-- `virsh list --all --uuid --name` 结果；
+- `virsh --connect qemu:///system list --all --uuid --name` 结果；
 - Kubernetes Node 名称、UID、InternalIP、Ready 状态；
 - 工作区 `.upmctl` 是否存在及其文件清单、权限和摘要；
 - 测试前 VM 电源状态和 Node Ready 状态。

@@ -35,7 +35,7 @@ upmctl capabilities --output json
 
 - `vagrant status --machine-readable`；
 - 对 running VM 执行 `vagrant ssh-config NODE` 和固定的 `vagrant ssh NODE -c true` 可达性探针；
-- `virsh list`、`virsh domstate`、`virsh dominfo` 和 `virsh domblklist`；
+- `virsh --connect qemu:///system list`、`virsh --connect qemu:///system domstate`、`virsh --connect qemu:///system dominfo` 和 `virsh --connect qemu:///system domblklist`；
 - 使用工作区 kubeconfig 执行 Kubernetes API 只读查询；
 - 读取工作区中的 `Vagrantfile`、`vagrant/config.rb`、`.vagrant/`、kubeconfig 和 `.upmctl/state.json`。
 

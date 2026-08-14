@@ -51,7 +51,7 @@ Darwin/Linux都有控制TTY实现，开发者可以在macOS构建和运行基础
 | `tar` | 解包 Release | 从 tarball 安装 |
 | `git`、Go 1.26.5、`make`、Bash | 拉取、构建和运行门禁 | 仅源码安装 |
 
-`upmctl` 使用执行用户当前的 libvirt URI、Vagrant home、`PATH` 和网络环境。应由拥有该测试工作区及其 `.vagrant` 元数据、并能读取绑定 kubeconfig 的同一非 root 用户运行。不要给二进制设置 SUID、文件 capabilities，也不要日常使用 `sudo upmctl`；这样会改变 Vagrant/libvirt 上下文并产生 root 所有的控制状态。
+`upmctl` M1 将受管 Vagrant/libvirt 环境固定在系统连接 `qemu:///system`：只读 `virsh` 观察显式使用该 URI，Vagrant mutation 也以 `LIBVIRT_DEFAULT_URI=qemu:///system` 运行。M1 不支持 `qemu:///session`、`qemu+ssh://...` 或其他本地/远程 libvirt URI，也不支持通过调用方环境切换 provider 连接。CLI 仍从执行用户的 `PATH` 解析依赖并使用该用户的 Vagrant home 和网络环境；应由拥有测试工作区及其 `.vagrant` 元数据、并能读取绑定 kubeconfig 的同一非 root 用户运行。不要给二进制设置 SUID、文件 capabilities，也不要日常使用 `sudo upmctl`；这样会改变 Vagrant 上下文并产生 root 所有的控制状态。
 
 安装前检查：
 
@@ -65,7 +65,7 @@ command -v kubectl
 vagrant --version
 vagrant plugin list
 ssh -V
-virsh uri
+virsh --connect qemu:///system uri
 kubectl version --client
 ```
 

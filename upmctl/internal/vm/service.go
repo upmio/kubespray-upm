@@ -140,6 +140,12 @@ const (
 // postcondition window has expired.
 const sshObservationTimeout = 30 * time.Second
 
+// libvirtSystemURI is the same connection used by the fixed Vagrant mutation
+// environment. Explicitly bind every read-only virsh observation because a
+// non-root caller otherwise defaults to qemu:///session and observes a
+// different, usually empty, domain inventory.
+const libvirtSystemURI = "qemu:///system"
+
 var (
 	machineNamePattern = regexp.MustCompile(`^k8s-[1-8]$`)
 	libvirtUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -404,10 +410,7 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 				machine.Identity.DomainName = domains[name].Name
 			}
 			machine.Identity.LibvirtUUID = machine.LibvirtID
-			result, runErr := s.runner.Run(ctx, runner.Command{
-				Executable: s.virshExecutable,
-				Args:       []string{"domstate", machine.LibvirtID},
-			})
+			result, runErr := s.runner.Run(ctx, s.virshCommand("domstate", machine.LibvirtID))
 			if runErr != nil {
 				if ctx.Err() != nil {
 					return List{}, ctx.Err()
@@ -418,7 +421,7 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 				machine.LibvirtState = normalize(result.Stdout)
 				machine.Power.Libvirt = machine.LibvirtState
 				machine.Sources["libvirt"] = "observed"
-				domInfo, infoErr := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"dominfo", machine.LibvirtID}})
+				domInfo, infoErr := s.runner.Run(ctx, s.virshCommand("dominfo", machine.LibvirtID))
 				if infoErr == nil {
 					machine.Sources["libvirtInfo"] = "observed"
 					name, cpu, memory := parseDomInfo(domInfo.Stdout)
@@ -432,7 +435,7 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 				} else {
 					machine.Sources["libvirtInfo"] = "unavailable"
 				}
-				blockInfo, blockErr := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"domblklist", machine.LibvirtID, "--details"}})
+				blockInfo, blockErr := s.runner.Run(ctx, s.virshCommand("domblklist", machine.LibvirtID, "--details"))
 				if blockErr == nil {
 					machine.Resources.ObservedDisks = parseBlockDevices(blockInfo.Stdout)
 					machine.Sources["blockDevices"] = "observed"
@@ -627,7 +630,7 @@ func sanitizeBootID(value string) string {
 
 func (s *Service) readLibvirtInventory(ctx context.Context) (map[string]domainObservation, []Finding, bool, error) {
 	domains := map[string]domainObservation{}
-	result, err := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"list", "--all", "--name"}})
+	result, err := s.runner.Run(ctx, s.virshCommand("list", "--all", "--name"))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, false, ctx.Err()
@@ -648,7 +651,7 @@ func (s *Service) readLibvirtInventory(ctx context.Context) (map[string]domainOb
 			findings = append(findings, newFinding("UNEXPECTED_LIBVIRT_DOMAIN", "libvirt", domainName, "libvirt reported a domain outside the supported managed topology"))
 			continue
 		}
-		uuidResult, uuidErr := s.runner.Run(ctx, runner.Command{Executable: s.virshExecutable, Args: []string{"domuuid", domainName}})
+		uuidResult, uuidErr := s.runner.Run(ctx, s.virshCommand("domuuid", domainName))
 		if uuidErr != nil || !libvirtUUIDPattern.MatchString(strings.TrimSpace(uuidResult.Stdout)) {
 			findings = append(findings, newFinding("LIBVIRT_DOMAIN_UUID_UNAVAILABLE", "libvirt", nodeName, "libvirt domain UUID is unavailable for the node candidate"))
 			continue
@@ -660,6 +663,13 @@ func (s *Service) readLibvirtInventory(ctx context.Context) (map[string]domainOb
 		domains[nodeName] = domainObservation{Name: domainName, UUID: strings.TrimSpace(uuidResult.Stdout)}
 	}
 	return domains, findings, true, nil
+}
+
+func (s *Service) virshCommand(args ...string) runner.Command {
+	boundArgs := make([]string, 0, len(args)+2)
+	boundArgs = append(boundArgs, "--connect", libvirtSystemURI)
+	boundArgs = append(boundArgs, args...)
+	return runner.Command{Executable: s.virshExecutable, Args: boundArgs}
 }
 
 // managedNodeNameFromDomain maps only documented Vagrant/libvirt domain

@@ -17,11 +17,13 @@ PROVISIONING PROVISION_FAILED MISSING ORPHANED INCONSISTENT UNKNOWN
 | --- | --- |
 | name/index/expected/role | 安全解析的锁定config.rb |
 | vagrantState | `vagrant status --machine-readable` |
-| libvirt UUID/state/domain | 受限metadata读取、`virsh domstate/dominfo` |
+| libvirt UUID/state/domain | 受限metadata读取、`virsh --connect qemu:///system domstate/dominfo` |
 | Kubernetes Ready/UID/InternalIP | 摘要绑定kubeconfig的Node JSON |
-| CPU/内存 | `virsh dominfo`，不可用时回退到声明配置 |
+| CPU/内存 | `virsh --connect qemu:///system dominfo`，不可用时回退到声明配置 |
 | SSH endpoint | 可信工作区`vagrant ssh-config`；仅固定执行`vagrant ssh NODE -c true`成功后状态为`reachable` |
-| block devices | `virsh domblklist --details`，只报告观察结果，不声明归属或可删除性 |
+| block devices | `virsh --connect qemu:///system domblklist --details`，只报告观察结果，不声明归属或可删除性 |
+
+M1 的 libvirt 连接契约仅支持本机系统连接 `qemu:///system`。全部只读 `virsh` 观察必须显式传入 `--connect qemu:///system`，固定 Vagrant mutation 必须使用同一 URI；非 root 用户默认的 `qemu:///session`、`qemu+ssh://...` 等远程连接和其他 URI 均不在支持范围内，也不得由调用方参数或环境覆盖。
 
 单一来源不可用时必须返回`unknown`和finding，不能虚构健康。Phase 1b只允许固定、无参数注入的`true`命令探测SSH认证和Guest可达性；仅有endpoint配置仍不能判定`RUNNING_HEALTHY`。探针不读取Guest文件、不使用sudo、不接受用户命令，也不判断磁盘是否可删除。
 

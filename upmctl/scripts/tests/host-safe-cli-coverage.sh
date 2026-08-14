@@ -143,9 +143,9 @@ snapshot_libvirt() {
 		return
 	fi
 	{
-		virsh uri 2>&1
-		virsh list --all --name 2>/dev/null | sed '/^$/d' | LC_ALL=C sort | while IFS= read -r domain; do
-			printf 'domain=%s uuid=%s state=%s\n' "$domain" "$(virsh domuuid "$domain" 2>/dev/null || printf unavailable)" "$(virsh domstate "$domain" 2>/dev/null | tr '\n' ' ' || printf unavailable)"
+		virsh --connect qemu:///system uri 2>&1
+		virsh --connect qemu:///system list --all --name 2>/dev/null | sed '/^$/d' | LC_ALL=C sort | while IFS= read -r domain; do
+			printf 'domain=%s uuid=%s state=%s\n' "$domain" "$(virsh --connect qemu:///system domuuid "$domain" 2>/dev/null || printf unavailable)" "$(virsh --connect qemu:///system domstate "$domain" 2>/dev/null | tr '\n' ' ' || printf unavailable)"
 		done
 	} >"$destination"
 }

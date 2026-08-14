@@ -249,11 +249,11 @@ Plan/Approval/Admission 控制状态的安全要求：
 vagrant status --machine-readable
 vagrant ssh-config NODE
 vagrant ssh NODE -c true
-virsh list --all --name
-virsh domuuid DOMAIN
-virsh domstate UUID
-virsh dominfo UUID
-virsh domblklist UUID --details
+virsh --connect qemu:///system list --all --name
+virsh --connect qemu:///system domuuid DOMAIN
+virsh --connect qemu:///system domstate UUID
+virsh --connect qemu:///system dominfo UUID
+virsh --connect qemu:///system domblklist UUID --details
 kubectl --kubeconfig KUBECONFIG get nodes -o json
 ```
 
@@ -283,15 +283,15 @@ virsh --version
 kubectl version --client
 ```
 
-使用与 `upmctl` 相同的用户、shell、`PATH`、libvirt 默认连接环境和工作区复现：
+使用与 `upmctl` 相同的用户、shell、`PATH` 和工作区，并显式使用 M1 固定的 `qemu:///system` 连接复现：
 
 ```bash
 cd "$WORKSPACE"
 vagrant status --machine-readable
 vagrant ssh-config NODE
 vagrant ssh NODE -c true
-virsh uri
-virsh list --all --name
+virsh --connect qemu:///system uri
+virsh --connect qemu:///system list --all --name
 
 # KUBECONFIG 必须使用 context discover 返回的精确路径
 kubectl --kubeconfig "$KUBECONFIG" get nodes -o json
@@ -303,8 +303,8 @@ kubectl --kubeconfig "$KUBECONFIG" get nodes -o json
 - `UPMCTL_VAGRANT_BUSY`：已有`upmctl`正在同一workspace执行Vagrant访问。先读取其Operation或等待命令结束，再重试；不要用直接Vagrant命令绕过串行化。
 - `VAGRANT_STATUS_INVALID`：保存 `vagrant status --machine-readable` 原始输出；当前解析要求至少有一条 machine state。
 - `SSH_PROBE_FAILED`：先确认 `ssh-config` endpoint，再以相同用户在同一工作区复现固定 `vagrant ssh NODE -c true`；检查本机 OpenSSH、Vagrant SSH 密钥/权限、网络和 Guest SSH 服务。不要改成其他命令来规避探针。
-- `LIBVIRT_INVENTORY_UNAVAILABLE`：检查 `virsh uri` 和 `virsh list --all --name`，确认 CLI 连到与 Vagrant provider 相同的 libvirt。
-- `LIBVIRT_DOMAIN_UUID_UNAVAILABLE`：针对具体 domain 运行 `virsh domuuid DOMAIN`。
+- `LIBVIRT_INVENTORY_UNAVAILABLE`：检查 `virsh --connect qemu:///system uri` 和 `virsh --connect qemu:///system list --all --name`；M1 不会回退到当前非 root 用户默认的 `qemu:///session`，也不支持远程 URI。
+- `LIBVIRT_DOMAIN_UUID_UNAVAILABLE`：针对具体 domain 运行 `virsh --connect qemu:///system domuuid DOMAIN`。
 - `KUBECONFIG_NOT_FOUND`：当前只发现 `inventory/sample/artifacts/admin.conf` 或 `artifacts/admin.conf`；确认文件存在且已进入 Managed State 绑定。
 - `KUBERNETES_API_UNAVAILABLE`：使用发现到的 kubeconfig 直接运行上述 `kubectl` 命令，检查 API 可达性、证书和认证。
 - `KUBERNETES_NODE_OUTPUT_INVALID`：保存原始 JSON，确认命令没有被 wrapper/alias 改写且输出是 Kubernetes NodeList。

@@ -619,7 +619,7 @@ func stoppedClusterPlanFixture(kubeconfig, kubectl string) *planFixtureRunner {
 	fixture := newLifecyclePlanFixtureRunner(kubeconfig, kubectl)
 	fixture.results["vagrant [status --machine-readable]"] = runner.Result{Stdout: "1,k8s-1,state,poweroff\n2,k8s-2,state,poweroff\n3,k8s-3,state,poweroff\n"}
 	for _, uuid := range []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"} {
-		fixture.results["virsh [domstate "+uuid+"]"] = runner.Result{Stdout: "shut off\n"}
+		fixture.results["virsh [--connect qemu:///system domstate "+uuid+"]"] = runner.Result{Stdout: "shut off\n"}
 	}
 	for _, node := range []string{"k8s-1", "k8s-2", "k8s-3"} {
 		fixture.results["vagrant [ssh "+node+" -c true]"] = runner.Result{Started: true, ExitCode: 255}

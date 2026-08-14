@@ -10,7 +10,15 @@ require "yaml"
 
 path = ARGV.fetch(0)
 config = YAML.safe_load(File.read(path), aliases: true)
+gate = config.fetch("release-gate-status")
+gate_commands = gate.fetch("script")
+abort "release-gate-status must require complete release evidence" unless gate_commands.include?("make release-gate-status REQUIRE_COMPLETE=1")
+
 release = config.fetch("gitlab-release")
+abort "gitlab-release must use complete history for ancestry validation" unless release.dig("variables", "GIT_DEPTH") == "0"
+release_commands = release.fetch("script")
+abort "gitlab-release must fetch the default branch" unless release_commands.include?('git fetch --no-tags origin "$CI_DEFAULT_BRANCH"')
+abort "gitlab-release must require the tag commit on the default branch" unless release_commands.include?('git merge-base --is-ancestor "$CI_COMMIT_SHA" FETCH_HEAD')
 needs = release.fetch("needs")
 needed_jobs = needs.map { |entry| entry.is_a?(Hash) ? entry.fetch("job") : entry }
 verify_jobs = config.each_with_object([]) do |(name, value), jobs|
@@ -34,3 +42,84 @@ abort "deploy-test-artifact must wait for tag publication when present" unless d
 
 puts "GitLab release gate valid: #{verify_jobs.length} verify jobs and release artifact CD"
 RUBY
+
+complete_command=$(make -s -C "$project_dir" -n release-gate-status REQUIRE_COMPLETE=1)
+case "$complete_command" in
+	*"evaluate-release-gate.sh --require-complete"*) ;;
+	*) echo "release-gate-status does not forward REQUIRE_COMPLETE=1" >&2; exit 1 ;;
+esac
+case "$complete_command" in
+	*"--expected-version '0.1.1'"*"--expected-commit '"*) ;;
+	*) echo "release-gate-status does not bind the expected version and commit" >&2; exit 1 ;;
+esac
+
+fixture_dir=$(mktemp -d)
+trap 'rm -rf "$fixture_dir"' EXIT HUP INT TERM
+ruby - "$project_dir/doc/release-test-catalog.yaml" "$fixture_dir" <<'RUBY'
+require "yaml"
+
+catalog = YAML.load_file(ARGV.fetch(0))
+fixture_dir = ARGV.fetch(1)
+mutations = {
+  "blocked" => lambda do |value|
+    value.fetch("latestRun")["verdict"] = "NOT_RELEASE_READY"
+    value.fetch("latestRun").fetch("groupStatus")["G4"] = "BLOCKED"
+  end,
+  "unknown-status" => lambda do |value|
+    value.fetch("latestRun").fetch("groupStatus")["G4"] = "TYPO_PASS"
+  end,
+  "missing-group" => lambda do |value|
+    value.fetch("latestRun").fetch("groupStatus").delete("G8")
+  end,
+  "empty-statuses" => lambda do |value|
+    value.fetch("latestRun")["groupStatus"] = {}
+  end,
+  "missing-real-evidence" => lambda do |value|
+    value.fetch("latestRun").delete("realEvidence")
+  end,
+  "missing-tested-version" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding").delete("testedBinaryVersion")
+  end,
+  "missing-tested-sha" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding").delete("testedBinarySha256")
+  end,
+  "missing-tested-commit" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding").delete("testedSourceCommit")
+  end,
+  "missing-policy-requirement" => lambda do |value|
+    value.fetch("policy").fetch("passRequires").delete("matchingScopeRealEvidence")
+  end,
+  "runtime-drift" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")["testedSourceCommit"] =
+      "83f23da16314ed6c2ef183f64de07408e5a957bf"
+  end,
+}
+mutations.each do |name, mutate|
+  value = Marshal.load(Marshal.dump(catalog))
+  mutate.call(value)
+  File.write(File.join(fixture_dir, "#{name}.yaml"), YAML.dump(value))
+end
+RUBY
+
+expected_commit=$(git -C "$project_dir/.." rev-parse HEAD)
+for case_name in blocked unknown-status missing-group empty-statuses \
+	missing-real-evidence missing-tested-version missing-tested-sha \
+	missing-tested-commit missing-policy-requirement runtime-drift; do
+	set +e
+	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+		--catalog "$fixture_dir/$case_name.yaml" --require-complete \
+		--expected-version 0.1.1 --expected-commit "$expected_commit" >/dev/null 2>&1
+	incomplete_status=$?
+	set -e
+	[ "$incomplete_status" -eq 3 ] || {
+		echo "complete release gate accepted $case_name evidence (exit=$incomplete_status)" >&2
+		exit 1
+	}
+done
+
+"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+	--require-complete --expected-version 0.1.1 --expected-commit "$expected_commit" >/dev/null
+CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG=upmctl-v0.1.1 \
+	"$project_dir/scripts/tests/evaluate-release-gate.sh" --require-complete >/dev/null
+CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG= UPMCTL_RELEASE_VERSION=0.1.1 \
+	"$project_dir/scripts/tests/evaluate-release-gate.sh" --require-complete >/dev/null

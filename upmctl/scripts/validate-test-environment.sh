@@ -246,10 +246,10 @@ if command -v vagrant >/dev/null 2>&1; then
 fi
 if command -v virsh >/dev/null 2>&1; then
 	set +e
-	virsh_uri=$(virsh uri 2>&1)
+	virsh_uri=$(virsh --connect qemu:///system uri 2>&1)
 	virsh_uri_rc=$?
 	set -e
-	printf '\n[virsh uri exitCode=%s]\n%s\n' "$virsh_uri_rc" "$virsh_uri" >>"$dependencies"
+	printf '\n[virsh --connect qemu:///system uri exitCode=%s]\n%s\n' "$virsh_uri_rc" "$virsh_uri" >>"$dependencies"
 	if [ "$virsh_uri_rc" -ne 0 ]; then
 		blocked_count=$((blocked_count + 1))
 	fi

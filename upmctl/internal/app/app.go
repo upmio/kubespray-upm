@@ -135,10 +135,16 @@ func newService(commandRunner runner.Runner, production bool) *Service {
 			return terminal.RunVagrantSSH(lockedContext, executable, workspace, node, environment)
 		})
 	}
+	mutationEnvironment := func() (vmstart.Environment, error) {
+		return nil, errors.New("mutation environment is unavailable outside production composition")
+	}
+	if production {
+		mutationEnvironment = hostMutationEnvironment
+	}
 	service := &Service{
 		vm: vmService, commandRunner: commandRunner, vmStart: executor, vmStop: stopExecutor, clusterVagrant: clusterExecutor, environmentExecutor: environmentExecutor, kubectlMaintenance: maintenanceExecutor,
 		vagrantExecutable: vagrantExecutable, kubectlExecutable: kubectlExecutable, ansibleExecutable: ansibleExecutable, disruptionChecker: disruptionChecker,
-		mutationEnv: hostMutationEnvironment, interactiveSSH: interactiveVagrantSSH,
+		mutationEnv: mutationEnvironment, interactiveSSH: interactiveVagrantSSH,
 		postconditionNow: time.Now, postconditionWait: waitContext,
 		postconditionTimeout: defaultVerifyTimeout, postconditionInterval: 5 * time.Second,
 	}
