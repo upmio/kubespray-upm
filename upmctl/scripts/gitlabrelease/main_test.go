@@ -75,13 +75,14 @@ func TestValidateReleaseEntriesRequiresExactPlatformSet(t *testing.T) {
 		{Filename: "upmctl_0.1.1_darwin_arm64.tar.gz"},
 		{Filename: "upmctl_0.1.1_linux_amd64.tar.gz"},
 		{Filename: "upmctl_0.1.1_linux_arm64.tar.gz"},
+		{Filename: "kubespray-upm-bootstrap_0.1.1_linux_amd64.tar.gz"},
 	}
 	if err := validateReleaseEntries(entries, "0.1.1"); err != nil {
-		t.Fatalf("valid platform set: %v", err)
+		t.Fatalf("valid release asset set: %v", err)
 	}
-	entries[2].Filename = "upmctl_0.1.1_windows_amd64.zip"
+	entries[3].Filename = "kubespray-upm-bootstrap_0.1.1_linux_arm64.tar.gz"
 	if err := validateReleaseEntries(entries, "0.1.1"); err == nil || !strings.Contains(err.Error(), "unexpected release archive") {
-		t.Fatalf("unexpected platform error = %v", err)
+		t.Fatalf("unexpected release asset error = %v", err)
 	}
 }
 

@@ -1,8 +1,8 @@
 SHELL := /bin/sh
 
-.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs release-gate-status test-cli-audit toolchain-check \
+.PHONY: fmt fmt-check vet test test-race test-cover test-contract test-legacy test-skill test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs test-release-packaging release-gate-status test-cli-audit toolchain-check \
 	build build-linux-amd64 release release-artifacts release-darwin-arm64 \
-	build-linux-amd64-test release-linux-amd64 release-linux-arm64 release-checksums release-smoke clean check
+	build-linux-amd64-test release-linux-amd64 release-linux-arm64 release-bootstrap release-checksums release-smoke clean check
 
 BINARY ?= bin/upmctl
 DIST_DIR ?= dist
@@ -61,9 +61,13 @@ test-ci-release-gate:
 test-release-gate-docs:
 	./scripts/tests/test-release-gate-docs.sh
 
+test-release-packaging:
+	./scripts/tests/test_bootstrap_release.sh
+	./scripts/tests/test_release_smoke_companion.sh
+
 release-gate-status:
 	./scripts/tests/evaluate-release-gate.sh $(if $(filter 1 true yes,$(REQUIRE_COMPLETE)),--require-complete) \
-		--expected-version '$(if $(CI_COMMIT_TAG),$(patsubst upmctl-v%,%,$(CI_COMMIT_TAG)),0.1.1)' \
+		--expected-version '$(if $(CI_COMMIT_TAG),$(patsubst upmctl-v%,%,$(CI_COMMIT_TAG)),0.1.2)' \
 		--expected-commit '$(if $(CI_COMMIT_SHA),$(CI_COMMIT_SHA),$(shell git rev-parse HEAD))'
 
 test-cli-audit: build
@@ -97,7 +101,7 @@ release:
 	./scripts/write-checksums.sh '$(DIST_DIR)' '$(DIST_DIR)/SHA256SUMS'
 	./scripts/release-smoke.sh '$(DIST_DIR)' '$(VERSION)' '$(GIT_COMMIT)' '$(BUILD_DATE)'
 
-release-artifacts: release-darwin-arm64 release-linux-amd64 release-linux-arm64
+release-artifacts: release-darwin-arm64 release-linux-amd64 release-linux-arm64 release-bootstrap
 
 release-darwin-arm64:
 	./scripts/build-release.sh darwin arm64 '$(VERSION)' '$(GIT_COMMIT)' '$(BUILD_DATE)' '$(SOURCE_DATE_EPOCH)' '$(DIST_DIR)'
@@ -108,6 +112,9 @@ release-linux-amd64:
 release-linux-arm64:
 	./scripts/build-release.sh linux arm64 '$(VERSION)' '$(GIT_COMMIT)' '$(BUILD_DATE)' '$(SOURCE_DATE_EPOCH)' '$(DIST_DIR)'
 
+release-bootstrap:
+	./scripts/build-bootstrap-release.sh '$(VERSION)' '$(GIT_COMMIT)' '$(BUILD_DATE)' '$(SOURCE_DATE_EPOCH)' '$(DIST_DIR)'
+
 release-checksums: release-artifacts
 	./scripts/write-checksums.sh '$(DIST_DIR)' '$(DIST_DIR)/SHA256SUMS'
 
@@ -117,4 +124,4 @@ release-smoke: release-checksums
 clean:
 	rm -rf bin dist coverage.out
 
-check: fmt-check vet test test-race test-contract test-legacy test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs release-gate-status build
+check: fmt-check vet test test-race test-contract test-legacy test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs test-release-packaging release-gate-status build

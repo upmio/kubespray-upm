@@ -79,19 +79,27 @@ kubectl version --client
 
 ```text
 upmctl_<version>_linux_amd64.tar.gz
+kubespray-upm-bootstrap_<version>_linux_amd64.tar.gz
 SHA256SUMS
 ```
 
 tarball 解包后必须在唯一顶层目录中包含`upmctl`、`install.sh`、`release-manifest.json`、内部`SHA256SUMS`、三本手册、测试验证脚本与报告模板，以及完整的`skills/upmctl-environment/`目录。`release-manifest.json`必须声明版本、commit、构建时间、平台、认证等级、archive名、顶层目录、内部校验文件和支持文件清单。
 
+bootstrap companion 必须包含`libvirt_kubespray_setup.sh`、`upm_setup.sh`、
+`Vagrantfile`、NAT/Bridge模板、README、随包回归入口、独立`release-manifest.json`和内部
+`SHA256SUMS`。两个Linux amd64 archive必须绑定同一版本和Git commit。
+
 先把 tarball 和 `SHA256SUMS` 放在一个空目录中，并验证下载结果：
 
 ```bash
-VERSION=0.1.1
+VERSION=0.1.2
 ARCHIVE="upmctl_${VERSION}_linux_amd64.tar.gz"
+BOOTSTRAP_ARCHIVE="kubespray-upm-bootstrap_${VERSION}_linux_amd64.tar.gz"
 
 grep "  ${ARCHIVE}$" SHA256SUMS | sha256sum -c -
+grep "  ${BOOTSTRAP_ARCHIVE}$" SHA256SUMS | sha256sum -c -
 tar -tzf "${ARCHIVE}"
+tar -tzf "${BOOTSTRAP_ARCHIVE}"
 ```
 
 以下任一情况必须停止安装：
@@ -174,7 +182,7 @@ make build-linux-amd64
 upmctl/bin/upmctl-linux-amd64
 ```
 
-Makefile 的开发构建默认保留 `0.1.1-dev/unknown` 构建信息。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
+Makefile 的开发构建默认保留 `0.1.2-dev/unknown` 构建信息。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
 
 ```bash
 VERSION=<approved-version>

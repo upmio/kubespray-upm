@@ -59,7 +59,7 @@ cli-contract:
 delivery-fixtures:
   stage: verify
   script:
-    - make test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs
+    - make test-delivery-validation test-cd-scripts test-ci-release-gate test-release-gate-docs test-release-packaging
 
 release-gate-status:
   stage: verify
@@ -82,7 +82,7 @@ build-linux-amd64:
     - |
       case "$CI_COMMIT_TAG" in
         upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
-        *) version="0.1.1-ci.${CI_PIPELINE_IID}" ;;
+        *) version="0.1.2-ci.${CI_PIPELINE_IID}" ;;
       esac
     - make build-linux-amd64 VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
     - ./bin/upmctl-linux-amd64 version --output json
@@ -101,7 +101,7 @@ release-candidate:
       case "$CI_COMMIT_TAG" in
         upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
         upmctl-*) version="${CI_COMMIT_TAG#upmctl-}" ;;
-        *) version="0.1.1-ci.${CI_PIPELINE_IID}" ;;
+        *) version="0.1.2-ci.${CI_PIPELINE_IID}" ;;
       esac
       test -n "$version"
     - make release VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
@@ -186,7 +186,7 @@ deploy-test-artifact:
       case "$CI_COMMIT_TAG" in
         upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
         upmctl-*) version="${CI_COMMIT_TAG#upmctl-}" ;;
-        *) version="0.1.1-ci.${CI_PIPELINE_IID}" ;;
+        *) version="0.1.2-ci.${CI_PIPELINE_IID}" ;;
       esac
     - archive="$CI_PROJECT_DIR/upmctl/dist/upmctl_${version}_linux_amd64.tar.gz"
     - test -f "$archive"

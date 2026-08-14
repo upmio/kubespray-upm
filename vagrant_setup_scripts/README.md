@@ -54,6 +54,12 @@ vagrant_setup_scripts/
 - 在 shell 启动文件中加入 pyenv 环境配置。
 - 首次 clone 嵌套部署工作区且配置了代理时，可能写入全局 Git proxy；脚本不会自动恢复该设置。
 
+远程依赖安装采用有界重试：`vagrant-libvirt`、pyenv installer、`pyenv update` 和
+Python 3.12.11 安装最多尝试 3 次，失败后依次等待 5 秒、10 秒。第三次失败仍会终止
+部署，不会把残缺安装报告为成功。pyenv installer 每次还会校验 `pyenv`、
+`pyenv-update` 和 `pyenv-virtualenv` 三个可执行文件；校验失败会清理残缺的
+`$HOME/.pyenv` 后再试。
+
 请勿在不了解这些副作用的共享宿主机或生产宿主机上直接运行。
 
 ## 快速部署

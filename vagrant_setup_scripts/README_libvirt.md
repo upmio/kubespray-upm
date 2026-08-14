@@ -25,6 +25,8 @@
 - 当前用户会加入 `libvirt` 组。
 - shell 启动文件会加入 pyenv 配置。
 - 如果 `$HOME/.pyenv` 已存在但 `pyenv` 命令不可用，安装流程会删除该目录后重新安装。
+- `vagrant-libvirt`、pyenv installer、`pyenv update` 和 Python 3.12.11 安装最多尝试
+  3 次，失败后依次等待 5 秒、10 秒；第三次失败仍会终止部署。
 - 设置代理时会修改全局 Git proxy。
 - 两个脚本会把各自日志文件权限设置为 `0666`，日志中可能包含代理、地址和拓扑信息。
 - Bridge 模式会创建 `br0` 并把选定物理接口加入 bridge，可能导致当前 SSH 会话断开。
@@ -834,6 +836,27 @@ cd "$REPO_ROOT/vagrant_setup_scripts/kubespray-upm"
 vagrant status
 vagrant up --provider=libvirt --no-parallel
 ```
+
+安装日志中的 `attempt 1/3`、`attempt 2/3` 和 `attempt 3/3` 表示远程依赖安装正在执行
+有界重试。第一次、第二次失败后分别等待 5 秒、10 秒；第三次仍失败时脚本保持
+fail-closed 并返回非零状态。可按组件检索：
+
+```bash
+grep -E 'vagrant-libvirt plugin|pyenv installer|Updating pyenv repositories|Installing Python .*attempt' \
+  "$REPO_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.log"
+```
+
+pyenv installer 即使上游脚本返回成功，也必须同时生成以下三个可执行文件才算成功：
+
+```bash
+test -x "$HOME/.pyenv/bin/pyenv"
+test -x "$HOME/.pyenv/plugins/pyenv-update/bin/pyenv-update"
+test -x "$HOME/.pyenv/plugins/pyenv-virtualenv/bin/pyenv-virtualenv"
+```
+
+如果任何一项缺失，本轮安装会被判为残缺并在下一次尝试前清理 `$HOME/.pyenv`。
+重试耗尽后，应先排查代理、DNS、仓库可达性、磁盘和编译依赖，再重新运行主脚本；
+不要通过手工创建空文件或目录绕过校验。
 
 ### 14.5 Helm 看不到已存在的 CRD
 

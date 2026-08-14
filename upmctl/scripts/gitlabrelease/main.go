@@ -153,12 +153,13 @@ func releaseHTTPClient() *http.Client {
 
 func validateReleaseEntries(entries []checksumEntry, version string) error {
 	expected := map[string]struct{}{
-		fmt.Sprintf("upmctl_%s_darwin_arm64.tar.gz", version): {},
-		fmt.Sprintf("upmctl_%s_linux_amd64.tar.gz", version):  {},
-		fmt.Sprintf("upmctl_%s_linux_arm64.tar.gz", version):  {},
+		fmt.Sprintf("upmctl_%s_darwin_arm64.tar.gz", version):                 {},
+		fmt.Sprintf("upmctl_%s_linux_amd64.tar.gz", version):                  {},
+		fmt.Sprintf("upmctl_%s_linux_arm64.tar.gz", version):                  {},
+		fmt.Sprintf("kubespray-upm-bootstrap_%s_linux_amd64.tar.gz", version): {},
 	}
 	if len(entries) != len(expected) {
-		return fmt.Errorf("expected exactly %d platform archives, found %d", len(expected), len(entries))
+		return fmt.Errorf("expected exactly %d release archives, found %d", len(expected), len(entries))
 	}
 	for _, entry := range entries {
 		if _, ok := expected[entry.Filename]; !ok {

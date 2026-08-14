@@ -22,12 +22,14 @@ type platform struct {
 }
 
 type releaseFiles struct {
-	Binary            string   `json:"binary"`
-	Installer         string   `json:"installer"`
+	Binary            string   `json:"binary,omitempty"`
+	Installer         string   `json:"installer,omitempty"`
 	InternalChecksums string   `json:"internalChecksums"`
-	Readme            string   `json:"readme"`
-	License           string   `json:"license"`
-	Support           []string `json:"support"`
+	Readme            string   `json:"readme,omitempty"`
+	License           string   `json:"license,omitempty"`
+	BootstrapScripts  []string `json:"bootstrapScripts,omitempty"`
+	Vagrantfile       string   `json:"vagrantfile,omitempty"`
+	Support           []string `json:"support,omitempty"`
 }
 
 type manifest struct {
@@ -36,7 +38,7 @@ type manifest struct {
 	Version       string       `json:"version"`
 	GitCommit     string       `json:"gitCommit"`
 	BuildDate     string       `json:"buildDate"`
-	APIVersion    string       `json:"apiVersion"`
+	APIVersion    string       `json:"apiVersion,omitempty"`
 	Platform      platform     `json:"platform"`
 	Archive       string       `json:"archive"`
 	ArchiveRoot   string       `json:"archiveRoot"`
@@ -44,10 +46,11 @@ type manifest struct {
 }
 
 func main() {
-	var mode, source, output, version, commit, buildDate, goos, goarch, validationTier, archive string
+	var mode, source, output, product, version, commit, buildDate, goos, goarch, validationTier, archive string
 	flag.StringVar(&mode, "mode", "", "generate or verify")
 	flag.StringVar(&source, "source", "", "release package root")
 	flag.StringVar(&output, "output", "", "manifest output for generate mode")
+	flag.StringVar(&product, "product", "upmctl", "release product")
 	flag.StringVar(&version, "version", "", "release version")
 	flag.StringVar(&commit, "commit", "", "Git commit")
 	flag.StringVar(&buildDate, "build-date", "", "UTC build date")
@@ -64,7 +67,7 @@ func main() {
 	if err != nil {
 		fatalf("resolve source: %v", err)
 	}
-	expected, err := expectedManifest(source, version, commit, buildDate, goos, goarch, validationTier, archive)
+	expected, err := expectedManifestForProduct(source, product, version, commit, buildDate, goos, goarch, validationTier, archive)
 	if err != nil {
 		fatalf("build expected manifest: %v", err)
 	}
@@ -90,6 +93,21 @@ func main() {
 }
 
 func expectedManifest(source, version, commit, buildDate, goos, goarch, validationTier, archive string) (manifest, error) {
+	return expectedManifestForProduct(source, "upmctl", version, commit, buildDate, goos, goarch, validationTier, archive)
+}
+
+func expectedManifestForProduct(source, product, version, commit, buildDate, goos, goarch, validationTier, archive string) (manifest, error) {
+	switch product {
+	case "upmctl":
+		return expectedUpmctlManifest(source, version, commit, buildDate, goos, goarch, validationTier, archive)
+	case "kubespray-upm-bootstrap":
+		return expectedBootstrapManifest(source, version, commit, buildDate, goos, goarch, validationTier, archive)
+	default:
+		return manifest{}, fmt.Errorf("unsupported release product: %s", product)
+	}
+}
+
+func expectedUpmctlManifest(source, version, commit, buildDate, goos, goarch, validationTier, archive string) (manifest, error) {
 	support, err := supportFiles(source)
 	if err != nil {
 		return manifest{}, err
@@ -109,6 +127,49 @@ func expectedManifest(source, version, commit, buildDate, goos, goarch, validati
 		Files: releaseFiles{
 			Binary: "upmctl", Installer: "install.sh", InternalChecksums: "SHA256SUMS",
 			Readme: "README.md", License: "LICENSE", Support: support,
+		},
+	}, nil
+}
+
+func expectedBootstrapManifest(source, version, commit, buildDate, goos, goarch, validationTier, archive string) (manifest, error) {
+	bootstrapScripts := []string{"libvirt_kubespray_setup.sh", "upm_setup.sh"}
+	support := []string{
+		"README_libvirt.md",
+		"containerd-example.yml",
+		"tests/test_network_wizard.sh",
+		"vagrant-config/bridge_network-config.rb",
+		"vagrant-config/nat_network-config.rb",
+	}
+	required := append([]string{"README.md", "Vagrantfile", "LICENSE"}, bootstrapScripts...)
+	required = append(required, support...)
+	for _, name := range required {
+		info, err := os.Lstat(filepath.Join(source, filepath.FromSlash(name)))
+		if err != nil {
+			return manifest{}, fmt.Errorf("required bootstrap file %s: %w", name, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return manifest{}, fmt.Errorf("required bootstrap path is not a regular file: %s", name)
+		}
+	}
+
+	return manifest{
+		SchemaVersion: schemaVersion,
+		Product:       "kubespray-upm-bootstrap",
+		Version:       version,
+		GitCommit:     commit,
+		BuildDate:     buildDate,
+		Platform: platform{
+			OS: goos, Arch: goarch, ValidationTier: validationTier,
+		},
+		Archive:     archive,
+		ArchiveRoot: filepath.Base(source),
+		Files: releaseFiles{
+			InternalChecksums: "SHA256SUMS",
+			Readme:            "README.md",
+			License:           "LICENSE",
+			BootstrapScripts:  bootstrapScripts,
+			Vagrantfile:       "Vagrantfile",
+			Support:           support,
 		},
 	}, nil
 }

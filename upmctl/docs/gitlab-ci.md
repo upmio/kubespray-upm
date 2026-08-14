@@ -26,7 +26,8 @@
   `approval grant --test-auto`。该 Job 必须保存 stdout、runtime.jsonl、Approval/Plan/Operation journal，
   并将 `resource_group` 锁定到专用测试环境；该结果始终标记为 supplemental，生产、普通构建和正式发布验收仍要求人类直接控制 TTY。
 - `gitlab-release` 只在匹配 `upmctl-v<semver>` 的 Tag 上自动运行。它消费同一 Pipeline 的
-  `release-candidate` artifact，先校验外层 `SHA256SUMS`，再将三个平台包和 `SHA256SUMS`
+  `release-candidate` artifact，先校验外层 `SHA256SUMS`，再将三个upmctl平台包、一个
+  Linux amd64 bootstrap companion包和 `SHA256SUMS`
   上传到 GitLab Generic Package Registry，最后通过 `CI_JOB_TOKEN` 创建或幂等补齐对应
   GitLab Release 的资产链接。它显式等待全部 verify Job，且对 Registry 中已有的
   同名资产重新计算 SHA-256；不覆盖已有 Release 描述，只在内容一致时幂等补齐链接。
@@ -67,13 +68,13 @@ GitLab 项目管理员应确认以下设置：
 | `skill-static-contract` | 分支/MR | Skill 文件结构和 front matter 门禁 |
 | `build-linux-amd64` | 分支/MR | Linux amd64 可执行文件冒烟 |
 | `build-linux-amd64-test` | 仅隔离补充测试 Job | 带 `upmctl_test` 标签、不可用于生产或正式发布验收的自动批准候选制品 |
-| `release-candidate` | 分支/MR/Tag | 可复现多平台候选制品和校验和 |
+| `release-candidate` | 分支/MR/Tag | 可复现的三个upmctl平台包、Linux amd64 bootstrap companion和校验和 |
 | `gitlab-release` | `upmctl-v<semver>` Tag | 上传长期制品并创建/同步 GitLab Release |
 | `deploy-test-artifact` | 默认分支/Tag，手动 | 部署并校验版本化 Linux amd64 候选制品，产生 dotenv 路径 |
 | `cd-real-environment` | 默认分支/Tag，手动 | 用候选制品执行真实测试主机只读验收，保存完整报告 |
 
 `release-candidate` 的 Tag 版本优先使用 `upmctl-v<version>` 或 `upmctl-<version>`；普通分支使用
-`0.1.1-ci.<pipeline IID>`。正式发布仍须从已审核的干净提交创建 Tag，并由人类签署真实环境验收报告。
+`0.1.2-ci.<pipeline IID>`。正式发布仍须从已审核的干净提交创建 Tag，并由人类签署真实环境验收报告。
 
 正式 Tag Pipeline 成功后，可从项目 Releases 页面取得长期资产。资产实际存储在 Generic
 Package Registry 的 `upmctl/<version>/` 路径，Release 只保存其稳定链接；因此不依赖 30 天

@@ -87,6 +87,10 @@ runtime_paths = %w[
   upmctl/cmd
   upmctl/internal
   upmctl/vendor
+  vagrant_setup_scripts/libvirt_kubespray_setup.sh
+  vagrant_setup_scripts/upm_setup.sh
+  vagrant_setup_scripts/Vagrantfile
+  vagrant_setup_scripts/vagrant-config
 ]
 binding = catalog.dig("latestRun", "realEvidence", "releaseBinding")
 unless binding.is_a?(Hash)

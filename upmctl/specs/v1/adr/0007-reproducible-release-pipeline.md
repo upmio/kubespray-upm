@@ -15,8 +15,10 @@ CI artifact 保留期。
 1. `upmctl/.go-version` 和 `upmctl/go.mod` 的 `toolchain` 固定发布工具链为 Go `1.26.5`。
    所有 CI Job 先运行 `scripts/check-go-toolchain.sh`，`make release` 也强制执行同一门禁；
    `go 1.24.0` 仍表示最低语言/模块兼容版本。
-2. `release-candidate` 生成并验证多平台 archive；仅匹配 `upmctl-v<semver>` 的 Tag 进入
-   `gitlab-release`。
+2. `release-candidate` 生成并验证三个upmctl平台archive，以及一个Linux amd64
+   `kubespray-upm-bootstrap_<version>_linux_amd64.tar.gz` companion archive；后者把宿主机
+   bootstrap脚本、Vagrantfile、网络模板、运维文档和回归入口作为正式资产交付。仅匹配
+   `upmctl-v<semver>` 的 Tag 进入 `gitlab-release`。
 3. `gitlab-release` 使用短生命周期 `CI_JOB_TOKEN` 将 archive 和外层 `SHA256SUMS` 上传到
    Generic Package Registry，再通过 Releases API 创建或更新资产链接。重跑同一 Tag 采用
    同名覆盖链接、保留已有描述的幂等 reconcile，不写入个人 Token。
@@ -29,3 +31,5 @@ CI artifact 保留期。
   修改 `.go-version`、`go.mod`、文档并重新验证。
 - GitLab 项目必须允许 Job Token 写入 Package Registry，并保护 `upmctl-v*` Tag。
 - 已有 v0.1.0 的手工资产保持不变；后续 Tag 自动拥有长期资产链接。
+- bootstrap companion 与upmctl平台包绑定同一版本和commit，但只声明Linux amd64
+  Rocky/RHEL 9候选资格；它不把Darwin或Linux arm64提升为真实环境认证平台。

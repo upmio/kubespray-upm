@@ -46,7 +46,7 @@ case "${1:-}" in
 		if [ -n "$tag" ]; then
 			printf '%s\n' "${tag#upmctl-v}"
 		else
-			printf '0.1.1-dev\n'
+			printf '0.1.2-dev\n'
 		fi
 		;;
 	commit)

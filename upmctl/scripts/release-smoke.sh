@@ -190,4 +190,108 @@ for target in darwin_arm64 linux_amd64 linux_arm64; do
 	trap - EXIT HUP INT TERM
 done
 
+package="kubespray-upm-bootstrap_${version}_linux_amd64"
+archive="$dist_dir/$package.tar.gz"
+[ -f "$archive" ] || { echo "missing archive: $archive" >&2; exit 1; }
+if tar -tzf "$archive" | awk '/^\// || /(^|\/)\.\.($|\/)/ { bad=1 } END { exit bad ? 0 : 1 }'; then
+	echo "unsafe archive path in $archive" >&2
+	exit 1
+fi
+
+temp=$(mktemp -d "${TMPDIR:-/tmp}/upmctl-bootstrap-release-smoke.XXXXXX")
+trap 'rm -rf "$temp"' EXIT HUP INT TERM
+tar -xzf "$archive" -C "$temp"
+root="$temp/$package"
+[ -d "$root" ] || { echo "missing archive root $package in $archive" >&2; exit 1; }
+if find "$root" ! -type f ! -type d -print | grep . >/dev/null 2>&1; then
+	echo "unsupported file type in $archive" >&2
+	exit 1
+fi
+cat >"$temp/expected-files" <<'EOF'
+LICENSE
+README.md
+README_libvirt.md
+SHA256SUMS
+Vagrantfile
+containerd-example.yml
+libvirt_kubespray_setup.sh
+release-manifest.json
+tests/test_network_wizard.sh
+upm_setup.sh
+vagrant-config/bridge_network-config.rb
+vagrant-config/nat_network-config.rb
+EOF
+(
+	cd "$root"
+	find . -type f -print | sed 's|^\./||' | LC_ALL=C sort
+) >"$temp/archive-files"
+diff -u "$temp/expected-files" "$temp/archive-files" >/dev/null || {
+	echo "bootstrap companion does not contain the exact required file set in $archive" >&2
+	exit 1
+}
+
+repo_dir=$(CDPATH= cd -P "$project_dir/.." && pwd)
+for file in README.md README_libvirt.md Vagrantfile containerd-example.yml \
+	libvirt_kubespray_setup.sh upm_setup.sh \
+	vagrant-config/bridge_network-config.rb vagrant-config/nat_network-config.rb; do
+	cmp "$repo_dir/vagrant_setup_scripts/$file" "$root/$file" >/dev/null || {
+		echo "packaged bootstrap file differs from source: $file" >&2
+		exit 1
+	}
+done
+cmp "$repo_dir/vagrant_setup_scripts/tests/test_network_wizard.sh" "$root/tests/test_network_wizard.sh" >/dev/null || {
+	echo "packaged bootstrap self-test differs from source" >&2
+	exit 1
+}
+cmp "$repo_dir/LICENSE" "$root/LICENSE" >/dev/null || {
+	echo "packaged bootstrap license differs from source" >&2
+	exit 1
+}
+
+for directory in "$root" "$root/tests" "$root/vagrant-config"; do
+	[ -n "$(find "$directory" -prune -type d -perm 0755 -print)" ] || {
+		echo "bootstrap release directory has invalid mode: $directory" >&2
+		exit 1
+	}
+done
+for file in libvirt_kubespray_setup.sh upm_setup.sh tests/test_network_wizard.sh; do
+	[ -n "$(find "$root/$file" -prune -type f -perm 0755 -print)" ] || {
+		echo "bootstrap executable has invalid mode: $file" >&2
+		exit 1
+	}
+done
+for file in LICENSE README.md README_libvirt.md SHA256SUMS Vagrantfile containerd-example.yml \
+	release-manifest.json vagrant-config/bridge_network-config.rb vagrant-config/nat_network-config.rb; do
+	[ -n "$(find "$root/$file" -prune -type f -perm 0644 -print)" ] || {
+		echo "bootstrap data file has invalid mode: $file" >&2
+		exit 1
+	}
+done
+
+(
+	cd "$project_dir"
+	go run ./scripts/releasemanifest \
+		-mode verify -product kubespray-upm-bootstrap -source "$root" \
+		-version "$version" -commit "$commit" -build-date "$build_date" \
+		-os linux -arch amd64 -validation-tier rocky9-e2e-candidate \
+		-archive "$package.tar.gz"
+)
+if command -v sha256sum >/dev/null 2>&1; then
+	(cd "$root" && sha256sum -c SHA256SUMS >/dev/null)
+else
+	(cd "$root" && shasum -a 256 -c SHA256SUMS >/dev/null)
+fi
+awk '{ print substr($0, 67) }' "$root/SHA256SUMS" | LC_ALL=C sort >"$temp/checksum-files"
+(
+	cd "$root"
+	find . -type f ! -name SHA256SUMS -print | sed 's|^\./||' | LC_ALL=C sort
+) >"$temp/checksummed-files"
+diff -u "$temp/checksummed-files" "$temp/checksum-files" >/dev/null || {
+	echo "internal SHA256SUMS does not cover every packaged file in $archive" >&2
+	exit 1
+}
+
+rm -rf "$temp"
+trap - EXIT HUP INT TERM
+
 echo "release smoke passed for upmctl $version"

@@ -40,6 +40,9 @@ abort "deploy-test-artifact does not require verify jobs: #{deploy_missing.join(
 deploy_release = deploy_needs.find { |entry| entry.is_a?(Hash) && entry["job"] == "gitlab-release" }
 abort "deploy-test-artifact must wait for tag publication when present" unless deploy_release && deploy_release["optional"] == true
 
+delivery_commands = config.fetch("delivery-fixtures").fetch("script")
+abort "delivery-fixtures must run bootstrap release packaging tests" unless delivery_commands.any? { |command| command.include?("test-release-packaging") }
+
 puts "GitLab release gate valid: #{verify_jobs.length} verify jobs and release artifact CD"
 RUBY
 
@@ -49,7 +52,7 @@ case "$complete_command" in
 	*) echo "release-gate-status does not forward REQUIRE_COMPLETE=1" >&2; exit 1 ;;
 esac
 case "$complete_command" in
-	*"--expected-version '0.1.1'"*"--expected-commit '"*) ;;
+	*"--expected-version '0.1.2'"*"--expected-commit '"*) ;;
 	*) echo "release-gate-status does not bind the expected version and commit" >&2; exit 1 ;;
 esac
 
@@ -108,7 +111,7 @@ for case_name in blocked unknown-status missing-group empty-statuses \
 	set +e
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
 		--catalog "$fixture_dir/$case_name.yaml" --require-complete \
-		--expected-version 0.1.1 --expected-commit "$expected_commit" >/dev/null 2>&1
+		--expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null 2>&1
 	incomplete_status=$?
 	set -e
 	[ "$incomplete_status" -eq 3 ] || {
@@ -118,8 +121,8 @@ for case_name in blocked unknown-status missing-group empty-statuses \
 done
 
 "$project_dir/scripts/tests/evaluate-release-gate.sh" \
-	--require-complete --expected-version 0.1.1 --expected-commit "$expected_commit" >/dev/null
-CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG=upmctl-v0.1.1 \
+	--require-complete --expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null
+CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG=upmctl-v0.1.2 \
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" --require-complete >/dev/null
-CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG= UPMCTL_RELEASE_VERSION=0.1.1 \
+CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG= UPMCTL_RELEASE_VERSION=0.1.2 \
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" --require-complete >/dev/null
