@@ -143,15 +143,22 @@ expect_error duplicate-timeout 2 UPMCTL_USAGE version --timeout 1s --timeout=2s 
 expect_error empty-workspace 2 UPMCTL_USAGE context discover --workspace= --output json
 expect_error empty-request-id 2 UPMCTL_USAGE version --request-id= --output json
 
-# These are supported command paths.  Exercise their strict parsers only: no
-# workspace is supplied, so no control-state or target mutation is reachable.
+# A synthetic legacy workspace makes trust-boundary checks deterministic and
+# independent of the caller's current directory without invoking observers.
+legacy_workspace=$temp/legacy-workspace
+mkdir -p "$legacy_workspace/vagrant"
+printf '%s\n' '# audit fixture' >"$legacy_workspace/Vagrantfile"
+printf '%s\n' '\$num_instances = 5' >"$legacy_workspace/vagrant/config.rb"
+
+# These are supported command paths. Exercise strict parsers or an untrusted
+# synthetic workspace only, so no control-state or target mutation is reachable.
 expect_error apply-malformed-plan 2 UPMCTL_USAGE apply --plan-id not-a-plan --output json
 expect_error operation-get-malformed 2 UPMCTL_USAGE operation get not-an-operation --output json
 expect_error operation-cancel-malformed 2 UPMCTL_USAGE operation cancel not-an-operation --output json
 expect_error operation-resume-malformed 2 UPMCTL_USAGE operation resume not-an-operation --output json
 expect_error plan-vm-stop-missing-node 2 UPMCTL_USAGE plan vm stop --output json
 expect_error plan-vm-restart-missing-node 2 UPMCTL_USAGE plan vm restart --output json
-expect_error plan-cluster-stop-unmanaged 3 UPMCTL_WORKSPACE_UNTRUSTED plan cluster stop --output json
+expect_error plan-cluster-stop-unmanaged 3 UPMCTL_WORKSPACE_UNTRUSTED plan cluster stop --workspace "$legacy_workspace" --output json
 expect_error plan-cluster-stop-arguments 2 UPMCTL_USAGE plan cluster stop --force --output json
 expect_error config-init-missing-source 2 UPMCTL_USAGE config init --file "$temp/missing.json" --non-interactive --output json
 expect_error config-init-source-requires-mode 2 UPMCTL_USAGE config init --file "$temp/missing.json" --from "$temp/no-source.json" --output json
@@ -186,10 +193,6 @@ expect_error node-add-closed 3 UPMCTL_NOT_IMPLEMENTED node add --output json
 # Read-only node/verification/report and declarative cluster/node planners are
 # implemented. A synthetic legacy workspace is used so this proves the public
 # command route without invoking external infrastructure observers.
-legacy_workspace=$temp/legacy-workspace
-mkdir -p "$legacy_workspace/vagrant"
-printf '%s\n' '# audit fixture' >"$legacy_workspace/Vagrantfile"
-printf '%s\n' '\$num_instances = 5' >"$legacy_workspace/vagrant/config.rb"
 expect_error node-list-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED node list --workspace "$legacy_workspace" --output json
 expect_error node-status-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED node status k8s-3 --workspace "$legacy_workspace" --output json
 expect_error verify-untrusted 3 UPMCTL_WORKSPACE_UNTRUSTED verify --workspace "$legacy_workspace" --output json

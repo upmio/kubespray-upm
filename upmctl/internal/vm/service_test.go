@@ -65,22 +65,22 @@ func TestServiceListAggregatesVagrantLibvirtAndKubernetes(t *testing.T) {
 		"vagrant [status --machine-readable]": {
 			Stdout: "1,k8s-2,state,poweroff\n2,k8s-1,state,running\n",
 		},
-		"virsh [list --all --name]":                                         {Stdout: "fixture_k8s-1\nfixture_k8s-2\nfixture_k8s-3\nfixture_k8s-9\n"},
-		"virsh [domuuid fixture_k8s-1]":                                     {Stdout: "11111111-1111-4111-8111-111111111111\n"},
-		"virsh [domuuid fixture_k8s-2]":                                     {Stdout: "22222222-2222-4222-8222-222222222222\n"},
-		"virsh [domuuid fixture_k8s-3]":                                     {Stdout: "33333333-3333-4333-8333-333333333333\n"},
-		"virsh [domstate 11111111-1111-4111-8111-111111111111]":             {Stdout: "running\n"},
-		"virsh [domstate 22222222-2222-4222-8222-222222222222]":             {Stdout: "shut off\n"},
-		"virsh [domstate 33333333-3333-4333-8333-333333333333]":             {Stdout: "shut off\n"},
-		"virsh [dominfo 11111111-1111-4111-8111-111111111111]":              {Stdout: "Name: k8s-1-domain\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
-		"virsh [dominfo 22222222-2222-4222-8222-222222222222]":              {Stdout: "Name: k8s-2-domain\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
-		"virsh [dominfo 33333333-3333-4333-8333-333333333333]":              {Stdout: "Name: k8s-3-domain\nCPU(s): 6\nMax memory: 8388608 KiB\n"},
-		"virsh [domblklist 11111111-1111-4111-8111-111111111111 --details]": {Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/k8s-1.img\n"},
-		"virsh [domblklist 22222222-2222-4222-8222-222222222222 --details]": {Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/k8s-2.img\nfile disk vdb /data/k8s-2-1.img\n"},
-		"vagrant [ssh-config k8s-1]":                                        {Stdout: "HostName 192.168.200.101\nPort 22\n"},
-		"vagrant [ssh-config k8s-2]":                                        {Stdout: "HostName 192.168.200.102\nPort 22\n"},
-		"vagrant [ssh k8s-1 -c true]":                                       {Started: true, ExitCode: 0},
-		"vagrant [ssh k8s-2 -c true]":                                       {Started: true, ExitCode: 255},
+		"virsh [--connect qemu:///system list --all --name]":                                         {Stdout: "fixture_k8s-1\nfixture_k8s-2\nfixture_k8s-3\nfixture_k8s-9\n"},
+		"virsh [--connect qemu:///system domuuid fixture_k8s-1]":                                     {Stdout: "11111111-1111-4111-8111-111111111111\n"},
+		"virsh [--connect qemu:///system domuuid fixture_k8s-2]":                                     {Stdout: "22222222-2222-4222-8222-222222222222\n"},
+		"virsh [--connect qemu:///system domuuid fixture_k8s-3]":                                     {Stdout: "33333333-3333-4333-8333-333333333333\n"},
+		"virsh [--connect qemu:///system domstate 11111111-1111-4111-8111-111111111111]":             {Stdout: "running\n"},
+		"virsh [--connect qemu:///system domstate 22222222-2222-4222-8222-222222222222]":             {Stdout: "shut off\n"},
+		"virsh [--connect qemu:///system domstate 33333333-3333-4333-8333-333333333333]":             {Stdout: "shut off\n"},
+		"virsh [--connect qemu:///system dominfo 11111111-1111-4111-8111-111111111111]":              {Stdout: "Name: k8s-1-domain\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+		"virsh [--connect qemu:///system dominfo 22222222-2222-4222-8222-222222222222]":              {Stdout: "Name: k8s-2-domain\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+		"virsh [--connect qemu:///system dominfo 33333333-3333-4333-8333-333333333333]":              {Stdout: "Name: k8s-3-domain\nCPU(s): 6\nMax memory: 8388608 KiB\n"},
+		"virsh [--connect qemu:///system domblklist 11111111-1111-4111-8111-111111111111 --details]": {Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/k8s-1.img\n"},
+		"virsh [--connect qemu:///system domblklist 22222222-2222-4222-8222-222222222222 --details]": {Stdout: "Type Device Target Source\n------------------------------------------------\nfile disk vda /var/lib/libvirt/images/k8s-2.img\nfile disk vdb /data/k8s-2-1.img\n"},
+		"vagrant [ssh-config k8s-1]":  {Stdout: "HostName 192.168.200.101\nPort 22\n"},
+		"vagrant [ssh-config k8s-2]":  {Stdout: "HostName 192.168.200.102\nPort 22\n"},
+		"vagrant [ssh k8s-1 -c true]": {Started: true, ExitCode: 0},
+		"vagrant [ssh k8s-2 -c true]": {Started: true, ExitCode: 255},
 		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {
 			Started: true, ExitCode: 0,
 			Stdout: `{"items":[{"metadata":{"name":"k8s-1","uid":"node-uid-1"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.200.101"}],"nodeInfo":{"bootID":"boot-k8s-1"}}},{"metadata":{"name":"k8s-9","uid":"extra-node"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`,
@@ -137,15 +137,69 @@ func TestServiceListAggregatesVagrantLibvirtAndKubernetes(t *testing.T) {
 	}
 }
 
+func TestServiceListBindsAllLibvirtObservationsToSystemURI(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	workspace := t.TempDir()
+	mustWriteID(t, workspace, "k8s-1", uuid)
+	kubeconfig := filepath.Join(workspace, "inventory", "sample", "artifacts", "admin.conf")
+	if err := os.MkdirAll(filepath.Dir(kubeconfig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kubeconfig, []byte("fixture"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Model the production non-root host exactly: the caller's default
+	// qemu:///session connection has no managed domains, while Vagrant's fixed
+	// qemu:///system connection contains the live machine.
+	fake := &fakeRunner{results: map[string]runner.Result{
+		"vagrant [status --machine-readable]":                                {Started: true, ExitCode: 0, Stdout: "1,k8s-1,state,running\n"},
+		"virsh [list --all --name]":                                          {Started: true, ExitCode: 0, Stdout: ""},
+		"virsh [--connect qemu:///system list --all --name]":                 {Started: true, ExitCode: 0, Stdout: "fixture_k8s-1\n"},
+		"virsh [--connect qemu:///system domuuid fixture_k8s-1]":             {Started: true, ExitCode: 0, Stdout: uuid + "\n"},
+		"virsh [--connect qemu:///system domstate " + uuid + "]":             {Started: true, ExitCode: 0, Stdout: "running\n"},
+		"virsh [--connect qemu:///system dominfo " + uuid + "]":              {Started: true, ExitCode: 0, Stdout: "Name: fixture_k8s-1\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+		"virsh [--connect qemu:///system domblklist " + uuid + " --details]": {Started: true, ExitCode: 0, Stdout: "Type Device Target Source\n"},
+		"vagrant [ssh-config k8s-1]":                                         {Started: true, ExitCode: 0, Stdout: "HostName 192.168.200.101\nPort 22\n"},
+		"vagrant [ssh k8s-1 -c true]":                                        {Started: true, ExitCode: 0},
+		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {
+			Started: true, ExitCode: 0,
+			Stdout: `{"items":[{"metadata":{"name":"k8s-1","uid":"node-uid-1"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.200.101"}],"nodeInfo":{"bootID":"boot-k8s-1"}}}]}`,
+		},
+	}, errors: map[string]error{
+		"virsh [domstate " + uuid + "]": errors.New("domain not found in qemu:///session"),
+	}}
+
+	list, err := NewService(fake).List(context.Background(), upmcontext.Deployment{
+		Workspace: workspace, Kubeconfig: kubeconfig, Managed: true,
+		MachineIDs: map[string]string{"k8s-1": uuid},
+	}, upmconfig.Config{Prefix: "k8s", NodeCount: 1, ControlPlaneCount: 1, EtcdCount: 1})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	machine, found := machineByName(list, "k8s-1")
+	if !found || machine.Health != "RUNNING_HEALTHY" || machine.Sources["libvirt"] != "observed" {
+		t.Fatalf("system libvirt machine=%#v found=%t listSources=%#v", machine, found, list.Sources)
+	}
+	if containsFindingCode(machine.Findings, "LIBVIRT_DOMAIN_STATE_UNAVAILABLE") {
+		t.Fatalf("system libvirt observation reported session-only failure: %#v", machine.Findings)
+	}
+	for _, command := range fake.commands {
+		if command.Executable == "virsh" && (len(command.Args) < 3 || command.Args[0] != "--connect" || command.Args[1] != "qemu:///system") {
+			t.Fatalf("virsh command did not bind Vagrant's system URI: %#v", command)
+		}
+	}
+}
+
 func TestReadLibvirtInventoryRecognizesOnlyKnownLegacyKubesprayDomainForm(t *testing.T) {
 	const legacyUUID = "11111111-1111-4111-8111-111111111111"
 	const separatedUUID = "22222222-2222-4222-8222-222222222222"
 	fake := &fakeRunner{results: map[string]runner.Result{
-		"virsh [list --all --name]": {
+		"virsh [--connect qemu:///system list --all --name]": {
 			Stdout: "kubesprayk8s-1\nfixture_k8s-2\nunrelatedk8s-3\n",
 		},
-		"virsh [domuuid kubesprayk8s-1]": {Stdout: legacyUUID + "\n"},
-		"virsh [domuuid fixture_k8s-2]":  {Stdout: separatedUUID + "\n"},
+		"virsh [--connect qemu:///system domuuid kubesprayk8s-1]": {Stdout: legacyUUID + "\n"},
+		"virsh [--connect qemu:///system domuuid fixture_k8s-2]":  {Stdout: separatedUUID + "\n"},
 	}}
 
 	domains, findings, available, err := NewService(fake).readLibvirtInventory(context.Background())
@@ -213,15 +267,15 @@ func TestServiceListStoppedMachineUsesFixedSSHUnavailableWitness(t *testing.T) {
 
 			probeKey := "vagrant [ssh k8s-3 -c true]"
 			fake := &fakeRunner{results: map[string]runner.Result{
-				"vagrant [status --machine-readable]":                         {Stdout: "1,k8s-3,state," + test.vagrantState + "\n"},
-				"virsh [list --all --name]":                                   {Stdout: "fixture_k8s-3\n"},
-				"virsh [domuuid fixture_k8s-3]":                               {Stdout: uuid + "\n"},
-				"virsh [domstate " + uuid + "]":                               {Stdout: test.libvirtState + "\n"},
-				"virsh [dominfo " + uuid + "]":                                {Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
-				"virsh [domblklist " + uuid + " --details]":                   {Stdout: "Type Device Target Source\n"},
-				"vagrant [ssh-config k8s-3]":                                  {Stdout: "HostName 192.168.200.103\nPort 22\n"},
-				probeKey:                                                      test.probeResult,
-				"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {Stdout: `{"items":[{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":true},"status":{"conditions":[{"type":"Ready","status":"False"}],"addresses":[{"type":"InternalIP","address":"192.168.200.103"}]}}]}`},
+				"vagrant [status --machine-readable]":                                {Stdout: "1,k8s-3,state," + test.vagrantState + "\n"},
+				"virsh [--connect qemu:///system list --all --name]":                 {Stdout: "fixture_k8s-3\n"},
+				"virsh [--connect qemu:///system domuuid fixture_k8s-3]":             {Stdout: uuid + "\n"},
+				"virsh [--connect qemu:///system domstate " + uuid + "]":             {Stdout: test.libvirtState + "\n"},
+				"virsh [--connect qemu:///system dominfo " + uuid + "]":              {Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+				"virsh [--connect qemu:///system domblklist " + uuid + " --details]": {Stdout: "Type Device Target Source\n"},
+				"vagrant [ssh-config k8s-3]":                                         {Stdout: "HostName 192.168.200.103\nPort 22\n"},
+				probeKey:                                                             test.probeResult,
+				"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]":        {Stdout: `{"items":[{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":true},"status":{"conditions":[{"type":"Ready","status":"False"}],"addresses":[{"type":"InternalIP","address":"192.168.200.103"}]}}]}`},
 			}, errors: map[string]error{probeKey: test.probeErr}}
 
 			list, err := NewService(fake).List(context.Background(), upmcontext.Deployment{
@@ -258,15 +312,15 @@ func TestServiceListCanonicalizesVagrantStoppedAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := &fakeRunner{results: map[string]runner.Result{
-		"vagrant [status --machine-readable]":                         {Stdout: "1,k8s-3,state,shutoff\n"},
-		"virsh [list --all --name]":                                   {Stdout: "fixture_k8s-3\n"},
-		"virsh [domuuid fixture_k8s-3]":                               {Stdout: uuid + "\n"},
-		"virsh [domstate " + uuid + "]":                               {Stdout: "shut off\n"},
-		"virsh [dominfo " + uuid + "]":                                {Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
-		"virsh [domblklist " + uuid + " --details]":                   {Stdout: "Type Device Target Source\n"},
-		"vagrant [ssh-config k8s-3]":                                  {},
-		"vagrant [ssh k8s-3 -c true]":                                 {Started: false, ExitCode: -1},
-		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {Started: true, ExitCode: 1, Stderr: "api unavailable"},
+		"vagrant [status --machine-readable]":                                {Stdout: "1,k8s-3,state,shutoff\n"},
+		"virsh [--connect qemu:///system list --all --name]":                 {Stdout: "fixture_k8s-3\n"},
+		"virsh [--connect qemu:///system domuuid fixture_k8s-3]":             {Stdout: uuid + "\n"},
+		"virsh [--connect qemu:///system domstate " + uuid + "]":             {Stdout: "shut off\n"},
+		"virsh [--connect qemu:///system dominfo " + uuid + "]":              {Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+		"virsh [--connect qemu:///system domblklist " + uuid + " --details]": {Stdout: "Type Device Target Source\n"},
+		"vagrant [ssh-config k8s-3]":                                         {},
+		"vagrant [ssh k8s-3 -c true]":                                        {Started: false, ExitCode: -1},
+		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]":        {Started: true, ExitCode: 1, Stderr: "api unavailable"},
 	}, errors: map[string]error{
 		"vagrant [ssh-config k8s-3]":                                  errors.New("vagrant ssh-config unavailable for stopped VM"),
 		"vagrant [ssh k8s-3 -c true]":                                 errors.New("vagrant ssh did not start"),
@@ -304,15 +358,15 @@ func TestServiceListSerializesConcurrentVagrantObservation(t *testing.T) {
 	}
 
 	fixture := &exclusiveVagrantRunner{results: map[string]runner.Result{
-		"vagrant [status --machine-readable]":                         {Started: true, ExitCode: 0, Stdout: "1,k8s-3,state,running\n"},
-		"virsh [list --all --name]":                                   {Started: true, ExitCode: 0, Stdout: "fixture_k8s-3\n"},
-		"virsh [domuuid fixture_k8s-3]":                               {Started: true, ExitCode: 0, Stdout: uuid + "\n"},
-		"virsh [domstate " + uuid + "]":                               {Started: true, ExitCode: 0, Stdout: "running\n"},
-		"virsh [dominfo " + uuid + "]":                                {Started: true, ExitCode: 0, Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
-		"virsh [domblklist " + uuid + " --details]":                   {Started: true, ExitCode: 0, Stdout: "Type Device Target Source\n"},
-		"vagrant [ssh-config k8s-3]":                                  {Started: true, ExitCode: 0, Stdout: "HostName 192.168.200.103\nPort 22\n"},
-		"vagrant [ssh k8s-3 -c true]":                                 {Started: true, ExitCode: 0},
-		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]": {Started: true, ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.200.103"}],"nodeInfo":{"bootID":"boot-k8s-3"}}}]}`},
+		"vagrant [status --machine-readable]":                                {Started: true, ExitCode: 0, Stdout: "1,k8s-3,state,running\n"},
+		"virsh [--connect qemu:///system list --all --name]":                 {Started: true, ExitCode: 0, Stdout: "fixture_k8s-3\n"},
+		"virsh [--connect qemu:///system domuuid fixture_k8s-3]":             {Started: true, ExitCode: 0, Stdout: uuid + "\n"},
+		"virsh [--connect qemu:///system domstate " + uuid + "]":             {Started: true, ExitCode: 0, Stdout: "running\n"},
+		"virsh [--connect qemu:///system dominfo " + uuid + "]":              {Started: true, ExitCode: 0, Stdout: "Name: fixture_k8s-3\nCPU(s): 4\nMax memory: 4194304 KiB\n"},
+		"virsh [--connect qemu:///system domblklist " + uuid + " --details]": {Started: true, ExitCode: 0, Stdout: "Type Device Target Source\n"},
+		"vagrant [ssh-config k8s-3]":                                         {Started: true, ExitCode: 0, Stdout: "HostName 192.168.200.103\nPort 22\n"},
+		"vagrant [ssh k8s-3 -c true]":                                        {Started: true, ExitCode: 0},
+		"kubectl [--kubeconfig " + kubeconfig + " get nodes -o json]":        {Started: true, ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.200.103"}],"nodeInfo":{"bootID":"boot-k8s-3"}}}]}`},
 	}}
 	service := NewService(fixture)
 	deployment := upmcontext.Deployment{Workspace: workspace, Kubeconfig: kubeconfig, Managed: true, MachineIDs: map[string]string{"k8s-3": uuid}}
@@ -486,8 +540,8 @@ func TestServiceListDoesNotTreatDestroyedVagrantPlaceholderAsMissingIdentity(t *
 		t.Fatal(err)
 	}
 	fake := &fakeRunner{results: map[string]runner.Result{
-		"vagrant [status --machine-readable]": {Stdout: "1,k8s-3,state,not_created\n"},
-		"virsh [list --all --name]":           {Stdout: ""},
+		"vagrant [status --machine-readable]":                {Stdout: "1,k8s-3,state,not_created\n"},
+		"virsh [--connect qemu:///system list --all --name]": {Stdout: ""},
 	}}
 
 	list, err := NewService(fake).List(context.Background(), upmcontext.Deployment{

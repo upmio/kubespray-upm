@@ -39,6 +39,22 @@ latestRun:
   readOnlyReport: /root/upmctl-test/reports/release-gate-readonly-20260724T153042Z
   hostSafeReport: /root/upmctl-test/reports/release-gate-host-safe-20260724T153820Z
   realEvidence:
+    releaseBinding:
+      releaseVersion: 0.1.1
+      testedSourceCommit: e0877856f278736d270e216d76bf1f6f9c76055f
+      testedBinaryVersion: 0.1.1-dev
+      testedBinarySha256: af71299f4db527070e9bef455f5bf728b327f0f9eb7ce0fb1fd15c8022b860bd
+      testRun: upmctl/doc/test-run-192.168.20.91-20260814-v0.1.1-candidate.md
+      platform: linux/amd64
+      validationTier: rocky9-e2e-candidate
+      status: VERIFIED_REAL_E2E
+      runtimePaths:
+        - upmctl/.go-version
+        - upmctl/go.mod
+        - upmctl/go.sum
+        - upmctl/cmd
+        - upmctl/internal
+        - upmctl/vendor
     testRun: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
     operationIds:
       nodeAdd: operation-800f7684cbf50600322f9f31486a7bb87980975b663878db96e38803371eb124
@@ -99,6 +115,29 @@ latestRun:
         kubernetes: UNCHANGED
       maintenanceBackup: /var/lib/upmctl/ci/maintenance/20260806-cd-preflight
     supplementalEvidence:
+      v011CandidateNewHost:
+        testRun: upmctl/doc/test-run-192.168.20.91-20260814-v0.1.1-candidate.md
+        host: 192.168.20.91
+        platform: linux/amd64
+        validationTier: rocky9-e2e-candidate
+        sourceCommit: e0877856f278736d270e216d76bf1f6f9c76055f
+        candidateSha256: af71299f4db527070e9bef455f5bf728b327f0f9eb7ce0fb1fd15c8022b860bd
+        operatorMode: non-root-human-local-tty
+        environmentId: env-newhost-91
+        scope: adopt-readonly-libvirt-system-uri-worker-restart
+        planId: plan-3a9733a5cbbb8ed638ed70ae82290de3dd24812999524f75d25aebf6429556d5
+        operationId: operation-a6d4a898955d1f5155c743a84c9a19c8a0f3058bc29f5d0056442cc192497609
+        operationStatus: SUCCEEDED
+        journalIntegrity: VALID
+        journalEntryCount: 23
+        finalHealth: 5-of-5-vms-and-nodes-healthy
+        verifyStatus: VERIFIED
+        reportComplete: true
+        reportDir: /home/upmops/upmctl-validation/candidates/e0877856f-20260814T0350Z/evidence/lifecycle-restart-k8s-3
+        evidenceManifestSha256: 84ff50d27c029ad62df7e0d264e5567bc9073e3b2af956b9f38c5118c39a0577
+        auditLog: /home/upmops/upmctl-validation/candidates/e0877856f-20260814T0350Z/evidence/runtime-lifecycle.jsonl
+        auditLogSha256: e107d40083f40db55aa1c72cdb4a6b432868865f1e35853ab5b46de7fc49feba
+        releaseStatus: supplemental-v0.1.1-candidate-real-e2e
       vmLifecycleTestAuto:
         testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-vm-lifecycle-testauto.md
         reportDir: /root/upmctl-test/reports/continue-g4-20260803

@@ -4,14 +4,25 @@ set -eu
 script_dir=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
 deploy="$script_dir/../ci/deploy-test-artifact.sh"
 cd_suite="$script_dir/cd-real-environment.sh"
+host_safe_suite="$script_dir/host-safe-cli-coverage.sh"
+overall_suite="$script_dir/overall-readonly-integration.sh"
+environment_validator="$script_dir/../validate-test-environment.sh"
 fail() {
 	echo "test_cd_scripts: $*" >&2
 	exit 1
 }
-sh -n "$deploy" "$cd_suite"
+sh -n "$deploy" "$cd_suite" "$host_safe_suite" "$overall_suite" "$environment_validator"
+for script in "$cd_suite" "$host_safe_suite" "$overall_suite" "$environment_validator"; do
+	if grep -E 'virsh[[:space:]]+(uri|list|domuuid|domstate|dominfo|domblklist)([[:space:]]|$)' "$script" >/dev/null; then
+		fail "libvirt observation is missing explicit qemu:///system URI: $script"
+	fi
+done
 
 temp=$(mktemp -d "/tmp/upmctl-cd-scripts.XXXXXX")
 trap 'rm -rf "$temp"' EXIT HUP INT TERM
+dependency_calls=$temp/dependency-calls
+: >"$dependency_calls"
+export FAKE_CALLS=$dependency_calls
 bin_dir=$temp/bin
 mkdir -p "$bin_dir"
 commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -91,11 +102,13 @@ esac
 EOF
 cat >"$bin_dir/virsh" <<'EOF'
 #!/bin/sh
-case "$1" in
-uri) echo qemu:///system ;;
-list) echo fixture_k8s-3 ;;
-domuuid) echo 33333333-3333-4333-8333-333333333333 ;;
-domstate) echo running ;;
+set -eu
+printf 'virsh:%s\n' "$*" >>"$FAKE_CALLS"
+case "$*" in
+'--connect qemu:///system uri') echo qemu:///system ;;
+'--connect qemu:///system list --all --name') echo fixture_k8s-3 ;;
+'--connect qemu:///system domuuid fixture_k8s-3') echo 33333333-3333-4333-8333-333333333333 ;;
+'--connect qemu:///system domstate fixture_k8s-3') echo running ;;
 *) exit 2 ;;
 esac
 EOF
@@ -129,5 +142,12 @@ grep -F '"requestId": "cd-1-version"' "$cd_report/commands/candidate-version.jso
 grep -F '"requestId": "cd-1-capabilities"' "$cd_report/commands/candidate-capabilities.json" >/dev/null || fail "capabilities request id was not expanded"
 grep -F 'control-state.sha256	UNCHANGED' "$cd_report/snapshot-comparison.tsv" >/dev/null || fail "control state changed"
 grep -F 'Verdict: **PASS**' "$cd_report/cd-report.md" >/dev/null || fail "CD report verdict missing"
+for expected in \
+	'virsh:--connect qemu:///system uri' \
+	'virsh:--connect qemu:///system list --all --name' \
+	'virsh:--connect qemu:///system domuuid fixture_k8s-3' \
+	'virsh:--connect qemu:///system domstate fixture_k8s-3'; do
+	grep -F "$expected" "$dependency_calls" >/dev/null || fail "CD suite omitted fixed libvirt URI call: $expected"
+done
 
 echo "CD script fixture tests passed"

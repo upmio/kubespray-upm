@@ -898,7 +898,7 @@ func eligibleApplyFixture(t *testing.T, target string) (string, upmplan.Plan, ap
 	fixture := newPlanFixtureRunner(kubeconfig)
 	if target == "k8s-1" {
 		fixture.results["vagrant [status --machine-readable]"] = runner.Result{Stdout: "1,k8s-1,state,poweroff\n2,k8s-2,state,running\n3,k8s-3,state,running\n"}
-		fixture.results["virsh [domstate 11111111-1111-4111-8111-111111111111]"] = runner.Result{Stdout: "shut off\n"}
+		fixture.results["virsh [--connect qemu:///system domstate 11111111-1111-4111-8111-111111111111]"] = runner.Result{Stdout: "shut off\n"}
 	}
 	fixture.results["kubectl [--kubeconfig "+kubeconfig+" get nodes -o json]"] = runner.Result{Stdout: `{"items":[{"metadata":{"name":"k8s-1","uid":"node-uid-1"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"` + readyFor(target, "k8s-1") + `"}],"addresses":[{"type":"InternalIP","address":"192.168.100.101"}]}},{"metadata":{"name":"k8s-2","uid":"node-uid-2"},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"192.168.100.102"}]}},{"metadata":{"name":"k8s-3","uid":"node-uid-3"},"spec":{"unschedulable":true},"status":{"conditions":[{"type":"Ready","status":"` + readyFor(target, "k8s-3") + `"}],"addresses":[{"type":"InternalIP","address":"192.168.100.103"}]}}]}`}
 	createdAt := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)

@@ -168,6 +168,16 @@ for target in darwin_arm64 linux_amd64 linux_arm64; do
 		[ "$#" -eq 1 ] && [ -f "$1" ] || { echo "installer did not preserve exactly one backup" >&2; exit 1; }
 		"$prefix/bin/upmctl" version | grep -F "Version:  $version" >/dev/null
 
+		audit_cwd="$temp/package-audit-cwd"
+		mkdir "$audit_cwd"
+		(
+			cd "$audit_cwd"
+			UPMCTL_BIN="$root/upmctl" "$root/scripts/audit-cli-contract.sh" >/dev/null
+		) || {
+			echo "packaged CLI audit failed outside the repository in $archive" >&2
+			exit 1
+		}
+
 		mkdir "$temp/real-prefix"
 		ln -s "$temp/real-prefix" "$temp/symlink-prefix"
 		if "$root/install.sh" --prefix "$temp/symlink-prefix" >/dev/null 2>&1; then

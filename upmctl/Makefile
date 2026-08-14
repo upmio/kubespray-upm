@@ -62,11 +62,13 @@ test-release-gate-docs:
 	./scripts/tests/test-release-gate-docs.sh
 
 release-gate-status:
-	./scripts/tests/evaluate-release-gate.sh
+	./scripts/tests/evaluate-release-gate.sh $(if $(filter 1 true yes,$(REQUIRE_COMPLETE)),--require-complete) \
+		--expected-version '$(if $(CI_COMMIT_TAG),$(patsubst upmctl-v%,%,$(CI_COMMIT_TAG)),0.1.1)' \
+		--expected-commit '$(if $(CI_COMMIT_SHA),$(CI_COMMIT_SHA),$(shell git rev-parse HEAD))'
 
 test-cli-audit: build
-	sh -n ./scripts/tests/audit-cli-contract.sh ./scripts/tests/host-safe-cli-coverage.sh
-	UPMCTL_BIN='$(abspath $(BINARY))' ./scripts/tests/audit-cli-contract.sh
+	sh -n ./scripts/tests/audit-cli-contract.sh ./scripts/tests/test_audit_cli_contract.sh ./scripts/tests/host-safe-cli-coverage.sh
+	UPMCTL_BIN='$(abspath $(BINARY))' ./scripts/tests/test_audit_cli_contract.sh
 
 toolchain-check:
 	./scripts/check-go-toolchain.sh

@@ -1,8 +1,9 @@
 # Project-specific CI for upmctl.
 #
-# GitLab is configured to load this file instead of the Kubespray upstream
-# pipeline.  Jobs use a dedicated shell runner tagged `upmctl-test`; no Docker
-# socket or privileged executor is required.
+# The project loads .gitlab/ci/dispatcher.yml, which conditionally includes
+# this file instead of the Kubespray upstream pipeline. Jobs use a dedicated
+# shell runner tagged `upmctl-test`; no Docker socket or privileged executor
+# is required.
 
 stages:
   - verify
@@ -53,8 +54,7 @@ go-vet:
 cli-contract:
   stage: verify
   script:
-    - make build
-    - UPMCTL_BIN="$CI_PROJECT_DIR/upmctl/bin/upmctl" ./scripts/tests/audit-cli-contract.sh
+    - make test-cli-audit
 
 delivery-fixtures:
   stage: verify
@@ -64,7 +64,7 @@ delivery-fixtures:
 release-gate-status:
   stage: verify
   script:
-    - make release-gate-status
+    - make release-gate-status REQUIRE_COMPLETE=1
 
 skill-static-contract:
   stage: verify
@@ -120,6 +120,8 @@ release-candidate:
 # token or release secret is required.
 gitlab-release:
   stage: release
+  variables:
+    GIT_DEPTH: "0"
   interruptible: false
   resource_group: "upmctl-release-${CI_COMMIT_TAG}"
   needs:
@@ -140,6 +142,8 @@ gitlab-release:
     - job: skill-static-contract
       artifacts: false
   script:
+    - git fetch --no-tags origin "$CI_DEFAULT_BRANCH"
+    - git merge-base --is-ancestor "$CI_COMMIT_SHA" FETCH_HEAD
     - version="${CI_COMMIT_TAG#upmctl-v}"
     - test "$CI_COMMIT_TAG" != "$version"
     - test -n "$version"
