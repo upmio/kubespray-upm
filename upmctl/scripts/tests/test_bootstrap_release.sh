@@ -83,6 +83,54 @@ fi
 
 echo "bootstrap release builder test passed"
 
+symlink_dist="$temp/symlink-dist"
+outside_stage="$temp/outside-stage"
+mkdir -p "$symlink_dist" "$outside_stage"
+printf '%s\n' "must-survive" >"$outside_stage/sentinel"
+ln -s "$outside_stage" "$symlink_dist/.stage"
+if "$project_dir/scripts/build-bootstrap-release.sh" \
+	"$version" "$commit" "$build_date" "$epoch" "$symlink_dist" \
+	>"$temp/symlink-stage.stdout" 2>"$temp/symlink-stage.stderr"; then
+	echo "bootstrap builder accepted a symbolic-link staging parent" >&2
+	exit 1
+fi
+[ -L "$symlink_dist/.stage" ] || {
+	echo "bootstrap builder modified the symbolic-link staging parent" >&2
+	exit 1
+}
+[ "$(cat "$outside_stage/sentinel")" = "must-survive" ] || {
+	echo "bootstrap builder modified data outside the distribution directory" >&2
+	exit 1
+}
+grep -F "release staging parent must be a real directory:" \
+	"$temp/symlink-stage.stderr" >/dev/null || {
+	echo "bootstrap builder did not report the symbolic-link staging guard" >&2
+	exit 1
+}
+
+echo "bootstrap release symlink staging guard test passed"
+
+nondirectory_dist="$temp/nondirectory-dist"
+mkdir -p "$nondirectory_dist"
+printf '%s\n' "must-survive" >"$nondirectory_dist/.stage"
+if "$project_dir/scripts/build-bootstrap-release.sh" \
+	"$version" "$commit" "$build_date" "$epoch" "$nondirectory_dist" \
+	>"$temp/nondirectory-stage.stdout" 2>"$temp/nondirectory-stage.stderr"; then
+	echo "bootstrap builder accepted a non-directory staging parent" >&2
+	exit 1
+fi
+[ "$(cat "$nondirectory_dist/.stage")" = "must-survive" ] || {
+	echo "bootstrap builder modified the non-directory staging parent" >&2
+	exit 1
+}
+grep -F "release staging parent must be a real directory:" \
+	"$temp/nondirectory-stage.stderr" >/dev/null || {
+	echo "bootstrap builder did not report the non-directory staging guard" >&2
+	exit 1
+}
+
+echo "bootstrap release non-directory staging guard test passed"
+
 make_dist="$temp/make-dist"
 make -C "$project_dir" release-bootstrap \
 	VERSION="$version" GIT_COMMIT="$commit" BUILD_DATE="$build_date" \

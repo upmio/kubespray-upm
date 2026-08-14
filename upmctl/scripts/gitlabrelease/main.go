@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,6 +30,7 @@ const (
 )
 
 type assetLink struct {
+	ID       int    `json:"id,omitempty"`
 	Name     string `json:"name"`
 	URL      string `json:"url"`
 	LinkType string `json:"link_type,omitempty"`
@@ -46,11 +48,11 @@ type release struct {
 }
 
 type releaseRequest struct {
-	Name        string        `json:"name,omitempty"`
-	TagName     string        `json:"tag_name,omitempty"`
-	Ref         string        `json:"ref,omitempty"`
-	Description string        `json:"description,omitempty"`
-	Assets      releaseAssets `json:"assets,omitempty"`
+	Name        string         `json:"name,omitempty"`
+	TagName     string         `json:"tag_name,omitempty"`
+	Ref         string         `json:"ref,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Assets      *releaseAssets `json:"assets,omitempty"`
 }
 
 type publisher struct {
@@ -277,12 +279,38 @@ func (p *publisher) reconcileRelease(tag, version, generatedDescription string, 
 			TagName:     tag,
 			Ref:         tag,
 			Description: generatedDescription,
-			Assets:      releaseAssets{Links: links},
+			Assets:      &releaseAssets{Links: links},
 		}
 		return p.sendRelease(http.MethodPost, p.releasesURL(), payload, http.StatusCreated, http.StatusOK)
 	}
 
-	merged := mergeLinks(existing.Assets.Links, links)
+	matched := make(map[string]struct{}, len(links))
+	desiredByName := make(map[string]assetLink, len(links))
+	for _, link := range links {
+		desiredByName[link.Name] = link
+	}
+	for _, current := range existing.Assets.Links {
+		desired, ok := desiredByName[current.Name]
+		if ok && sameReleaseLink(current, desired) {
+			matched[current.Name] = struct{}{}
+			continue
+		}
+		if current.ID <= 0 {
+			return fmt.Errorf("existing release link %q has no valid ID", current.Name)
+		}
+		if err := p.deleteReleaseLink(tag, current.ID); err != nil {
+			return fmt.Errorf("delete release link %q: %w", current.Name, err)
+		}
+	}
+	for _, desired := range links {
+		if _, ok := matched[desired.Name]; ok {
+			continue
+		}
+		if err := p.createReleaseLink(tag, desired); err != nil {
+			return fmt.Errorf("create release link %q: %w", desired.Name, err)
+		}
+	}
+
 	name := existing.Name
 	if name == "" {
 		name = productName + " v" + version
@@ -291,8 +319,82 @@ func (p *publisher) reconcileRelease(tag, version, generatedDescription string, 
 	if description == "" {
 		description = generatedDescription
 	}
-	payload := releaseRequest{Name: name, Description: description, Assets: releaseAssets{Links: merged}}
-	return p.sendRelease(http.MethodPut, p.releaseURL(tag), payload, http.StatusOK)
+	payload := releaseRequest{Name: name, Description: description}
+	if err := p.sendRelease(http.MethodPut, p.releaseURL(tag), payload, http.StatusOK); err != nil {
+		return err
+	}
+	updated, found, err := p.getRelease(tag)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("release disappeared during link verification")
+	}
+	if !sameReleaseLinks(updated.Assets.Links, links) {
+		return fmt.Errorf("release link postcondition failed: found %d links, expected %d", len(updated.Assets.Links), len(links))
+	}
+	return nil
+}
+
+func sameReleaseLink(current, desired assetLink) bool {
+	return current.Name == desired.Name && current.URL == desired.URL && current.LinkType == desired.LinkType
+}
+
+func sameReleaseLinks(current, desired []assetLink) bool {
+	if len(current) != len(desired) {
+		return false
+	}
+	byName := make(map[string]assetLink, len(current))
+	for _, link := range current {
+		if _, duplicate := byName[link.Name]; duplicate {
+			return false
+		}
+		byName[link.Name] = link
+	}
+	for _, link := range desired {
+		actual, ok := byName[link.Name]
+		if !ok || !sameReleaseLink(actual, link) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *publisher) createReleaseLink(tag string, link assetLink) error {
+	link.ID = 0
+	body, err := json.Marshal(link)
+	if err != nil {
+		return err
+	}
+	req, err := p.newRequest(http.MethodPost, p.releaseLinksURL(tag), strings.NewReader(string(body)), "application/json")
+	if err != nil {
+		return err
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GitLab Release Links API: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
+	}
+	return nil
+}
+
+func (p *publisher) deleteReleaseLink(tag string, linkID int) error {
+	req, err := p.newRequest(http.MethodDelete, p.releaseLinkURL(tag, linkID), nil, "")
+	if err != nil {
+		return err
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("GitLab Release Links API: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
+	}
+	return nil
 }
 
 func (p *publisher) getRelease(tag string) (release, bool, error) {
@@ -356,26 +458,16 @@ func (p *publisher) releaseURL(tag string) string {
 	return p.releasesURL() + "/" + url.PathEscape(tag)
 }
 
-func (p *publisher) releasesURL() string {
-	return fmt.Sprintf("%s/projects/%s/releases", p.apiBase, url.PathEscape(p.projectID))
+func (p *publisher) releaseLinksURL(tag string) string {
+	return p.releaseURL(tag) + "/assets/links"
 }
 
-func mergeLinks(existing, desired []assetLink) []assetLink {
-	byName := make(map[string]assetLink, len(existing)+len(desired))
-	for _, link := range existing {
-		if link.Name != "" {
-			byName[link.Name] = link
-		}
-	}
-	for _, link := range desired {
-		byName[link.Name] = link
-	}
-	merged := make([]assetLink, 0, len(byName))
-	for _, link := range byName {
-		merged = append(merged, link)
-	}
-	sort.Slice(merged, func(i, j int) bool { return merged[i].Name < merged[j].Name })
-	return merged
+func (p *publisher) releaseLinkURL(tag string, linkID int) string {
+	return p.releaseLinksURL(tag) + "/" + strconv.Itoa(linkID)
+}
+
+func (p *publisher) releasesURL() string {
+	return fmt.Sprintf("%s/projects/%s/releases", p.apiBase, url.PathEscape(p.projectID))
 }
 
 func loadChecksums(path string) ([]checksumEntry, error) {

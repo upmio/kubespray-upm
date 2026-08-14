@@ -51,7 +51,7 @@ case "${1:-}" in
 		;;
 	commit)
 		commit=$(git_value rev-parse HEAD)
-		if [ -n "$commit" ] && [ -n "$(git_value status --porcelain -- upmctl LICENSE)" ]; then
+		if [ -n "$commit" ] && [ -n "$(git_value status --porcelain -- upmctl vagrant_setup_scripts LICENSE)" ]; then
 			commit=$commit-dirty
 		fi
 		printf '%s\n' "${commit:-unknown}"

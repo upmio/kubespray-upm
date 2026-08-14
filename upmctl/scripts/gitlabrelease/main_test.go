@@ -27,21 +27,6 @@ func testResponse(status int, body string) *http.Response {
 	}
 }
 
-func TestMergeLinksReplacesByNameAndSorts(t *testing.T) {
-	got := mergeLinks(
-		[]assetLink{{Name: "SHA256SUMS", URL: "old"}, {Name: "README", URL: "readme"}},
-		[]assetLink{{Name: "SHA256SUMS", URL: "new", LinkType: "package"}, {Name: "linux", URL: "linux"}},
-	)
-	want := []assetLink{
-		{Name: "README", URL: "readme"},
-		{Name: "SHA256SUMS", URL: "new", LinkType: "package"},
-		{Name: "linux", URL: "linux"},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("mergeLinks() = %#v, want %#v", got, want)
-	}
-}
-
 func TestLoadAndVerifyChecksums(t *testing.T) {
 	dir := t.TempDir()
 	content := []byte("release asset\n")
@@ -139,7 +124,7 @@ func TestPublisherUploadsAndCreatesRelease(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Errorf("decode release payload: %v", err)
 			}
-			if payload.TagName != "upmctl-v0.1.0" || len(payload.Assets.Links) != 1 || payload.Assets.Links[0].Name != assetName {
+			if payload.TagName != "upmctl-v0.1.0" || payload.Assets == nil || len(payload.Assets.Links) != 1 || payload.Assets.Links[0].Name != assetName {
 				t.Errorf("unexpected release payload: %#v", payload)
 			}
 			created = true
@@ -188,14 +173,32 @@ func TestPackageDigestRejectsRedirect(t *testing.T) {
 	}
 }
 
-func TestReconcileExistingReleasePreservesDescriptionAndMergesLinks(t *testing.T) {
+func TestReconcileExistingReleasePreservesDescriptionAndReplacesAllLinks(t *testing.T) {
 	var updated releaseRequest
+	getCount := 0
+	deleted := make(map[string]bool)
+	created := make(map[string]bool)
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch r.Method {
-		case http.MethodGet:
-			body := `{"name":"existing","tag_name":"upmctl-v0.1.1","description":"signed notes","assets":{"links":[{"name":"README","url":"https://example.test/readme"}]}}`
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/upmctl-v0.1.2"):
+			getCount++
+			if getCount == 1 {
+				body := `{"name":"existing","tag_name":"upmctl-v0.1.2","description":"signed notes","assets":{"links":[{"id":1,"name":"README","url":"https://example.test/readme","link_type":"other"},{"id":2,"name":"upmctl_0.1.1_linux_amd64.tar.gz","url":"https://example.test/old","link_type":"package"},{"id":3,"name":"SHA256SUMS","url":"https://example.test/0.1.2/SHA256SUMS","link_type":"package"}]}}`
+				return testResponse(http.StatusOK, body), nil
+			}
+			body := `{"name":"existing","tag_name":"upmctl-v0.1.2","description":"signed notes","assets":{"links":[{"id":3,"name":"SHA256SUMS","url":"https://example.test/0.1.2/SHA256SUMS","link_type":"package"},{"id":4,"name":"kubespray-upm-bootstrap_0.1.2_linux_amd64.tar.gz","url":"https://example.test/0.1.2/bootstrap","link_type":"package"},{"id":5,"name":"upmctl_0.1.2_darwin_arm64.tar.gz","url":"https://example.test/0.1.2/darwin","link_type":"package"},{"id":6,"name":"upmctl_0.1.2_linux_amd64.tar.gz","url":"https://example.test/0.1.2/linux-amd64","link_type":"package"},{"id":7,"name":"upmctl_0.1.2_linux_arm64.tar.gz","url":"https://example.test/0.1.2/linux-arm64","link_type":"package"}]}}`
 			return testResponse(http.StatusOK, body), nil
-		case http.MethodPut:
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/assets/links/"):
+			deleted[filepath.Base(r.URL.Path)] = true
+			return testResponse(http.StatusNoContent, ""), nil
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/assets/links"):
+			var link assetLink
+			if err := json.NewDecoder(r.Body).Decode(&link); err != nil {
+				t.Fatalf("decode link create: %v", err)
+			}
+			created[link.Name] = true
+			return testResponse(http.StatusCreated, ""), nil
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/releases/upmctl-v0.1.2"):
 			if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
 				t.Fatalf("decode update: %v", err)
 			}
@@ -205,12 +208,36 @@ func TestReconcileExistingReleasePreservesDescriptionAndMergesLinks(t *testing.T
 		}
 	})}
 	p := &publisher{apiBase: "https://gitlab.example.test/api/v4", projectID: "42", token: "secret", client: client}
-	desired := []assetLink{{Name: "SHA256SUMS", URL: "https://example.test/SHA256SUMS"}}
-	if err := p.reconcileRelease("upmctl-v0.1.1", "0.1.1", "generated", desired); err != nil {
+	desired := []assetLink{
+		{Name: "SHA256SUMS", URL: "https://example.test/0.1.2/SHA256SUMS", LinkType: "package"},
+		{Name: "kubespray-upm-bootstrap_0.1.2_linux_amd64.tar.gz", URL: "https://example.test/0.1.2/bootstrap", LinkType: "package"},
+		{Name: "upmctl_0.1.2_darwin_arm64.tar.gz", URL: "https://example.test/0.1.2/darwin", LinkType: "package"},
+		{Name: "upmctl_0.1.2_linux_amd64.tar.gz", URL: "https://example.test/0.1.2/linux-amd64", LinkType: "package"},
+		{Name: "upmctl_0.1.2_linux_arm64.tar.gz", URL: "https://example.test/0.1.2/linux-arm64", LinkType: "package"},
+	}
+	if err := p.reconcileRelease("upmctl-v0.1.2", "0.1.2", "generated", desired); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Name != "existing" || updated.Description != "signed notes" || len(updated.Assets.Links) != 2 {
+	if updated.Name != "existing" || updated.Description != "signed notes" {
 		t.Fatalf("unexpected release update: %#v", updated)
+	}
+	if updated.Assets != nil {
+		t.Fatalf("release update must not send unsupported assets.links: %#v", updated.Assets.Links)
+	}
+	if !reflect.DeepEqual(deleted, map[string]bool{"1": true, "2": true}) {
+		t.Fatalf("deleted links = %#v, want stale link IDs 1 and 2", deleted)
+	}
+	wantCreated := map[string]bool{
+		"kubespray-upm-bootstrap_0.1.2_linux_amd64.tar.gz": true,
+		"upmctl_0.1.2_darwin_arm64.tar.gz":                 true,
+		"upmctl_0.1.2_linux_amd64.tar.gz":                  true,
+		"upmctl_0.1.2_linux_arm64.tar.gz":                  true,
+	}
+	if !reflect.DeepEqual(created, wantCreated) {
+		t.Fatalf("created links = %#v, want %#v", created, wantCreated)
+	}
+	if getCount != 2 {
+		t.Fatalf("release GET count = %d, want initial read and final verification", getCount)
 	}
 }
 

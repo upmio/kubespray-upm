@@ -57,12 +57,72 @@ case "$complete_command" in
 esac
 
 fixture_dir=$(mktemp -d)
-trap 'rm -rf "$fixture_dir"' EXIT HUP INT TERM
-ruby - "$project_dir/doc/release-test-catalog.yaml" "$fixture_dir" <<'RUBY'
+fixture_test_run=$(mktemp "$project_dir/doc/.release-gate-fixture.XXXXXX")
+trap 'rm -rf "$fixture_dir"; rm -f "$fixture_test_run"' EXIT HUP INT TERM
+expected_commit=$(git -C "$project_dir/.." rev-parse HEAD)
+test_run_rel="upmctl/doc/$(basename "$fixture_test_run")"
+ruby - "$fixture_dir" "$expected_commit" "$test_run_rel" "$fixture_test_run" <<'RUBY'
 require "yaml"
 
-catalog = YAML.load_file(ARGV.fetch(0))
-fixture_dir = ARGV.fetch(1)
+fixture_dir = ARGV.fetch(0)
+expected_commit = ARGV.fetch(1)
+test_run_rel = ARGV.fetch(2)
+test_run_path = ARGV.fetch(3)
+tested_sha = "a" * 64
+catalog = {
+  "policy" => {
+    "passRequires" => %w[
+      localEvidence
+      matchingScopeRealEvidence
+      noUnexplainedSnapshotChange
+      noSecretsInCommittedArtifacts
+    ],
+  },
+  "latestRun" => {
+    "runId" => "release-gate-fixture-v0.1.2",
+    "verdict" => "PASS",
+    "groupStatus" => {
+      "G0" => "VERIFIED_READ_ONLY",
+      "G1" => "VERIFIED_READ_ONLY",
+      "G2" => "VERIFIED_READ_ONLY",
+      "G3" => "VERIFIED_READ_ONLY",
+      "G4" => "VERIFIED_REAL_E2E",
+      "G5" => "VERIFIED_REAL_E2E",
+      "G6" => "VERIFIED_REAL_E2E",
+      "G7" => "VERIFIED_READ_ONLY",
+      "G8" => "REFUSAL_ONLY",
+    },
+    "realEvidence" => {
+      "releaseBinding" => {
+        "releaseVersion" => "0.1.2",
+        "testedBinaryVersion" => "0.1.2",
+        "testedBinarySha256" => tested_sha,
+        "testedSourceCommit" => expected_commit,
+        "testRun" => test_run_rel,
+        "platform" => "linux/amd64",
+        "validationTier" => "rocky9-e2e-candidate",
+        "status" => "VERIFIED_REAL_E2E",
+        "runtimePaths" => %w[
+          upmctl/.go-version
+          upmctl/go.mod
+          upmctl/go.sum
+          upmctl/cmd
+          upmctl/internal
+          upmctl/vendor
+          vagrant_setup_scripts/libvirt_kubespray_setup.sh
+          vagrant_setup_scripts/upm_setup.sh
+          vagrant_setup_scripts/Vagrantfile
+          vagrant_setup_scripts/vagrant-config
+        ],
+      },
+    },
+  },
+}
+File.write(
+  test_run_path,
+  "version=0.1.2\nsha256=#{tested_sha}\ncommit=#{expected_commit}\n",
+)
+File.write(File.join(fixture_dir, "passing.yaml"), YAML.dump(catalog))
 mutations = {
   "blocked" => lambda do |value|
     value.fetch("latestRun")["verdict"] = "NOT_RELEASE_READY"
@@ -104,7 +164,10 @@ mutations.each do |name, mutate|
 end
 RUBY
 
-expected_commit=$(git -C "$project_dir/.." rev-parse HEAD)
+"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+	--catalog "$fixture_dir/passing.yaml" --require-complete \
+	--expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null
+
 for case_name in blocked unknown-status missing-group empty-statuses \
 	missing-real-evidence missing-tested-version missing-tested-sha \
 	missing-tested-commit missing-policy-requirement runtime-drift; do
@@ -120,9 +183,9 @@ for case_name in blocked unknown-status missing-group empty-statuses \
 	}
 done
 
-"$project_dir/scripts/tests/evaluate-release-gate.sh" \
-	--require-complete --expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null
 CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG=upmctl-v0.1.2 \
-	"$project_dir/scripts/tests/evaluate-release-gate.sh" --require-complete >/dev/null
+	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+		--catalog "$fixture_dir/passing.yaml" --require-complete >/dev/null
 CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG= UPMCTL_RELEASE_VERSION=0.1.2 \
-	"$project_dir/scripts/tests/evaluate-release-gate.sh" --require-complete >/dev/null
+	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+		--catalog "$fixture_dir/passing.yaml" --require-complete >/dev/null

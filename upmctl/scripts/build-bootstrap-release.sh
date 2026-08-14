@@ -39,6 +39,10 @@ stage_parent="$dist_dir_abs/.stage"
 stage="$stage_parent/$package_name"
 archive="$dist_dir_abs/$package_name.tar.gz"
 
+if [ -L "$stage_parent" ] || { [ -e "$stage_parent" ] && [ ! -d "$stage_parent" ]; }; then
+	echo "release staging parent must be a real directory: $stage_parent" >&2
+	exit 1
+fi
 rm -rf "$stage"
 mkdir -p "$stage/tests" "$stage/vagrant-config"
 for file in README.md README_libvirt.md Vagrantfile containerd-example.yml \
