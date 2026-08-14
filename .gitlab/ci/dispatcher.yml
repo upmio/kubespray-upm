@@ -46,4 +46,6 @@ bootstrap-shell:
     - bash vagrant_setup_scripts/tests/test_ci_dispatcher.sh
     - bash -n vagrant_setup_scripts/libvirt_kubespray_setup.sh
     - bash -n vagrant_setup_scripts/tests/test_network_wizard.sh
+    - bash -n vagrant_setup_scripts/tests/test_kubespray_core_integration.sh
     - bash vagrant_setup_scripts/tests/test_network_wizard.sh
+    - bash vagrant_setup_scripts/tests/test_kubespray_core_integration.sh

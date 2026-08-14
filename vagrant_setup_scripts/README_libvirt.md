@@ -416,11 +416,13 @@ NAT 模式下，LB 地址通常只对宿主机及 libvirt 网络可达。需要�
 bash -n vagrant_setup_scripts/libvirt_kubespray_setup.sh
 shellcheck --severity=error \
   vagrant_setup_scripts/libvirt_kubespray_setup.sh \
-  vagrant_setup_scripts/tests/test_network_wizard.sh
-bash vagrant_setup_scripts/tests/test_network_wizard.sh
+  vagrant_setup_scripts/tests/test_network_wizard.sh \
+  vagrant_setup_scripts/tests/test_kubespray_core_integration.sh
+make -C upmctl test-legacy
 ```
 
-该测试覆盖网络选择、CIDR/LB校验、已有集群保护、资源门禁和配置回读；真实虚拟化及外部访问仍必须使用下面的集成场景验证。
+向导自测覆盖网络选择、CIDR/LB校验、已有集群保护、资源门禁和配置回读；独立仓库集成测试验证
+Kubespray core 的 containerd 代理环境。真实虚拟化及外部访问仍必须使用下面的集成场景验证。
 
 | 场景 | 关键预期 |
 | --- | --- |

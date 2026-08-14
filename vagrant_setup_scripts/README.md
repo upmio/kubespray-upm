@@ -281,11 +281,13 @@ UPM Platform 默认通过 `<节点IP>:32010/upm-ui/#/login` 访问，默认用�
 bash -n vagrant_setup_scripts/libvirt_kubespray_setup.sh
 shellcheck --severity=error \
   vagrant_setup_scripts/libvirt_kubespray_setup.sh \
-  vagrant_setup_scripts/tests/test_network_wizard.sh
-bash vagrant_setup_scripts/tests/test_network_wizard.sh
+  vagrant_setup_scripts/tests/test_network_wizard.sh \
+  vagrant_setup_scripts/tests/test_kubespray_core_integration.sh
+make -C upmctl test-legacy
 ```
 
-这些测试覆盖参数、向导、资源门禁和配置生成，但不能代替真实 libvirt、Cilium 和 LoadBalancer 部署。
+向导自测覆盖参数、向导、资源门禁和配置生成；独立仓库集成测试验证 Kubespray core 的 containerd
+代理环境。它们不能代替真实 libvirt、Cilium 和 LoadBalancer 部署。
 
 ```bash
 # 宿主机部署日志
