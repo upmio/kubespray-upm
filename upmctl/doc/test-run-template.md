@@ -17,6 +17,27 @@
 | maintenanceWindow | `yes/no` |
 | sourceBranchOrTag | `填写` |
 
+## Linux amd64 发布 archive 绑定
+
+以下 8 行是 release-gate evaluator 读取的机器可验证证据。值不得填写解包后的
+`upmctl` 二进制摘要；两个 `Sha256` 都必须来自同一批候选制品顶层
+`SHA256SUMS`，并分别对应完整的 upmctl archive 和 bootstrap companion archive。
+
+```text
+upmctlLinuxAmd64Archive: upmctl_<version>_linux_amd64.tar.gz
+upmctlLinuxAmd64Version: <version>
+upmctlLinuxAmd64Sha256: <64 lowercase hex>
+upmctlLinuxAmd64Commit: <40 lowercase hex>
+bootstrapLinuxAmd64Archive: kubespray-upm-bootstrap_<version>_linux_amd64.tar.gz
+bootstrapLinuxAmd64Version: <version>
+bootstrapLinuxAmd64Sha256: <64 lowercase hex>
+bootstrapLinuxAmd64Commit: <40 lowercase hex>
+```
+
+evaluator 同时要求 catalog、上述标记、顶层 `SHA256SUMS` 和两个 archive 的实际
+字节摘要完全一致；只复制 digest 字符串、只记录解包二进制或缺少任一 archive
+都不能通过完整门禁。
+
 ## 分组结果
 
 | 组 | 案例范围 | 状态 | 证据目录/摘要 | 备注 |

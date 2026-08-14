@@ -24,6 +24,11 @@ Kubespray。本版本把宿主机 bootstrap 脚本作为可校验的 companion �
 这证明重试控制流，但不能伪称真实公网中断。正式发布还必须把最终候选 commit、Linux
 amd64 upmctl archive、bootstrap companion archive、192.168.20.91 的 Rocky Linux 9
 真实 bootstrap/集群验收，以及成功 Tag Pipeline 绑定到同一份脱敏测试记录。
+绑定必须使用两个完整 archive 在顶层 `SHA256SUMS` 中的摘要，而不是解包后的 upmctl
+二进制摘要；evaluator 还会重新计算 archive 实际字节摘要。平台archive采用显式交付
+allowlist并排除整个`upmctl/doc`，因此release catalog和历史test run不会反向改变已测
+制品。发布按`R(runtime source) -> E(evidence-only) -> Tag(E)`收口：真实验收绑定R的
+archive，E只提交`upmctl/doc`证据，Tag Pipeline仍以R的commit和epoch重建同字节制品。
 
 ## 平台与供应链边界
 

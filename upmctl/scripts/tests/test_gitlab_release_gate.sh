@@ -12,7 +12,8 @@ path = ARGV.fetch(0)
 config = YAML.safe_load(File.read(path), aliases: true)
 gate = config.fetch("release-gate-status")
 gate_commands = gate.fetch("script")
-abort "release-gate-status must require complete release evidence" unless gate_commands.include?("make release-gate-status REQUIRE_COMPLETE=1")
+abort "verify release-gate-status must run the source/catalog preflight" unless gate_commands.include?("make release-gate-status")
+abort "verify release-gate-status cannot require archive binding before package stage" if gate_commands.any? { |command| command.include?("REQUIRE_COMPLETE") || command.include?("--checksums") }
 
 release = config.fetch("gitlab-release")
 abort "gitlab-release must use complete history for ancestry validation" unless release.dig("variables", "GIT_DEPTH") == "0"
@@ -62,13 +63,25 @@ trap 'rm -rf "$fixture_dir"; rm -f "$fixture_test_run"' EXIT HUP INT TERM
 expected_commit=$(git -C "$project_dir/.." rev-parse HEAD)
 test_run_rel="upmctl/doc/$(basename "$fixture_test_run")"
 ruby - "$fixture_dir" "$expected_commit" "$test_run_rel" "$fixture_test_run" <<'RUBY'
+require "digest"
 require "yaml"
 
 fixture_dir = ARGV.fetch(0)
 expected_commit = ARGV.fetch(1)
 test_run_rel = ARGV.fetch(2)
 test_run_path = ARGV.fetch(3)
-tested_sha = "a" * 64
+upmctl_archive = "upmctl_0.1.2_linux_amd64.tar.gz"
+bootstrap_archive = "kubespray-upm-bootstrap_0.1.2_linux_amd64.tar.gz"
+dist_dir = File.join(fixture_dir, "dist")
+Dir.mkdir(dist_dir)
+File.binwrite(File.join(dist_dir, upmctl_archive), "fixture upmctl archive\n")
+File.binwrite(File.join(dist_dir, bootstrap_archive), "fixture bootstrap archive\n")
+tested_sha = Digest::SHA256.file(File.join(dist_dir, upmctl_archive)).hexdigest
+bootstrap_sha = Digest::SHA256.file(File.join(dist_dir, bootstrap_archive)).hexdigest
+File.write(
+  File.join(dist_dir, "SHA256SUMS"),
+  "#{bootstrap_sha}  #{bootstrap_archive}\n#{tested_sha}  #{upmctl_archive}\n",
+)
 catalog = {
   "policy" => {
     "passRequires" => %w[
@@ -95,24 +108,40 @@ catalog = {
     "realEvidence" => {
       "releaseBinding" => {
         "releaseVersion" => "0.1.2",
-        "testedBinaryVersion" => "0.1.2",
-        "testedBinarySha256" => tested_sha,
-        "testedSourceCommit" => expected_commit,
+        "testedArtifacts" => {
+          "upmctlLinuxAmd64Archive" => {
+            "archive" => upmctl_archive,
+            "version" => "0.1.2",
+            "sha256" => tested_sha,
+            "sourceCommit" => expected_commit,
+          },
+          "bootstrapLinuxAmd64Archive" => {
+            "archive" => bootstrap_archive,
+            "version" => "0.1.2",
+            "sha256" => bootstrap_sha,
+            "sourceCommit" => expected_commit,
+          },
+        },
         "testRun" => test_run_rel,
         "platform" => "linux/amd64",
         "validationTier" => "rocky9-e2e-candidate",
         "status" => "VERIFIED_REAL_E2E",
-        "runtimePaths" => %w[
+        "releaseInputPaths" => %w[
+          .gitlab/ci/dispatcher.yml
+          LICENSE
           upmctl/.go-version
+          upmctl/Makefile
+          upmctl/README.md
+          upmctl/ci
+          upmctl/cmd
+          upmctl/docs
           upmctl/go.mod
           upmctl/go.sum
-          upmctl/cmd
           upmctl/internal
+          upmctl/scripts
+          upmctl/skills
           upmctl/vendor
-          vagrant_setup_scripts/libvirt_kubespray_setup.sh
-          vagrant_setup_scripts/upm_setup.sh
-          vagrant_setup_scripts/Vagrantfile
-          vagrant_setup_scripts/vagrant-config
+          vagrant_setup_scripts
         ],
       },
     },
@@ -120,7 +149,16 @@ catalog = {
 }
 File.write(
   test_run_path,
-  "version=0.1.2\nsha256=#{tested_sha}\ncommit=#{expected_commit}\n",
+  <<~EVIDENCE,
+    upmctlLinuxAmd64Archive: #{upmctl_archive}
+    upmctlLinuxAmd64Version: 0.1.2
+    upmctlLinuxAmd64Sha256: #{tested_sha}
+    upmctlLinuxAmd64Commit: #{expected_commit}
+    bootstrapLinuxAmd64Archive: #{bootstrap_archive}
+    bootstrapLinuxAmd64Version: 0.1.2
+    bootstrapLinuxAmd64Sha256: #{bootstrap_sha}
+    bootstrapLinuxAmd64Commit: #{expected_commit}
+  EVIDENCE
 )
 File.write(File.join(fixture_dir, "passing.yaml"), YAML.dump(catalog))
 mutations = {
@@ -140,20 +178,47 @@ mutations = {
   "missing-real-evidence" => lambda do |value|
     value.fetch("latestRun").delete("realEvidence")
   end,
-  "missing-tested-version" => lambda do |value|
-    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding").delete("testedBinaryVersion")
+  "binary-only-binding" => lambda do |value|
+    binding = value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+    binding.delete("testedArtifacts")
+    binding["testedBinaryVersion"] = "0.1.2"
+    binding["testedBinarySha256"] = tested_sha
+    binding["testedSourceCommit"] = expected_commit
   end,
-  "missing-tested-sha" => lambda do |value|
-    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding").delete("testedBinarySha256")
+  "missing-upmctl-archive-sha" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+      .fetch("testedArtifacts").fetch("upmctlLinuxAmd64Archive").delete("sha256")
   end,
-  "missing-tested-commit" => lambda do |value|
-    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding").delete("testedSourceCommit")
+  "missing-bootstrap-archive-sha" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+      .fetch("testedArtifacts").fetch("bootstrapLinuxAmd64Archive").delete("sha256")
+  end,
+  "missing-bootstrap-archive-commit" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+      .fetch("testedArtifacts").fetch("bootstrapLinuxAmd64Archive").delete("sourceCommit")
+  end,
+  "malformed-bootstrap-archive-commit" => lambda do |value|
+    artifacts = value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+      .fetch("testedArtifacts")
+    artifacts.fetch("upmctlLinuxAmd64Archive")["sourceCommit"] = 12
+    artifacts.fetch("bootstrapLinuxAmd64Archive")["sourceCommit"] = 12
+  end,
+  "archive-digest-not-in-checksums" => lambda do |value|
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+      .fetch("testedArtifacts").fetch("upmctlLinuxAmd64Archive")["sha256"] = "c" * 64
+  end,
+  "ci-prefixed-artifact-version" => lambda do |value|
+    artifact = value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+      .fetch("testedArtifacts").fetch("upmctlLinuxAmd64Archive")
+    artifact["version"] = "0.1.2-ci.58"
+    artifact["archive"] = "upmctl_0.1.2-ci.58_linux_amd64.tar.gz"
   end,
   "missing-policy-requirement" => lambda do |value|
     value.fetch("policy").fetch("passRequires").delete("matchingScopeRealEvidence")
   end,
   "runtime-drift" => lambda do |value|
-    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")["testedSourceCommit"] =
+    value.fetch("latestRun").fetch("realEvidence").fetch("releaseBinding")
+      .fetch("testedArtifacts").fetch("upmctlLinuxAmd64Archive")["sourceCommit"] =
       "83f23da16314ed6c2ef183f64de07408e5a957bf"
   end,
 }
@@ -166,14 +231,30 @@ RUBY
 
 "$project_dir/scripts/tests/evaluate-release-gate.sh" \
 	--catalog "$fixture_dir/passing.yaml" --require-complete \
+	--checksums "$fixture_dir/dist/SHA256SUMS" \
 	--expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null
 
+set +e
+"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+	--catalog "$fixture_dir/passing.yaml" --require-complete \
+	--expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null 2>&1
+incomplete_status=$?
+set -e
+[ "$incomplete_status" -eq 3 ] || {
+	echo "complete release gate accepted archive bindings without the actual SHA256SUMS (exit=$incomplete_status)" >&2
+	exit 1
+}
+
 for case_name in blocked unknown-status missing-group empty-statuses \
-	missing-real-evidence missing-tested-version missing-tested-sha \
-	missing-tested-commit missing-policy-requirement runtime-drift; do
+	missing-real-evidence binary-only-binding missing-upmctl-archive-sha \
+	missing-bootstrap-archive-sha missing-bootstrap-archive-commit \
+	malformed-bootstrap-archive-commit \
+	archive-digest-not-in-checksums ci-prefixed-artifact-version \
+	missing-policy-requirement runtime-drift; do
 	set +e
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
 		--catalog "$fixture_dir/$case_name.yaml" --require-complete \
+		--checksums "$fixture_dir/dist/SHA256SUMS" \
 		--expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null 2>&1
 	incomplete_status=$?
 	set -e
@@ -183,9 +264,58 @@ for case_name in blocked unknown-status missing-group empty-statuses \
 	}
 done
 
+set +e
+checksum_mismatch_output=$("$project_dir/scripts/tests/evaluate-release-gate.sh" \
+	--catalog "$fixture_dir/archive-digest-not-in-checksums.yaml" --require-complete \
+	--checksums "$fixture_dir/dist/SHA256SUMS" \
+	--expected-version 0.1.2 --expected-commit "$expected_commit" 2>&1)
+incomplete_status=$?
+set -e
+[ "$incomplete_status" -eq 3 ] || {
+	echo "complete release gate returned an unexpected status for a catalog/SHA256SUMS mismatch (exit=$incomplete_status)" >&2
+	exit 1
+}
+case "$checksum_mismatch_output" in
+	*"sha256 does not match SHA256SUMS"*) ;;
+	*) echo "complete release gate did not report the catalog/SHA256SUMS mismatch" >&2; exit 1 ;;
+esac
+
+cp "$fixture_test_run" "$fixture_dir/test-run.complete"
+grep -v '^bootstrapLinuxAmd64Commit:' "$fixture_dir/test-run.complete" >"$fixture_test_run"
+set +e
+"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+	--catalog "$fixture_dir/passing.yaml" --require-complete \
+	--checksums "$fixture_dir/dist/SHA256SUMS" \
+	--expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null 2>&1
+incomplete_status=$?
+set -e
+[ "$incomplete_status" -eq 3 ] || {
+	echo "complete release gate accepted a testRun without the bootstrap commit binding (exit=$incomplete_status)" >&2
+	exit 1
+}
+cp "$fixture_dir/test-run.complete" "$fixture_test_run"
+
+upmctl_archive_path="$fixture_dir/dist/upmctl_0.1.2_linux_amd64.tar.gz"
+cp "$upmctl_archive_path" "$fixture_dir/upmctl-archive.complete"
+printf '%s\n' tampered >>"$upmctl_archive_path"
+set +e
+"$project_dir/scripts/tests/evaluate-release-gate.sh" \
+	--catalog "$fixture_dir/passing.yaml" --require-complete \
+	--checksums "$fixture_dir/dist/SHA256SUMS" \
+	--expected-version 0.1.2 --expected-commit "$expected_commit" >/dev/null 2>&1
+incomplete_status=$?
+set -e
+[ "$incomplete_status" -eq 3 ] || {
+	echo "complete release gate accepted archive bytes that differ from SHA256SUMS (exit=$incomplete_status)" >&2
+	exit 1
+}
+cp "$fixture_dir/upmctl-archive.complete" "$upmctl_archive_path"
+
 CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG=upmctl-v0.1.2 \
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
-		--catalog "$fixture_dir/passing.yaml" --require-complete >/dev/null
+		--catalog "$fixture_dir/passing.yaml" --require-complete \
+		--checksums "$fixture_dir/dist/SHA256SUMS" >/dev/null
 CI_COMMIT_SHA=$expected_commit CI_COMMIT_TAG= UPMCTL_RELEASE_VERSION=0.1.2 \
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
-		--catalog "$fixture_dir/passing.yaml" --require-complete >/dev/null
+		--catalog "$fixture_dir/passing.yaml" --require-complete \
+		--checksums "$fixture_dir/dist/SHA256SUMS" >/dev/null

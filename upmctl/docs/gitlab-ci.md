@@ -33,13 +33,20 @@
   同名资产重新计算 SHA-256；不覆盖已有 Release 描述，只在内容一致时幂等补齐链接。
   发布前还会获取 GitLab 默认分支并验证 Tag commit 是其祖先，禁止从未合并的 feature
   commit 直接创建正式 Release。
-- `release-gate-status` 要求 G0..G8 完整且分别处于明确的 release-complete 状态，并校验
-  `realEvidence.releaseBinding` 中的发布版本、已测二进制版本/SHA-256、真实 E2E 记录和
-  `testedSourceCommit`。当前提交可以是该已测提交的后代，但 `.go-version`、`go.mod`、
-  `go.sum`、`cmd/`、`internal/` 或 `vendor/` 任一路径发生变化都会阻断；因此发布文档、CI
-  和门禁测试的收口提交无需伪装成已破坏性重验的 runtime commit，同时其差异仍可由
-  Pipeline 单独审计。最终 Tag archive 的 SHA-256 在 `release-candidate` 生成后由
-  `gitlab-release` 校验，不能预先写回产生该 archive 的同一个提交。
+- verify阶段的`release-gate-status`只做catalog/source结构预检；package阶段的
+  `release-artifact-gate`才要求 G0..G8 完整且分别处于明确的 release-complete 状态，并校验
+  `realEvidence.releaseBinding.testedArtifacts` 中 Linux amd64 upmctl archive 与 bootstrap
+  companion archive 各自的版本、SHA-256、source commit 和真实 E2E 记录。完整检查必须
+  通过 `--checksums` 提供同一候选目录的顶层 `SHA256SUMS`；evaluator 会同时计算 archive
+  实际字节摘要，不能用解包后的二进制 SHA-256 替代。当前提交可以是该已测提交的后代，
+  但 `.go-version`、`go.mod`、`go.sum`、`cmd/`、`internal/`、`vendor/`，bootstrap builder
+  的全部输入（两份 README、Vagrantfile、containerd 模板、两份脚本、network wizard
+  测试、vagrant-config）或根 `LICENSE` 任一路径发生变化都会阻断。
+- 三个平台archive只携带`upmctl/docs`中的显式交付allowlist，整个`upmctl/doc`均被排除；
+  `releaseInputPaths`也不把该证据目录视为runtime source。发布采用`R(runtime source) ->
+  E(evidence-only) -> Tag(E)`：在R上构建并完成真实验收，E只更新`upmctl/doc`，随后Tag
+  Pipeline以R的version、commit和epoch重建。若R到E出现allowlist内源码变化，或重建
+  archive与真实验收绑定的SHA-256不一致，门禁必须fail-closed。
 
 ## 项目设置
 
@@ -69,6 +76,8 @@ GitLab 项目管理员应确认以下设置：
 | `build-linux-amd64` | 分支/MR | Linux amd64 可执行文件冒烟 |
 | `build-linux-amd64-test` | 仅隔离补充测试 Job | 带 `upmctl_test` 标签、不可用于生产或正式发布验收的自动批准候选制品 |
 | `release-candidate` | 分支/MR/Tag | 可复现的三个upmctl平台包、Linux amd64 bootstrap companion和校验和 |
+| `release-evidence-candidate` | 受保护分支的手动 Web Pipeline | 从运行输入提交 R 构建供真实 E2E 使用的精确 0.1.2 候选 |
+| `release-artifact-gate` | 正式 Tag | 比对 catalog/testRun、顶层 SHA256SUMS 和两份 Linux amd64 archive 实际字节 |
 | `gitlab-release` | `upmctl-v<semver>` Tag | 上传长期制品并创建/同步 GitLab Release |
 | `deploy-test-artifact` | 默认分支/Tag，手动 | 部署并校验版本化 Linux amd64 候选制品，产生 dotenv 路径 |
 | `cd-real-environment` | 默认分支/Tag，手动 | 用候选制品执行真实测试主机只读验收，保存完整报告 |

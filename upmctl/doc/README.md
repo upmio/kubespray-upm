@@ -91,13 +91,26 @@ REPORT=/root/upmctl-test/reports/release-gate-readonly-$(date -u +%Y%m%dT%H%M%SZ
 `destructive: true` 执行，并把 Plan、Approval、Preflight、Operation journal、
 前后身份摘要以及最终 `verify/report` 记录到同一个 `test-run-*.md` 中。
 
-可以用以下命令查看当前发布门禁汇总；正式发布流水线应额外使用
-`--require-complete`，只要还有待授权 E2E 或部分验证就返回退出码 3：
+可以用以下命令查看当前发布门禁汇总；正式发布检查还必须把同一候选目录的顶层
+`SHA256SUMS` 交给 evaluator。`--require-complete` 会要求 catalog/testRun 中的
+Linux amd64 upmctl archive 与 bootstrap companion archive 绑定同时匹配
+`SHA256SUMS` 和两个 archive 的实际字节；缺少 checksum 输入、待授权 E2E 或部分验证
+都会返回退出码 3：
 
 ```sh
 make -C upmctl release-gate-status
-upmctl/scripts/tests/evaluate-release-gate.sh --require-complete
+upmctl/scripts/tests/evaluate-release-gate.sh \
+  --require-complete \
+  --expected-version 0.1.2 \
+  --expected-commit "$(git rev-parse HEAD)" \
+  --checksums upmctl/dist/SHA256SUMS
 ```
+
+平台 archive 使用精确 allowlist，并明确排除整个 `upmctl/doc`，避免 catalog/testRun
+对自身 archive 摘要形成自引用。正式流程先在运行与打包输入提交 R 构建、测试两个
+archive，再只修改 `upmctl/doc` 形成证据提交 E 并把 Tag 指向 E；Tag Pipeline 从 catalog
+读取 R，用 R 的提交时间和 source commit 重建同一 archive，然后执行上述完整校验。
+fixture 通过只证明 evaluator 行为，不能被当作 v0.1.2 的真实发布证据。
 
 ## 证据安全
 

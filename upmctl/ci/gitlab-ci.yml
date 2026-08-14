@@ -64,7 +64,10 @@ delivery-fixtures:
 release-gate-status:
   stage: verify
   script:
-    - make release-gate-status REQUIRE_COMPLETE=1
+    # This is a source/catalog preflight. Archive bytes do not exist until the
+    # package stage, so the complete binding decision belongs to
+    # release-artifact-gate below.
+    - make release-gate-status
 
 skill-static-contract:
   stage: verify
@@ -94,17 +97,41 @@ build-linux-amd64:
 
 release-candidate:
   stage: package
+  variables:
+    # A tag pipeline must be able to resolve the tested runtime commit recorded
+    # before the evidence-only release commit and tag were created.
+    GIT_DEPTH: "0"
   needs: []
   script:
-    - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")"
     - |
       case "$CI_COMMIT_TAG" in
-        upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
-        upmctl-*) version="${CI_COMMIT_TAG#upmctl-}" ;;
-        *) version="0.1.2-ci.${CI_PIPELINE_IID}" ;;
+        upmctl-v*)
+          version="${CI_COMMIT_TAG#upmctl-v}"
+          source_commit="$(ruby -ryaml -e '
+            binding = YAML.load_file(ARGV.fetch(0)).dig("latestRun", "realEvidence", "releaseBinding")
+            abort "releaseBinding is missing" unless binding.is_a?(Hash)
+            abort "releaseBinding version does not match tag" unless binding["releaseVersion"] == ARGV.fetch(1)
+            artifacts = binding["testedArtifacts"]
+            names = %w[upmctlLinuxAmd64Archive bootstrapLinuxAmd64Archive]
+            abort "testedArtifacts must contain both release archives" unless artifacts.is_a?(Hash) && (names - artifacts.keys).empty?
+            commits = names.map { |name| artifacts.dig(name, "sourceCommit") }
+            abort "tested archives must bind one 40-hex source commit" unless commits.uniq.length == 1 && commits.first.is_a?(String) && commits.first.match?(/\A[0-9a-f]{40}\z/)
+            print commits.first
+          ' doc/release-test-catalog.yaml "$version")"
+          ;;
+        upmctl-*)
+          version="${CI_COMMIT_TAG#upmctl-}"
+          source_commit="$CI_COMMIT_SHA"
+          ;;
+        *)
+          version="0.1.2-ci.${CI_PIPELINE_IID}"
+          source_commit="$CI_COMMIT_SHA"
+          ;;
       esac
       test -n "$version"
-    - make release VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
+    - git -C "$CI_PROJECT_DIR" cat-file -e "${source_commit}^{commit}"
+    - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$source_commit")"
+    - make release VERSION="$version" GIT_COMMIT="$source_commit" SOURCE_DATE_EPOCH="$epoch"
   artifacts:
     when: always
     expire_in: 30 days
@@ -113,6 +140,53 @@ release-candidate:
   rules:
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH'
+
+# Build the byte-for-byte candidate that operators validate before evidence is
+# committed. It never publishes a Release and is intentionally available only
+# as a manual action in a protected, UI-started pipeline. After validation, the
+# catalog records this commit and both archive checksums; a later tag pipeline
+# reproduces the same archives from that binding.
+release-evidence-candidate:
+  stage: package
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - version="0.1.2"
+    - source_commit="$CI_COMMIT_SHA"
+    - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$source_commit")"
+    - make release VERSION="$version" GIT_COMMIT="$source_commit" SOURCE_DATE_EPOCH="$epoch"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - upmctl/dist/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: false
+    - when: never
+
+# The verify-stage gate can inspect catalog structure and status, but only this
+# package-stage gate can prove that the freshly built archives are exactly the
+# two artifacts validated on the real host.
+release-artifact-gate:
+  stage: package
+  variables:
+    GIT_DEPTH: "0"
+  needs:
+    - job: release-candidate
+      artifacts: true
+  script:
+    - test "$(git cat-file -t "$CI_COMMIT_TAG")" = tag
+    - test "$(git rev-parse "${CI_COMMIT_TAG}^{}")" = "$CI_COMMIT_SHA"
+    - version="${CI_COMMIT_TAG#upmctl-v}"
+    - test "$CI_COMMIT_TAG" != "$version"
+    - test -n "$version"
+    - ./scripts/tests/evaluate-release-gate.sh --checksums dist/SHA256SUMS --require-complete --expected-version "$version" --expected-commit "$CI_COMMIT_SHA"
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
+      when: on_success
+    - when: never
 
 # Publish only versioned upmctl tags. The job stores packages in GitLab's
 # Generic Package Registry (immutable, durable URLs) and reconciles the
@@ -127,6 +201,8 @@ gitlab-release:
   needs:
     - job: release-candidate
       artifacts: true
+    - job: release-artifact-gate
+      artifacts: false
     - job: go-test
       artifacts: false
     - job: go-race

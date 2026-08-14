@@ -167,6 +167,8 @@ dist/SHA256SUMS
 Codex Skill。包内还提供`validate-test-environment.sh`、`audit-cli-contract.sh`和
 `host-safe-cli-coverage.sh`；测试环境报告模板位于
 `docs/upmctl/test-environment-validation-report.md`。
+平台包只从`upmctl/docs`复制上述明确列出的交付文档；仓库内部的`upmctl/doc`发布
+catalog和历史`test-run-*.md`不进入archive，避免发布证据反向改变被证据绑定的制品。
 安装器仍只安装`PREFIX/bin/upmctl`，不会把文档、Skill或验证脚本写入系统目录或Codex配置。
 包内`release-manifest.json`绑定版本、commit、构建时间、目标平台、认证等级、archive布局、
 内部`SHA256SUMS`和全部支持文件。Linux amd64 bootstrap companion 单独交付
@@ -174,9 +176,9 @@ Codex Skill。包内还提供`validate-test-environment.sh`、`audit-cli-contrac
 回归入口；它不是 Darwin/Linux arm64 的认证声明。外层`dist/SHA256SUMS`精确绑定三个
 upmctl平台包和一个bootstrap companion包。
 
-工作树存在未提交的`upmctl`或许可证变更时，commit字段会带`-dirty`，避免把开发构建
-误认为来自干净提交。发布流水线可显式传入`GIT_COMMIT`和`SOURCE_DATE_EPOCH`；正式
-发布应从已提交的干净工作树构建。
+工作树存在未提交的`upmctl`、`vagrant_setup_scripts`或许可证变更时，commit字段会带
+`-dirty`，避免把CLI或bootstrap companion开发构建误认为来自干净提交。发布流水线可
+显式传入`GIT_COMMIT`和`SOURCE_DATE_EPOCH`；正式发布应从已提交的干净工作树构建。
 
 发布构建使用`-trimpath`、关闭VCS自动注入，并固定archive时间、属主、文件顺序和gzip
 header。相同源码和相同`VERSION`、`GIT_COMMIT`、`SOURCE_DATE_EPOCH`输入会生成相同

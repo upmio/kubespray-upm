@@ -24,6 +24,13 @@ CI artifact 保留期。
    同名覆盖链接、保留已有描述的幂等 reconcile，不写入个人 Token。
 4. CI artifact 仅作为 Pipeline 内传递介质，Release 链接指向 Package Registry；真实环境验收
    和人工批准仍是发布认证门禁，Release 自动化不授予 Apply 权限。
+5. 正式 release binding 必须分别记录 Linux amd64 upmctl archive 和 bootstrap companion
+   archive 的 version、SHA-256 与 source commit，并把这些字段与同一候选目录的顶层
+   `SHA256SUMS` 及 archive 实际字节摘要交叉验证。解包后二进制摘要不能替代 archive 摘要。
+   平台 archive 只打包`upmctl/docs`中的显式交付 allowlist，整个`upmctl/doc`证据目录均不
+   打包，且 release gate 的`releaseInputPaths`同样排除该目录。发布采用`R(runtime source)
+   -> E(evidence-only) -> Tag(E)`：R构建并接受真实验收，E只写入`upmctl/doc`证据；Tag
+   Pipeline以R的version、commit和epoch重建并验证同字节archive，从而消除证据自引用。
 
 ## 后果
 
@@ -33,3 +40,8 @@ CI artifact 保留期。
 - 已有 v0.1.0 的手工资产保持不变；后续 Tag 自动拥有长期资产链接。
 - bootstrap companion 与upmctl平台包绑定同一版本和commit，但只声明Linux amd64
   Rocky/RHEL 9候选资格；它不把Darwin或Linux arm64提升为真实环境认证平台。
+- release binding 的`releaseInputPaths`覆盖upmctl Go runtime、CI、构建/打包脚本、交付
+  手册与Skill、bootstrap companion builder的全部实际源文件和根LICENSE；任一输入在
+  真实验收后变化都要求重新生成并验证制品。
+- `upmctl/doc`只保存发布判定输入，不随平台archive分发；面向管理员的手册仍从
+  `upmctl/docs`精确allowlist进入每个平台包。

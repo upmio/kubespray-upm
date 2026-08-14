@@ -52,6 +52,18 @@ for target in darwin_arm64 linux_amd64 linux_arm64; do
 		echo "unsafe archive path in $archive" >&2
 		exit 1
 	fi
+	if tar -tzf "$archive" | grep -E '(^|/)docs/upmctl/release-gate(/|$)' >/dev/null; then
+		echo "repository-only release evidence is packaged in $archive" >&2
+		exit 1
+	fi
+	if tar -tzf "$archive" | grep -E '(^|/)release-test-catalog\.yaml$' >/dev/null; then
+		echo "release-test-catalog.yaml is packaged in $archive" >&2
+		exit 1
+	fi
+	if tar -tzf "$archive" | grep -E '(^|/)test-run-[^/]*\.md$' >/dev/null; then
+		echo "historical test-run evidence is packaged in $archive" >&2
+		exit 1
+	fi
 
 	temp=$(mktemp -d "${TMPDIR:-/tmp}/upmctl-release-smoke.XXXXXX")
 	trap 'rm -rf "$temp"' EXIT HUP INT TERM
@@ -68,17 +80,34 @@ for target in darwin_arm64 linux_amd64 linux_arm64; do
 		docs/upmctl/security-negative-test-plan.md \
 		docs/upmctl/cd-test-plan-192.168.21.95.md \
 		docs/upmctl/test-environment-validation-report.md \
-		docs/upmctl/release-gate/README.md \
-		docs/upmctl/release-gate/functional-classification.md \
-		docs/upmctl/release-gate/release-test-catalog.yaml \
-		docs/upmctl/release-gate/source-map.md \
-		docs/upmctl/release-gate/test-run-template.md \
+		docs/upmctl/test-auto-approval.md \
 		scripts/validate-test-environment.sh \
 		scripts/audit-cli-contract.sh \
 		scripts/host-safe-cli-coverage.sh \
 		skills/upmctl-environment/SKILL.md; do
 		[ -f "$root/$required" ] || { echo "missing $required in $archive" >&2; exit 1; }
 	done
+	cat >"$temp/expected-platform-docs" <<'EOF'
+admin-operations-test-cases.md
+admin-operations-test-plan.md
+cd-test-plan-192.168.21.95.md
+cli-coverage-audit.md
+cli-coverage-matrix.yaml
+deployment-guide.md
+operations-troubleshooting.md
+security-negative-test-plan.md
+test-auto-approval.md
+test-environment-validation-report.md
+user-guide.md
+EOF
+	(
+		cd "$root/docs/upmctl"
+		find . -type f -print | sed 's|^\./||' | LC_ALL=C sort
+	) >"$temp/actual-platform-docs"
+	diff -u "$temp/expected-platform-docs" "$temp/actual-platform-docs" >/dev/null || {
+		echo "platform documentation does not match the exact allowlist in $archive" >&2
+		exit 1
+	}
 	cmp "$project_dir/scripts/validate-test-environment.sh" "$root/scripts/validate-test-environment.sh" >/dev/null || {
 		echo "packaged validation script differs from source in $archive" >&2
 		exit 1

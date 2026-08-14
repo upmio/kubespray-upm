@@ -7,13 +7,15 @@ catalog=$project_dir/doc/release-test-catalog.yaml
 require_complete=false
 expected_version=
 expected_commit=
+checksums=
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--catalog) [ "$#" -ge 2 ] || { echo "--catalog requires a path" >&2; exit 2; }; catalog=$2; shift 2 ;;
 	--require-complete) require_complete=true; shift ;;
 	--expected-version) [ "$#" -ge 2 ] || { echo "--expected-version requires a value" >&2; exit 2; }; expected_version=$2; shift 2 ;;
 	--expected-commit) [ "$#" -ge 2 ] || { echo "--expected-commit requires a value" >&2; exit 2; }; expected_commit=$2; shift 2 ;;
-	-h|--help) printf '%s\n' 'Usage: evaluate-release-gate.sh [--catalog PATH] [--require-complete] [--expected-version VERSION] [--expected-commit COMMIT]'; exit 0 ;;
+	--checksums) [ "$#" -ge 2 ] || { echo "--checksums requires a path" >&2; exit 2; }; checksums=$2; shift 2 ;;
+	-h|--help) printf '%s\n' 'Usage: evaluate-release-gate.sh [--catalog PATH] [--require-complete] [--expected-version VERSION] [--expected-commit COMMIT] [--checksums PATH]'; exit 0 ;;
 	*) echo "unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
@@ -30,7 +32,8 @@ if [ -z "$expected_version" ]; then
 fi
 
 repo_dir=$(CDPATH='' cd -P "$project_dir/.." && pwd)
-ruby - "$catalog" "$require_complete" "$expected_version" "$expected_commit" "$repo_dir" <<'RUBY'
+ruby - "$catalog" "$require_complete" "$expected_version" "$expected_commit" "$repo_dir" "$checksums" <<'RUBY'
+require "digest"
 require "yaml"
 
 catalog = YAML.load_file(ARGV.fetch(0))
@@ -38,6 +41,7 @@ require_complete = ARGV.fetch(1) == "true"
 expected_version = ARGV.fetch(2)
 expected_commit = ARGV.fetch(3)
 repo_dir = ARGV.fetch(4)
+checksums_path = ARGV.fetch(5)
 run = catalog.fetch("latestRun")
 statuses = run.fetch("groupStatus")
 puts "release-gate verdict=#{run.fetch('verdict')} runId=#{run.fetch('runId')}"
@@ -80,17 +84,22 @@ unless pass_requires.is_a?(Array) && pass_requires.uniq.length == pass_requires.
   errors << "policy.passRequires must be exactly: #{required_policy.join(', ')}"
 end
 
-runtime_paths = %w[
+release_input_paths = %w[
+  .gitlab/ci/dispatcher.yml
+  LICENSE
   upmctl/.go-version
+  upmctl/Makefile
+  upmctl/README.md
+  upmctl/ci
+  upmctl/cmd
+  upmctl/docs
   upmctl/go.mod
   upmctl/go.sum
-  upmctl/cmd
   upmctl/internal
+  upmctl/scripts
+  upmctl/skills
   upmctl/vendor
-  vagrant_setup_scripts/libvirt_kubespray_setup.sh
-  vagrant_setup_scripts/upm_setup.sh
-  vagrant_setup_scripts/Vagrantfile
-  vagrant_setup_scripts/vagrant-config
+  vagrant_setup_scripts
 ]
 binding = catalog.dig("latestRun", "realEvidence", "releaseBinding")
 unless binding.is_a?(Hash)
@@ -99,27 +108,67 @@ unless binding.is_a?(Hash)
 end
 
 release_version = binding["releaseVersion"]
-tested_version = binding["testedBinaryVersion"]
-tested_sha = binding["testedBinarySha256"]
-tested_commit = binding["testedSourceCommit"]
+tested_artifacts = binding["testedArtifacts"]
 test_run = binding["testRun"]
+upmctl_artifact = tested_artifacts.is_a?(Hash) ? tested_artifacts["upmctlLinuxAmd64Archive"] : nil
+bootstrap_artifact = tested_artifacts.is_a?(Hash) ? tested_artifacts["bootstrapLinuxAmd64Archive"] : nil
+tested_commit = upmctl_artifact.is_a?(Hash) ? upmctl_artifact["sourceCommit"] : nil
 puts "release-binding version=#{release_version || 'missing'} testedCommit=#{tested_commit || 'missing'} expectedCommit=#{expected_commit.empty? ? 'missing' : expected_commit}"
 
 errors << "releaseBinding.releaseVersion must be semver" unless release_version.is_a?(String) && release_version.match?(/\A[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?\z/)
-errors << "releaseBinding.testedBinaryVersion must bind releaseVersion" unless tested_version.is_a?(String) && release_version.is_a?(String) && (tested_version == release_version || tested_version.start_with?("#{release_version}-"))
-errors << "releaseBinding.testedBinarySha256 must be 64 lowercase hex" unless tested_sha.is_a?(String) && tested_sha.match?(/\A[0-9a-f]{64}\z/)
-errors << "releaseBinding.testedSourceCommit must be 40 lowercase hex" unless tested_commit.is_a?(String) && tested_commit.match?(/\A[0-9a-f]{40}\z/)
+required_artifacts = {
+  "upmctlLinuxAmd64Archive" => "upmctl_%s_linux_amd64.tar.gz",
+  "bootstrapLinuxAmd64Archive" => "kubespray-upm-bootstrap_%s_linux_amd64.tar.gz",
+}
+unless tested_artifacts.is_a?(Hash) && tested_artifacts.keys.sort == required_artifacts.keys.sort
+  errors << "releaseBinding.testedArtifacts must contain exactly: #{required_artifacts.keys.join(', ')}"
+end
+
+artifact_values = {}
+required_artifacts.each do |name, archive_pattern|
+  artifact = tested_artifacts.is_a?(Hash) ? tested_artifacts[name] : nil
+  unless artifact.is_a?(Hash)
+    errors << "releaseBinding.testedArtifacts.#{name} is required"
+    next
+  end
+  version = artifact["version"]
+  sha = artifact["sha256"]
+  commit = artifact["sourceCommit"]
+  archive = artifact["archive"]
+  errors << "releaseBinding.testedArtifacts.#{name}.version must equal releaseVersion" unless version.is_a?(String) && release_version.is_a?(String) && version == release_version
+  errors << "releaseBinding.testedArtifacts.#{name}.sha256 must be 64 lowercase hex" unless sha.is_a?(String) && sha.match?(/\A[0-9a-f]{64}\z/)
+  errors << "releaseBinding.testedArtifacts.#{name}.sourceCommit must be 40 lowercase hex" unless commit.is_a?(String) && commit.match?(/\A[0-9a-f]{40}\z/)
+  expected_archive = version.is_a?(String) ? format(archive_pattern, version) : nil
+  errors << "releaseBinding.testedArtifacts.#{name}.archive must be #{expected_archive || 'version-derived archive name'}" unless archive == expected_archive
+  artifact_values[name] = {
+    "archive" => archive,
+    "version" => version,
+    "sha256" => sha,
+    "sourceCommit" => commit,
+  }
+end
+artifact_commits = artifact_values.values.map { |value| value["sourceCommit"] }.compact.uniq
+errors << "releaseBinding tested archives must bind the same sourceCommit" unless artifact_commits.length == 1
 errors << "releaseBinding.status must be VERIFIED_REAL_E2E" unless binding["status"] == "VERIFIED_REAL_E2E"
 errors << "releaseBinding.platform must be linux/amd64" unless binding["platform"] == "linux/amd64"
 errors << "releaseBinding.validationTier must be rocky9-e2e-candidate" unless binding["validationTier"] == "rocky9-e2e-candidate"
-errors << "releaseBinding.runtimePaths do not match the enforced runtime scope" unless binding["runtimePaths"] == runtime_paths
+errors << "releaseBinding.releaseInputPaths do not match the enforced release input scope" unless binding["releaseInputPaths"] == release_input_paths
 
 if test_run.is_a?(String) && test_run.start_with?("upmctl/doc/") && !test_run.include?("..")
   test_run_path = File.join(repo_dir, test_run)
   if File.file?(test_run_path)
     contents = File.read(test_run_path)
-    [tested_version, tested_sha, tested_commit].compact.each do |value|
-      errors << "releaseBinding testRun does not contain #{value}" unless contents.include?(value)
+    evidence_prefixes = {
+      "upmctlLinuxAmd64Archive" => "upmctlLinuxAmd64",
+      "bootstrapLinuxAmd64Archive" => "bootstrapLinuxAmd64",
+    }
+    evidence_prefixes.each do |name, prefix|
+      artifact_values.fetch(name, {}).each do |field, value|
+        next unless value.is_a?(String)
+        label = "#{prefix}#{field == 'sourceCommit' ? 'Commit' : field[0].upcase + field[1..]}"
+        line = /^#{Regexp.escape(label)}:\s*#{Regexp.escape(value)}\s*$/
+        errors << "releaseBinding testRun does not contain #{label}: #{value}" unless contents.match?(line)
+      end
     end
   else
     errors << "releaseBinding testRun does not exist: #{test_run}"
@@ -128,21 +177,58 @@ else
   errors << "releaseBinding.testRun must be a safe upmctl/doc path"
 end
 
+if checksums_path.empty?
+  errors << "release archive SHA256SUMS is required for complete artifact binding"
+elsif !File.file?(checksums_path)
+  errors << "release archive SHA256SUMS does not exist: #{checksums_path}"
+else
+  checksum_entries = {}
+  File.foreach(checksums_path, chomp: true).with_index(1) do |line, line_number|
+    match = line.match(/\A([0-9a-f]{64})  ([^\/]+)\z/)
+    unless match
+      errors << "invalid SHA256SUMS entry at line #{line_number}"
+      next
+    end
+    sha, filename = match.captures
+    if checksum_entries.key?(filename)
+      errors << "duplicate SHA256SUMS entry for #{filename}"
+    else
+      checksum_entries[filename] = sha
+    end
+  end
+  dist_dir = File.dirname(File.expand_path(checksums_path))
+  artifact_values.each do |name, artifact|
+    archive = artifact["archive"]
+    expected_sha = artifact["sha256"]
+    next unless archive.is_a?(String) && expected_sha.is_a?(String)
+    checksum_sha = checksum_entries[archive]
+    errors << "releaseBinding #{name} sha256 does not match SHA256SUMS" unless checksum_sha == expected_sha
+    archive_path = File.join(dist_dir, archive)
+    if !File.file?(archive_path) || File.symlink?(archive_path)
+      errors << "release archive is missing or not a regular file: #{archive_path}"
+    elsif Digest::SHA256.file(archive_path).hexdigest != expected_sha
+      errors << "release archive bytes do not match releaseBinding #{name} sha256"
+    end
+  end
+end
+
 errors << "expected release version is required" if expected_version.empty?
 errors << "expected release commit must be 40 lowercase hex" unless expected_commit.match?(/\A[0-9a-f]{40}\z/)
 if !expected_version.empty? && release_version.is_a?(String) && release_version != expected_version
   errors << "releaseBinding version #{release_version} does not match expected #{expected_version}"
 end
 
-if tested_commit.is_a?(String) && tested_commit.match?(/\A[0-9a-f]{40}\z/) && expected_commit.match?(/\A[0-9a-f]{40}\z/)
+if artifact_commits.length == 1 && artifact_commits.first.is_a?(String) &&
+    artifact_commits.first.match?(/\A[0-9a-f]{40}\z/) && expected_commit.match?(/\A[0-9a-f]{40}\z/)
+  tested_commit = artifact_commits.first
   commit_exists = system("git", "-C", repo_dir, "cat-file", "-e", "#{tested_commit}^{commit}", out: File::NULL, err: File::NULL)
   expected_exists = system("git", "-C", repo_dir, "cat-file", "-e", "#{expected_commit}^{commit}", out: File::NULL, err: File::NULL)
   if !commit_exists || !expected_exists
     errors << "releaseBinding tested/expected commit is unavailable in this checkout"
   elsif !system("git", "-C", repo_dir, "merge-base", "--is-ancestor", tested_commit, expected_commit, out: File::NULL, err: File::NULL)
     errors << "testedSourceCommit is not an ancestor of expected commit"
-  elsif !system("git", "-C", repo_dir, "diff", "--quiet", "#{tested_commit}..#{expected_commit}", "--", *runtime_paths, out: File::NULL, err: File::NULL)
-    errors << "runtime scope changed after testedSourceCommit"
+  elsif !system("git", "-C", repo_dir, "diff", "--quiet", "#{tested_commit}..#{expected_commit}", "--", *release_input_paths, out: File::NULL, err: File::NULL)
+    errors << "release input scope changed after tested source commit"
   end
 end
 

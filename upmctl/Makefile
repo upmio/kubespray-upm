@@ -57,6 +57,7 @@ test-cd-scripts:
 
 test-ci-release-gate:
 	./scripts/tests/test_gitlab_release_gate.sh
+	./scripts/tests/test_release_artifact_pipeline.sh
 
 test-release-gate-docs:
 	./scripts/tests/test-release-gate-docs.sh
