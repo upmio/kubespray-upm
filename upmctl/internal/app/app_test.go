@@ -128,6 +128,18 @@ func (r *countingRunner) Run(context.Context, runner.Command) (runner.Result, er
 	return runner.Result{}, nil
 }
 
+func TestNewDoesNotInheritHostMutationEnvironment(t *testing.T) {
+	service := New(&countingRunner{})
+
+	environment, err := service.mutationEnv()
+	if err == nil {
+		t.Fatalf("New() mutation environment = %#v, want deterministic unavailable error", environment)
+	}
+	if environment != nil {
+		t.Fatalf("New() mutation environment = %#v, want nil", environment)
+	}
+}
+
 type planFixtureRunner struct {
 	results    map[string]runner.Result
 	commands   []runner.Command
