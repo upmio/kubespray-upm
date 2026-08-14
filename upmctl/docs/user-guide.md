@@ -117,9 +117,11 @@ upmctl config validate --file "$CONFIG_FILE" --output json \
 得到相同摘要。CLI 只显示 secret provider、key 和引用文件名，不显示秘密值或完整引用路径。
 
 显式 `config validate --file` 的 `schema`、`semantics` 为静态结果；`capacity`、`network`、
-`secrets` 的 `NOT_CHECKED` 表示尚未检查，绝不能作为部署前置条件已通过。未实现交互向导：
-不带 `--non-interactive` 时，非本地控制TTY返回 `UPMCTL_INTERACTIVE_REQUIRED`，本地TTY
-返回 `UPMCTL_NOT_IMPLEMENTED`。不要通过管道、环境变量或stdin向该命令补值。
+`secrets` 的 `NOT_CHECKED` 表示尚未检查，绝不能作为部署前置条件已通过。管理员也可在本地
+控制 TTY 中运行 `upmctl config init --file "$CONFIG_FILE" --interactive`：向导只读取人工键入
+的非秘密配置，显示脱敏摘要，并要求准确输入随机确认 challenge 后才以相同的 `0600`、无覆盖
+边界发布文件。非 TTY 返回 `UPMCTL_INTERACTIVE_REQUIRED`；输入 `cancel` 或关闭终端返回
+`UPMCTL_INTERRUPTED`。不要通过管道、环境变量或 stdin 模拟向导输入。
 
 ### 2.4 Observation
 
@@ -197,6 +199,7 @@ upmctl capabilities
 upmctl environment adopt --environment-id ENV_ID --workspace PATH
 upmctl context discover
 upmctl config init --file FILE --from SOURCE --non-interactive
+upmctl config init --file FILE --interactive
 upmctl config validate --file FILE
 upmctl config validate
 upmctl status
@@ -684,7 +687,7 @@ CLI 会在控制 TTY 中显示 Plan、action、target、risk、scope 和过期�
 4. 重新运行只读 Preflight 并复核 Plan；
 5. 原子创建唯一 Approval。
 
-当前可审批范围只有普通Worker R1 `vm.start`，以及普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`。对lifecycle Plan，审批前应确认维护窗口、drain影响和回滚/人工恢复责任；`k8s-1`和R3 `k8s-2`不能通过审批。
+当前可审批范围包括普通 Worker R1 `vm.start`、`k8s-3..k8s-8` 的 R2 `vm.stop` / `vm.restart`、固定拓扑 cluster deploy/destroy/start/stop/restart、单个尾部 Worker node add/remove，以及符合终态证据约束的 node recovery Plan。审批前必须按 action 检查维护窗口、drain/停机影响和人工恢复责任；`k8s-1`、服务节点 `k8s-2` 的单 VM lifecycle，以及非尾部或漂移目标不能通过审批。
 
 以下做法均不支持：
 

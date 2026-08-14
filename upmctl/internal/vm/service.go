@@ -418,9 +418,15 @@ func (s *Service) list(ctx context.Context, deployment upmcontext.Deployment, de
 				machine.Findings = append(machine.Findings, newFinding("LIBVIRT_DOMAIN_STATE_UNAVAILABLE", "libvirt", name, "libvirt domain state is unavailable"))
 				machine.Sources["libvirt"] = "unavailable"
 			} else {
-				machine.LibvirtState = normalize(result.Stdout)
+				libvirtState, stateValid := normalizeLibvirtState(result.Stdout)
+				machine.LibvirtState = libvirtState
 				machine.Power.Libvirt = machine.LibvirtState
-				machine.Sources["libvirt"] = "observed"
+				if stateValid {
+					machine.Sources["libvirt"] = "observed"
+				} else {
+					machine.Sources["libvirt"] = "unavailable"
+					machine.Findings = append(machine.Findings, newFinding("LIBVIRT_DOMAIN_STATE_INVALID", "libvirt", name, "libvirt returned an unrecognized domain state"))
+				}
 				domInfo, infoErr := s.runner.Run(ctx, s.virshCommand("dominfo", machine.LibvirtID))
 				if infoErr == nil {
 					machine.Sources["libvirtInfo"] = "observed"
@@ -669,7 +675,11 @@ func (s *Service) virshCommand(args ...string) runner.Command {
 	boundArgs := make([]string, 0, len(args)+2)
 	boundArgs = append(boundArgs, "--connect", libvirtSystemURI)
 	boundArgs = append(boundArgs, args...)
-	return runner.Command{Executable: s.virshExecutable, Args: boundArgs}
+	return runner.Command{
+		Executable: s.virshExecutable,
+		Args:       boundArgs,
+		Env:        []string{"LANG=C", "LC_ALL=C"},
+	}
 }
 
 // managedNodeNameFromDomain maps only documented Vagrant/libvirt domain
@@ -818,6 +828,21 @@ func normalizeVagrantState(value string) string {
 		return "poweroff"
 	default:
 		return value
+	}
+}
+
+// normalizeLibvirtState accepts only the stable English values emitted by
+// `virsh domstate` under the C locale. virshCommand pins that locale so host
+// language settings cannot silently change lifecycle decisions. Treat any
+// future or localized value as unavailable instead of accepting an unsafe
+// state that would skip the fixed SSH reachability probe.
+func normalizeLibvirtState(value string) (string, bool) {
+	value = normalize(value)
+	switch value {
+	case "no state", "running", "blocked", "paused", "in shutdown", "shut off", "poweroff", "stopped", "crashed", "pmsuspended":
+		return value, true
+	default:
+		return "unknown", false
 	}
 }
 

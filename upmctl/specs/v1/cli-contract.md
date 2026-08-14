@@ -142,7 +142,7 @@ executionAvailable=true
 
 `config validate`使用有限语法allowlist解析`config.rb`，不执行Ruby。Legacy工作区的validate/status只做被动文件观察，不调用Vagrant或加载kubeconfig。`status`表示上下文、配置和VM观察状态，不等于完整CNI、Addon或业务端点验收。
 
-声明式输入的`config init --file FILE --from SOURCE --non-interactive`和`config validate --file FILE`是独立的离线命令：只接触显式普通文件，绝不发现或访问workspace，绝不调用Vagrant、virsh、Kubespray、kubectl、Helm或Shell。init只发布此前不存在的0600规范化JSON目标；validate只完成schema/semantics静态检查，capacity、network和secrets固定为`NOT_CHECKED`。秘密值和完整秘密引用路径不得写入业务输出或运行日志。交互向导尚不可用，在非TTY上返回`UPMCTL_INTERACTIVE_REQUIRED`，在本地TTY上返回`UPMCTL_NOT_IMPLEMENTED`；不得从stdin、环境变量或现场状态静默补值。完整边界见[Phase 3b](phase-3b-declarative-config.md)。
+声明式输入的`config init --file FILE --from SOURCE --non-interactive`、`config init --file FILE --interactive`和`config validate --file FILE`是独立的离线命令：只接触显式普通文件或本地控制TTY输入，绝不发现或访问workspace，绝不调用Vagrant、virsh、Kubespray、kubectl、Helm或Shell。init只发布此前不存在的0600规范化JSON目标；validate只完成schema/semantics静态检查，capacity、network和secrets固定为`NOT_CHECKED`。秘密值和完整秘密引用路径不得写入业务输出或运行日志。交互向导只读取人工键入的非秘密字段，显示脱敏摘要并要求随机challenge；非TTY返回`UPMCTL_INTERACTIVE_REQUIRED`，取消或关闭终端返回`UPMCTL_INTERRUPTED`，不得从stdin、环境变量或现场状态静默补值。完整边界见[Phase 3b](phase-3b-declarative-config.md)。
 
 ### Environment adopt契约
 

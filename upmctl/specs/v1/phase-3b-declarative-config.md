@@ -10,6 +10,7 @@ Vagrant/Kubespray 产物，也不部署 Kubernetes。它与 legacy `vagrant/conf
 
 ```text
 upmctl config init --file FILE --from SOURCE --non-interactive
+upmctl config init --file FILE --interactive
 upmctl config validate --file FILE
 upmctl config validate [--workspace PATH]       # 既有 legacy config.rb 路径
 ```
@@ -23,11 +24,10 @@ upmctl config validate [--workspace PATH]       # 既有 legacy config.rb 路径
 - `config validate --file` 是静态校验。它报告 schema、semantics、capacity、network、
   secrets 五组结果；后三组固定为 `NOT_CHECKED`，不能被理解为已完成现场验证。
 
-当前切片还不提供交互向导。`config init --file FILE` 与
-`config init --file FILE --interactive` 在无本地控制 TTY 时返回
-`UPMCTL_INTERACTIVE_REQUIRED`；在 TTY 上返回 `UPMCTL_NOT_IMPLEMENTED`，不得悄悄
-回退为读取 stdin、环境变量或现场状态。向导、返回上一步、取消和 Bridge 风险确认属于
-后续 M1 UX 切片。
+交互向导只从本地控制 TTY 读取人工键入的非秘密字段，空输入接受显示的默认值；它不读取
+stdin、环境变量、workspace 或现场状态。向导显示脱敏静态摘要，并要求准确输入随机 challenge
+后才通过与非交互 init 相同的 `0600`、无覆盖边界发布。无控制 TTY 返回
+`UPMCTL_INTERACTIVE_REQUIRED`；输入 `cancel` 或关闭终端返回 `UPMCTL_INTERRUPTED`。
 
 ## 2. 文件和秘密边界
 

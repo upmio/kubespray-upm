@@ -182,6 +182,20 @@ commands:
     currentAutomatedEvidence: UNIT_AND_OFFLINE_AUDIT
     requiredLiveCoverage: false
 
+  - id: CMD-CONFIG-INIT-INTERACTIVE
+    command: "upmctl config init --file FILE --interactive"
+    support: IMPLEMENTED
+    executionClass: LOCAL_CONFIG_WRITE
+    actor: HUMAN_TTY_ONLY
+    successKind: ConfigInitResult
+    successExit: [0]
+    errorExit: [2, 3, 6, 70]
+    writes: ["explicit FILE only"]
+    liveSafe: true
+    liveSafetyCondition: "The wizard reads only typed non-secret values from the controlling TTY, requires an exact challenge, and publishes through the private no-overwrite boundary."
+    currentAutomatedEvidence: UNIT_TTY_FIXTURE
+    requiredLiveCoverage: true
+
   - id: CMD-CONFIG-VALIDATE-FILE
     command: "upmctl config validate --file FILE"
     support: IMPLEMENTED
@@ -334,7 +348,7 @@ commands:
     policyExit: [3]
     errorExit: [3, 4, 6, 70]
     liveSafe: true
-    specialAssertion: "An approved, fresh ordinary-Worker R1 vm.start or eligible R2 vm.stop/vm.restart Plan may return applyDecision=READY and executionAvailable=true with exit 0. Out-of-scope lifecycle Plans return a readable BLOCKED result with executionAvailable=false and exit 3."
+    specialAssertion: "An approved, fresh supported fixed VM, cluster, tail-Worker node, or node recovery Plan may return applyDecision=READY and executionAvailable=true with exit 0. Out-of-scope or drifted Plans return a readable BLOCKED result with executionAvailable=false and exit 3."
     currentAutomatedEvidence: UNIT_AND_CONDITIONAL_VALIDATION_SCRIPT
     requiredLiveCoverage: true
 
@@ -348,7 +362,7 @@ commands:
     writes:
       - ".upmctl/approvals/by-plan/<planId>.json"
     liveSafe: true
-    liveSafetyCondition: "Normal mode requires an eligible unexpired ACTION_REQUIRED R1 vm.start or Phase 3a R2 vm.stop/vm.restart Plan with PASSED preflight and an on-console human. The only automated exception is a disposable test candidate built with upmctl_test, exact UPMCTL_TEST_ENVIRONMENT_ID, UPMCTL_TEST_AUTO_APPROVAL=1, and private --log-file. k8s-1, R3 k8s-2, and out-of-scope lifecycle Plans must reject before Approval state is written."
+    liveSafetyCondition: "Normal mode requires an eligible unexpired ACTION_REQUIRED fixed VM, cluster, tail-Worker node, or node recovery Plan with PASSED preflight and an on-console human. The only automated exception is a disposable test candidate built with upmctl_test, exact UPMCTL_TEST_ENVIRONMENT_ID, UPMCTL_TEST_AUTO_APPROVAL=1, and private --log-file. Control-plane/service-node single-VM lifecycle, non-tail, drifted, and out-of-scope Plans must reject before Approval state is written."
     currentAutomatedEvidence: FIXTURE_TTY_AND_TAGGED_TEST_AUTO
     requiredLiveCoverage: true
 
@@ -509,6 +523,36 @@ commands:
     liveSafetyCondition: "Only the next contiguous or highest ordinary Worker is eligible. A real add/remove requires explicit maintenance-window authorization; host-safe coverage uses BLOCKED plans and no mutation."
     specialAssertion: "node.add uses fixed Vagrant no-provision plus Kubespray facts/scale; node.remove uses fresh disruption evidence, drain, Kubespray remove-node, then fixed Vagrant destroy."
     currentAutomatedEvidence: UNIT_AND_CLI_FIXTURE_APPLY_CASE
+    requiredLiveCoverage: true
+
+  - id: CMD-NODE-RECOVER-ADD
+    command: "upmctl plan node recover-add --operation-id OPERATION_ID [--node NODE]"
+    support: IMPLEMENTED_LIMITED
+    executionClass: CONTROL_STATE_WRITE
+    actor: ANY
+    successKind: Plan
+    successExit: [0]
+    policyExit: [3]
+    writes:
+      - ".upmctl/plans/<planId>.json only for a valid terminal partial/interrupted node.add Operation"
+    liveSafe: true
+    liveSafetyCondition: "Planning re-observes but does not mutate the target; only a proven terminal node.add VM boundary may produce the fixed cleanup Plan."
+    currentAutomatedEvidence: UNIT_ONLY
+    requiredLiveCoverage: true
+
+  - id: CMD-NODE-RECOVER-REMOVE
+    command: "upmctl plan node recover-remove --operation-id OPERATION_ID [--node NODE]"
+    support: IMPLEMENTED_LIMITED
+    executionClass: CONTROL_STATE_WRITE
+    actor: ANY
+    successKind: Plan
+    successExit: [0]
+    policyExit: [3]
+    writes:
+      - ".upmctl/plans/<planId>.json only for a valid terminal partial/interrupted node.remove Operation"
+    liveSafe: true
+    liveSafetyCondition: "Planning re-observes but does not mutate the target; only a proven terminal node.remove boundary may produce the fixed topology repair Plan."
+    currentAutomatedEvidence: UNIT_ONLY
     requiredLiveCoverage: true
 
   - id: CMD-VERIFY-REPORT

@@ -49,6 +49,37 @@ func TestRunSSHObservationHasFixedTimeout(t *testing.T) {
 	}
 }
 
+func TestVirshCommandPinsStableLocale(t *testing.T) {
+	command := NewService(&fakeRunner{}).virshCommand("domstate", "fixture-uuid")
+	want := []string{"LANG=C", "LC_ALL=C"}
+	if !reflect.DeepEqual(command.Env, want) {
+		t.Fatalf("virsh command environment = %#v, want %#v", command.Env, want)
+	}
+}
+
+func TestNormalizeLibvirtStateRejectsLocalizedOrUnknownOutput(t *testing.T) {
+	tests := []struct {
+		name      string
+		raw       string
+		wantState string
+		wantValid bool
+	}{
+		{name: "running", raw: "running\n", wantState: "running", wantValid: true},
+		{name: "shut off", raw: "shut off\n", wantState: "shut off", wantValid: true},
+		{name: "localized", raw: "运行\n", wantState: "unknown", wantValid: false},
+		{name: "unexpected", raw: "future state\n", wantState: "unknown", wantValid: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			state, valid := normalizeLibvirtState(test.raw)
+			if state != test.wantState || valid != test.wantValid {
+				t.Fatalf("normalizeLibvirtState(%q) = (%q, %t), want (%q, %t)", test.raw, state, valid, test.wantState, test.wantValid)
+			}
+		})
+	}
+}
+
 func TestServiceListAggregatesVagrantLibvirtAndKubernetes(t *testing.T) {
 	workspace := t.TempDir()
 	mustWriteID(t, workspace, "k8s-1", "11111111-1111-4111-8111-111111111111")
