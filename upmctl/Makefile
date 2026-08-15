@@ -66,6 +66,7 @@ test-release-gate-docs:
 
 test-release-packaging:
 	./scripts/tests/test_build_metadata.sh
+	./scripts/tests/test_test_candidate_partition.sh
 	./scripts/tests/test_bootstrap_release.sh
 	./scripts/tests/test_release_smoke_companion.sh
 
