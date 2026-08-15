@@ -35,6 +35,19 @@ type Mutation struct {
 	After  Result
 }
 
+// PreparedMutation is the exact, read-only rendering of an allowlisted
+// inventory change. It lets the node-recovery publication module stage a
+// multi-file roll-forward transaction without changing the canonical
+// inventory before the publication manifest is durable.
+type PreparedMutation struct {
+	Path        string
+	Mode        os.FileMode
+	BeforeBytes []byte
+	AfterBytes  []byte
+	Before      Result
+	After       Result
+}
+
 // RemoveNodeInput describes the inverse of AddNode for a recovery workflow.
 // ExpectedNodes is the topology currently present in the generated inventory;
 // it may already exclude Target when the failed add stopped before the
@@ -108,31 +121,56 @@ func AddNode(input AddNodeInput) (Mutation, error) {
 // If the target was never published (the normal interrupted-after-VM case),
 // the operation is a strict, audited no-op after proving the current digest.
 func RemoveNode(input RemoveNodeInput) (Mutation, error) {
-	if err := validateRemoveInput(input); err != nil {
+	prepared, err := PrepareRemoveNode(input)
+	if err != nil {
 		return Mutation{}, err
+	}
+	if bytes.Equal(prepared.BeforeBytes, prepared.AfterBytes) {
+		return Mutation{Path: prepared.Path, Before: prepared.Before, After: prepared.After}, nil
+	}
+	beforeInfo, err := os.Lstat(prepared.Path)
+	if err != nil || beforeInfo.Mode()&os.ModeSymlink != 0 || !beforeInfo.Mode().IsRegular() || beforeInfo.Mode().Perm() != prepared.Mode.Perm() {
+		return Mutation{}, fmt.Errorf("%w: inventory identity changed before replacement", ErrMutationUnsafe)
+	}
+	if err := atomicReplace(prepared.Path, beforeInfo, prepared.BeforeBytes, prepared.AfterBytes); err != nil {
+		return Mutation{}, err
+	}
+	after, err := Load(input.Workspace, expectedWithoutTarget(input.ExpectedNodes, input.Target))
+	if err != nil {
+		return Mutation{}, fmt.Errorf("%w: strict read-back failed: %v", ErrMutationUnsafe, err)
+	}
+	return Mutation{Path: prepared.Path, Before: prepared.Before, After: after}, nil
+}
+
+// PrepareRemoveNode validates and renders the exact tail-worker removal but
+// performs no write. The returned bytes remain bound to the admitted semantic
+// digest and are suitable only for compare-and-swap publication.
+func PrepareRemoveNode(input RemoveNodeInput) (PreparedMutation, error) {
+	if err := validateRemoveInput(input); err != nil {
+		return PreparedMutation{}, err
 	}
 	root, err := safeWorkspace(input.Workspace)
 	if err != nil {
-		return Mutation{}, err
+		return PreparedMutation{}, err
 	}
 	path, original, err := selectAndRead(root)
 	if err != nil {
-		return Mutation{}, err
+		return PreparedMutation{}, err
 	}
 	beforeInfo, err := os.Lstat(path)
 	if err != nil || beforeInfo.Mode()&os.ModeSymlink != 0 || !beforeInfo.Mode().IsRegular() {
-		return Mutation{}, fmt.Errorf("%w: inventory identity is not a regular file", ErrMutationUnsafe)
+		return PreparedMutation{}, fmt.Errorf("%w: inventory identity is not a regular file", ErrMutationUnsafe)
 	}
 	before, err := resultForContents(path, original, input.ExpectedNodes)
 	if err != nil {
-		return Mutation{}, err
+		return PreparedMutation{}, err
 	}
 	if before.SemanticDigest != input.ExpectedSemanticDigest {
-		return Mutation{}, fmt.Errorf("%w: got %s, want %s", ErrDigestMismatch, before.SemanticDigest, input.ExpectedSemanticDigest)
+		return PreparedMutation{}, fmt.Errorf("%w: got %s, want %s", ErrDigestMismatch, before.SemanticDigest, input.ExpectedSemanticDigest)
 	}
 	targetIndex, validTarget := nodeIndex(input.Target)
 	if !validTarget {
-		return Mutation{}, fmt.Errorf("%w: target is not a canonical node", ErrMutationUnsafe)
+		return PreparedMutation{}, fmt.Errorf("%w: target is not a canonical node", ErrMutationUnsafe)
 	}
 	targetPresent := false
 	for _, node := range input.ExpectedNodes {
@@ -141,27 +179,33 @@ func RemoveNode(input RemoveNodeInput) (Mutation, error) {
 		}
 	}
 	if targetPresent && targetIndex != len(input.ExpectedNodes) {
-		return Mutation{}, fmt.Errorf("%w: target must be the highest inventory node", ErrMutationUnsafe)
+		return PreparedMutation{}, fmt.Errorf("%w: target must be the highest inventory node", ErrMutationUnsafe)
 	}
 	if !targetPresent {
-		return Mutation{Path: path, Before: before, After: before}, nil
+		return PreparedMutation{Path: path, Mode: beforeInfo.Mode().Perm(), BeforeBytes: original, AfterBytes: append([]byte(nil), original...), Before: before, After: before}, nil
 	}
 	updated, err := removeNodeContents(original, input.Target, targetIndex, len(input.ExpectedNodes))
 	if err != nil {
-		return Mutation{}, err
+		return PreparedMutation{}, err
 	}
 	if bytes.Equal(original, updated) {
-		return Mutation{}, fmt.Errorf("%w: target declaration was not removed", ErrMutationUnsafe)
+		return PreparedMutation{}, fmt.Errorf("%w: target declaration was not removed", ErrMutationUnsafe)
 	}
-	if err := atomicReplace(path, beforeInfo, original, updated); err != nil {
-		return Mutation{}, err
-	}
-	afterNodes := append([]string(nil), input.ExpectedNodes[:len(input.ExpectedNodes)-1]...)
-	after, err := Load(root, afterNodes)
+	after, err := resultForContents(path, updated, expectedWithoutTarget(input.ExpectedNodes, input.Target))
 	if err != nil {
-		return Mutation{}, fmt.Errorf("%w: strict read-back failed: %v", ErrMutationUnsafe, err)
+		return PreparedMutation{}, fmt.Errorf("%w: rendered inventory failed strict validation: %v", ErrMutationUnsafe, err)
 	}
-	return Mutation{Path: path, Before: before, After: after}, nil
+	return PreparedMutation{Path: path, Mode: beforeInfo.Mode().Perm(), BeforeBytes: original, AfterBytes: updated, Before: before, After: after}, nil
+}
+
+func expectedWithoutTarget(expected []string, target string) []string {
+	result := make([]string, 0, len(expected))
+	for _, name := range expected {
+		if name != target {
+			result = append(result, name)
+		}
+	}
+	return result
 }
 
 func validateAddInput(input AddNodeInput) error {

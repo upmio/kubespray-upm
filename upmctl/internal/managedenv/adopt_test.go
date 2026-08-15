@@ -1,6 +1,7 @@
 package managedenv
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -296,6 +297,15 @@ func TestReplaceAcceptsLegacyStateEncodingAndDefaultStatus(t *testing.T) {
 	}
 	next := expected
 	next.Status = "ACTIVE"
+	rendered, err := store.PrepareReplace(expected, next)
+	if err != nil {
+		t.Fatalf("PrepareReplace() rejected semantically equivalent legacy state: %v", err)
+	}
+	stillLegacy, err := os.ReadFile(path)
+	canonicalPath, canonicalErr := filepath.EvalSymlinks(path)
+	if err != nil || canonicalErr != nil || !bytes.Equal(stillLegacy, rendered.Before) || rendered.Path != canonicalPath || rendered.Mode.Perm() != 0o600 {
+		t.Fatalf("PrepareReplace() changed or misbound state: rendered=%#v err=%v", rendered, err)
+	}
 	if _, err := store.Replace(expected, next); err != nil {
 		t.Fatalf("Replace() rejected semantically equivalent legacy state: %v", err)
 	}

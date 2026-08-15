@@ -53,6 +53,14 @@ func TestApprovalApplicationLifecycleBecomesReadyForSupportedWorker(t *testing.T
 		t.Fatalf("granted Approval = %#v", granted)
 	}
 	assertReadOnlyCommands(t, grantRunner.commands)
+	if len(grantRunner.commands) == 0 || len(grantRunner.commands)%2 != 0 {
+		t.Fatalf("GrantApproval read-only command count = %d, want two complete preflight observations", len(grantRunner.commands))
+	}
+	for index := 0; index < len(grantRunner.commands)/2; index++ {
+		if !reflect.DeepEqual(grantRunner.commands[index], grantRunner.commands[index+len(grantRunner.commands)/2]) {
+			t.Fatalf("Approval publication preflight command %d = %#v, want fresh replay of %#v", index, grantRunner.commands[index+len(grantRunner.commands)/2], grantRunner.commands[index])
+		}
+	}
 	approvalPath := filepath.Join(workspace, ".upmctl", "approvals", "by-plan", created.PlanID+".json")
 	approvalContents, err := os.ReadFile(approvalPath)
 	if err != nil {

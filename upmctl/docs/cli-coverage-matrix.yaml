@@ -50,12 +50,24 @@ executionClasses:
   RECOVERY_CONTROL_STATE_WRITE:
     targetMutation: false
     description: "May re-observe a managed environment and append immutable Operation journal evidence, but cannot invoke an executor or replay Vagrant."
+  LOCAL_PUBLICATION_RECOVERY_WRITE:
+    targetMutation: false
+    description: "May roll forward only the exact four manifest-bound node.remove topology artifacts, publication metadata, and missing journal suffix while performing read-only external verification; it cannot replay a target mutation."
   TARGET_MUTATION_EXECUTABLE:
     targetMutation: true
     description: "Only explicitly documented approved fixed VM, cluster, and one-tail-Worker node workflows may mutate a target."
   TARGET_MUTATION_CLOSED:
     targetMutation: false
     description: "Current release must fail closed without invoking an executor or legacy script."
+
+actorPolicies:
+  ANY: "No human-presence or prior-authorization restriction beyond the command's ordinary validation."
+  NONE: "No caller can execute this unavailable capability."
+  HUMAN_TTY_ONLY: "The current command requires a local controlling human TTY."
+  HUMAN_TTY_ONLY_OR_TEST_CANDIDATE: "The current command requires a local human TTY except for the separately gated upmctl_test candidate path."
+  APPROVED_PLAN_CALLER: "The current Apply must present an unexpired approved Plan that has not yet been claimed."
+  HUMAN_TTY_AND_APPROVED_PLAN_CALLER: "Approval is created from a local human TTY; Apply consumes that approved Plan through the ordinary caller boundary."
+  ALREADY_CLAIMED_PLAN_CALLER: "The current Apply repeats the same immutable already-claimed Plan; original human Approval is retained even if Plan or Approval TTL has since expired."
 
 stories:
   - id: US-CLI-01
@@ -525,6 +537,23 @@ commands:
     currentAutomatedEvidence: UNIT_AND_CLI_FIXTURE_APPLY_CASE
     requiredLiveCoverage: true
 
+  - id: CMD-NODE-REMOVE-PUBLICATION-CONTINUATION
+    command: "repeat the same upmctl apply --plan-id PLAN_ID after an ordinary node.remove publication crash"
+    support: IMPLEMENTED_LIMITED
+    executionClass: LOCAL_PUBLICATION_RECOVERY_WRITE
+    actor: ALREADY_CLAIMED_PLAN_CALLER
+    successKind: ApplyResult
+    successExit: [0]
+    policyExit: [3]
+    errorExit: [4, 5, 6, 70]
+    writes:
+      - "only the exact four allowlisted publication artifacts, publication marker/fencing metadata, and missing journal suffix entries"
+    liveSafe: false
+    liveSafetyCondition: "Not a public operation resume and not an arbitrary Apply retry. It is eligible only for one exact RUNNING ordinary node.remove with a successful durable destroy receipt, exact Plan/Approval/Claim/Operation/target/fencing/manifest binding, and a maintenance-window authorized disposable fixture. It never replays Vagrant, Kubespray, Ansible, or kubectl mutation."
+    specialAssertion: "PREPARED, mixed ACTIVE, all-after ACTIVE, COMMITTED, and COMMITTED_ACTIVE vectors converge with the same Claim/Operation. Any marker/blob/binding/drift mismatch fails closed; a durable destroy POST fencing record is never advanced again."
+    currentAutomatedEvidence: UNIT_AND_FAULT_INJECTION
+    requiredLiveCoverage: true
+
   - id: CMD-NODE-RECOVER-ADD
     command: "upmctl plan node recover-add --operation-id OPERATION_ID [--node NODE]"
     support: IMPLEMENTED_LIMITED
@@ -537,7 +566,7 @@ commands:
       - ".upmctl/plans/<planId>.json only for a valid terminal partial/interrupted node.add Operation"
     liveSafe: true
     liveSafetyCondition: "Planning re-observes but does not mutate the target; only a proven terminal node.add VM boundary may produce the fixed cleanup Plan."
-    currentAutomatedEvidence: UNIT_ONLY
+    currentAutomatedEvidence: UNIT_AND_FAULT_INJECTION
     requiredLiveCoverage: true
 
   - id: CMD-NODE-RECOVER-REMOVE
@@ -552,7 +581,7 @@ commands:
       - ".upmctl/plans/<planId>.json only for a valid terminal partial/interrupted node.remove Operation"
     liveSafe: true
     liveSafetyCondition: "Planning re-observes but does not mutate the target; only a proven terminal node.remove boundary may produce the fixed topology repair Plan."
-    currentAutomatedEvidence: UNIT_ONLY
+    currentAutomatedEvidence: UNIT_AND_FAULT_INJECTION
     requiredLiveCoverage: true
 
   - id: CMD-VERIFY-REPORT
@@ -830,6 +859,14 @@ requiredTestCases:
     expectedExit: [0, 3, 4, 5, 6]
     assertions: ["cluster and node workflows persist Claim before the first executor call", "fixed Vagrant/Kubespray argv only", "each step has receipt and postcondition evidence", "Managed State compare-and-replace accepts legacy default-status encoding but rejects drift", "PARTIAL/INTERRUPTED never blind-replay a completed external step"]
     liveSafety: REQUIRES_EXPLICIT_TARGET_MUTATION_AUTHORIZATION
+
+  - id: TC-EXEC-004
+    story: US-EXEC-01
+    command: "repeat the same upmctl apply --plan-id PLAN_ID after fault injection at ordinary node.remove publication boundaries"
+    setup: "Explicitly authorized disposable libvirt/Kubernetes fixture with a successful durable node.remove VM-destroy receipt and an injected PREPARED, mixed ACTIVE, all-after ACTIVE, COMMITTED, or COMMITTED_ACTIVE crash point."
+    expectedExit: [0, 3, 4, 6, 70]
+    assertions: ["same Plan, Approval, Claim, Operation, and attempt are retained", "only the exact four manifest-bound files and missing journal suffix converge", "Vagrant, Kubespray, Ansible, and kubectl mutation commands are never replayed", "invalid binding or failed read-only verify fails closed", "real evidence remains pending until the authorized fault-injection run is saved"]
+    liveSafety: REQUIRES_EXPLICIT_FAULT_INJECTION_AUTHORIZATION
 
   - id: TC-OP-001
     story: US-OP-01

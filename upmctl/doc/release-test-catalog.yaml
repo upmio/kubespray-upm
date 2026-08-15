@@ -496,6 +496,16 @@ groups:
         destructive: false
         expected: "BLOCKED; no plan mutation or target change"
         evidence: [plan-json, blocker, snapshots]
+      - id: G6-004
+        story: "普通 node.remove 四文件 publication 崩溃续接"
+        level: DESTRUCTIVE_FAULT_INJECTION_E2E
+        command: "inject PREPARED/mixed ACTIVE/all-after ACTIVE/COMMITTED/COMMITTED_ACTIVE crash → repeat same claimed apply → verify"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "same Claim/Operation converges local publication and journal suffix; no Vagrant/Kubespray/Ansible/kubectl mutation replay"
+        evidence: [candidate-digest, plan, approval, claim, operation-journal, publication-manifest, fencing, command-audit, topology-before-after, verify]
+        status: PENDING_AUTHORIZED_E2E
 
   - id: G7
     name: verification-delivery

@@ -35,7 +35,7 @@ func ValidateActionContract(p Plan) error {
 // the command sequence in the Plan model; the executor may only consume this
 // exact sequence and cannot accept caller supplied argv.
 func validateEnvironmentMutationContract(p Plan) error {
-	if p.Disposition != DispositionActionRequired || !digestPattern.MatchString(p.Basis.InventoryDigest) || p.Basis.DisruptionDigest != "" || p.Maintenance != nil {
+	if p.Disposition != DispositionActionRequired || !digestPattern.MatchString(p.Basis.InventoryDigest) {
 		return fmt.Errorf("environment mutation Plan has no closed target or evidence contract")
 	}
 	if (p.Action == ActionClusterDeploy || p.Action == ActionClusterDestroy) && (p.Target.Kind != "Cluster" || p.Target.Name != "cluster" || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster") {
@@ -92,6 +92,14 @@ func validateEnvironmentMutationContract(p Plan) error {
 		} else if step.Resource != p.Target.Name {
 			return fmt.Errorf("node mutation step resource does not match target")
 		}
+	}
+	needsDisruption := p.Action == ActionNodeAddRecovery && len(want) > 0 && want[0] == "KUBESPRAY_REMOVE_NODE"
+	if needsDisruption {
+		if p.Maintenance == nil || !digestPattern.MatchString(p.Basis.DisruptionDigest) || p.Basis.DisruptionDigest != p.Maintenance.Disruption.Digest || p.Basis.InventoryDigest != p.Maintenance.Topology.InventoryDigest {
+			return fmt.Errorf("recover-add remove-node evidence contract is invalid")
+		}
+	} else if p.Maintenance != nil || p.Basis.DisruptionDigest != "" {
+		return fmt.Errorf("environment mutation carries unexpected disruption evidence")
 	}
 	return nil
 }

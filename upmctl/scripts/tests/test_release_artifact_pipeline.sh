@@ -29,7 +29,13 @@ abort "release-artifact-gate must reject lightweight or mismatched tags" unless 
 abort "release-artifact-gate must evaluate the produced checksum manifest" unless gate_commands.include?("evaluate-release-gate.sh") && gate_commands.include?("--checksums dist/SHA256SUMS")
 abort "release-artifact-gate must require complete evidence" unless gate_commands.include?("--require-complete")
 abort "release-artifact-gate must bind the tag version" unless gate_commands.include?('--expected-version "$version"')
-abort "release-artifact-gate must bind the tag commit" unless gate_commands.include?('--expected-commit "$CI_COMMIT_SHA"')
+abort "release-artifact-gate must validate the explicit R to E boundary" unless
+  gate_commands.include?("verify-release-evidence-commit.sh") &&
+    gate_commands.include?('--source-commit "$UPMCTL_RELEASE_SOURCE_COMMIT"') &&
+    gate_commands.include?('--evidence-commit "$CI_COMMIT_SHA"')
+abort "release-artifact-gate must bind archive evidence to R, not E" unless
+  gate_commands.include?('--expected-commit "$UPMCTL_RELEASE_SOURCE_COMMIT"') &&
+    !gate_commands.include?('--expected-commit "$CI_COMMIT_SHA"')
 
 release_needs = config.fetch("gitlab-release").fetch("needs")
 release_gate = release_needs.find { |entry| entry.is_a?(Hash) && entry["job"] == "release-artifact-gate" }

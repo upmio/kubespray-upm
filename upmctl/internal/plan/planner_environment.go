@@ -31,6 +31,10 @@ type EnvironmentMutationInput struct {
 	// and current read-only observation.  It is intentionally represented by
 	// the immutable step list rather than a caller-controlled command flag.
 	RecoveryNeedsKubespray bool
+	// RecoveryMaintenance binds the complete workload/storage disruption proof
+	// only for the recover-add variant that will invoke remove-node. The
+	// no-remove-node variant must leave this nil.
+	RecoveryMaintenance *MaintenanceEvidence
 }
 
 func NewClusterDeploy(input EnvironmentMutationInput) (Plan, error) {
@@ -139,6 +143,16 @@ func newEnvironmentMutation(input EnvironmentMutationInput, action, target strin
 		plan.RecoveryOfOperationID = input.RecoveryOperationID
 	}
 	if action == ActionNodeAddRecovery {
+		if input.RecoveryNeedsKubespray {
+			if input.RecoveryMaintenance == nil {
+				return Plan{}, fmt.Errorf("node add recovery remove-node requires immutable disruption evidence")
+			}
+			copy := *input.RecoveryMaintenance
+			plan.Maintenance = &copy
+			plan.Basis.DisruptionDigest = copy.Disruption.Digest
+		} else if input.RecoveryMaintenance != nil {
+			return Plan{}, fmt.Errorf("node add recovery without remove-node must not carry disruption evidence")
+		}
 		plan.DataImpact = []string{"remove only the VM and topology declaration left by the interrupted node.add"}
 		plan.ExpectedDisruption = []string{"the partially created tail Worker is removed"}
 	}
@@ -237,6 +251,7 @@ func blockedEnvironmentPlan(value Plan, blocker string) Plan {
 	value.Blockers = append(value.Blockers, blocker)
 	value.Steps, value.AffectedResources = []Step{}, []string{}
 	value.Basis.InventoryDigest = ""
+	value.Basis.DisruptionDigest = ""
 	value.Maintenance = nil
 	return value
 }

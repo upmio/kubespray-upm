@@ -185,7 +185,9 @@ release-artifact-gate:
     - version="${CI_COMMIT_TAG#upmctl-v}"
     - test "$CI_COMMIT_TAG" != "$version"
     - test -n "$version"
-    - ./scripts/tests/evaluate-release-gate.sh --checksums dist/SHA256SUMS --require-complete --expected-version "$version" --expected-commit "$CI_COMMIT_SHA"
+    - test -n "$UPMCTL_RELEASE_SOURCE_COMMIT"
+    - ./scripts/tests/verify-release-evidence-commit.sh --source-commit "$UPMCTL_RELEASE_SOURCE_COMMIT" --evidence-commit "$CI_COMMIT_SHA" --version "$version"
+    - ./scripts/tests/evaluate-release-gate.sh --checksums dist/SHA256SUMS --require-complete --expected-version "$version" --expected-commit "$UPMCTL_RELEASE_SOURCE_COMMIT"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
       when: on_success

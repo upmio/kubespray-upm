@@ -12,7 +12,7 @@
 - 由本机控制 TTY 上的人类创建或撤销受支持普通Worker R1 `vm.start`及R2 `vm.stop`/`vm.restart`的Approval，及只读查询Approval；
 - 对受支持普通Worker `k8s-3..k8s-8`执行固定的R1 `vm.start`或R2 lifecycle Apply：stop为`cordon -> drain -> halt`，restart在此前三步后执行`start -> health/new boot ID verification -> uncordon`；
 - 对固定拓扑执行 R3 `cluster.deploy/destroy/start/stop/restart`，以及对连续尾部普通 Worker 执行 R2 `node.add/remove`；这些动作均必须经过 Plan、fresh Preflight、Approval、Claim 和 Operation；
-- 读取Operation；cancel只阻止未开始步骤，观察式resume适用于`vm.start`和固定cluster start/stop/restart的receipt-bound恢复；普通Worker vm.stop/vm.restart、node及environment Operation不支持resume。
+- 读取Operation；cancel只阻止未开始步骤，观察式resume适用于`vm.start`和固定cluster start/stop/restart的receipt-bound恢复；普通Worker vm.stop/vm.restart、node及environment Operation不支持resume。唯一内部例外是已Claim普通`node.remove`成功destroy receipt后的四文件publication崩溃续接：管理员只能重复同一Apply，CLI只收敛allowlist本地文件和缺失journal/只读verify，不重放外部mutation、不创建新授权工件。
 
 当前版本明确不支持 Addon 安装/升级/卸载、MCP 写操作、通用 VM create/destroy、直接 `vm start/stop/restart/ssh` 和任意 provider/命令参数透传。可执行 lifecycle 范围严格限定为受管 libvirt 普通 Worker `k8s-3..k8s-8`、固定拓扑 cluster workflow 和连续尾 Worker node workflow：`k8s-1` 单节点 lifecycle 始终拒绝，R3 `k8s-2`、范围外、漂移或不安全 Plan 保持 `BLOCKED` / `UPMCTL_PLAN_ONLY_CAPABILITY`，且不产生目标环境副作用。
 
@@ -483,3 +483,8 @@ sudo rm /usr/local/bin/upmctl
 - 验收证据可按 `requestId` 追踪；host-safe验收必须证明未修改目标VM/Kubernetes，任何授权lifecycle E2E则必须另存Plan、Approval、Operation及前后身份/健康证据。
 
 如果测试环境只有 legacy 工作区、Release 构建信息仍为 `unknown`、真实依赖未连接、控制 TTY 未由人类验证，或只运行了 fixture/单元测试，则只能标记为“开发验证通过”，不能标记为“测试环境交付验收通过”。
+
+普通`node.remove` publication续接的单元/故障注入通过也只能证明本地协议；它不替代维护窗口内的
+真实VM/Kubernetes破坏性验证。生产或测试环境发生该窗口时，使用发布版本按用户手册重复同一已Claim
+Apply，并把Operation、requestId、manifest/marker元数据和三源只读观察作为审计证据；不要用旧脚本
+或直接Vagrant/Kubespray命令“补齐”状态。

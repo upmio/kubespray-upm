@@ -48,9 +48,15 @@
         "vm.start",
         "vm.stop",
         "vm.restart",
+        "cluster.deploy",
         "cluster.start",
         "cluster.stop",
-        "cluster.restart"
+        "cluster.restart",
+        "cluster.destroy",
+        "node.add",
+        "node.remove",
+        "node.add.recover",
+        "node.remove.recover"
       ]
     },
     "disposition": {
@@ -98,7 +104,7 @@
       "type": "object",
       "required": ["kind", "name"],
       "properties": {
-        "kind": { "enum": ["VirtualMachine", "Cluster"] },
+        "kind": { "enum": ["VirtualMachine", "Cluster", "Node"] },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -181,7 +187,7 @@
       "maxItems": 32,
       "items": {
         "type": "string",
-        "pattern": "^AC-[A-Z]+-[0-9]{3}$"
+        "pattern": "^AC-[A-Z0-9]+(-[A-Z0-9]+)*-[0-9]{3}$"
       }
     },
     "steps": {
@@ -227,7 +233,7 @@
             "maxItems": 32,
             "items": {
               "type": "string",
-              "pattern": "^AC-[A-Z]+-[0-9]{3}$"
+              "pattern": "^AC-[A-Z0-9]+(-[A-Z0-9]+)*-[0-9]{3}$"
             }
           }
         },
@@ -236,6 +242,10 @@
     },
     "maintenance": {
       "$ref": "maintenance-evidence.schema.json"
+    },
+    "recoveryOfOperationId": {
+      "type": "string",
+      "pattern": "^operation-[0-9a-f]{64}$"
     }
   },
   "allOf": [
@@ -269,6 +279,84 @@
             }
           }
         }
+      }
+    },
+    {
+      "if": {
+        "properties": { "action": { "pattern": "^node\\." } },
+        "required": ["action"]
+      },
+      "then": {
+        "properties": {
+          "target": {
+            "properties": {
+              "kind": { "const": "Node" },
+              "name": { "pattern": "^k8s-[3-8]$" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": { "enum": ["node.add.recover", "node.remove.recover"] }
+        },
+        "required": ["action"]
+      },
+      "then": {
+        "required": ["recoveryOfOperationId"]
+      },
+      "else": {
+        "properties": {
+          "recoveryOfOperationId": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": { "const": "node.add.recover" }
+        },
+        "required": ["action"]
+      },
+      "then": {
+        "oneOf": [
+          {
+            "required": ["maintenance"],
+            "properties": {
+              "basis": { "required": ["disruptionDigest"] },
+              "steps": {
+                "minItems": 1,
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": { "code": { "const": "KUBESPRAY_REMOVE_NODE" } },
+                    "required": ["code"]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "maintenance": false,
+              "basis": {
+                "properties": { "disruptionDigest": false }
+              },
+              "steps": {
+                "minItems": 1,
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": { "code": { "enum": ["VAGRANT_DESTROY_NODE_RECOVERY", "FIXED_STEP"] } },
+                    "required": ["code"]
+                  }
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     {

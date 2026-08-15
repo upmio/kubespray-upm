@@ -455,6 +455,9 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED 或可信的 
 | `UPMCTL_ADMISSION_INVALID` | 3 | Admission 存储 key、kind、Plan 绑定或工件内容无效 | 停止使用该工件，保留证据并升级支持 |
 | `UPMCTL_ADMISSION_CONFLICT` | 3 | 同一 Plan 的唯一 Admission 槽已有不可变工件 | 查看现有 Revocation/Claim，不覆盖 |
 | `UPMCTL_PLAN_ALREADY_CLAIMED` | 3 | Admission 中存在有效 Plan Claim | 查看关联 Operation；Claim 已单次消费 Approval，不能撤销或重新批准 |
+| `UPMCTL_PENDING_NODE_REMOVE_PUBLICATION_INVALID` | 3 | 普通`node.remove`的四文件publication与Plan、Approval、Claim、Operation、target、fencing、marker或摘要不能精确绑定 | 立即停止；不得新建Plan/Approval、删除工件或重放底层命令。保留Operation、manifest/marker元数据和runtime日志，按支持流程升级 |
+| `UPMCTL_RECOVERY_PUBLICATION_PENDING` | 6 | 精确publication存在，但本地文件尚未能安全收敛或锁暂时不可用 | 仅在同一已Claim的普通`node.remove` Plan 上重试同一`apply --plan-id`；不得替换Plan/Approval或执行Vagrant/Kubespray/kubectl mutation |
+| `UPMCTL_RECOVERY_PUBLICATION_POSTCONDITION_FAILED` | 3 | fresh Vagrant/libvirt/Kubernetes只读观察无法证明已destroy节点缺失 | 停止重试并恢复三源只读观察；不得把减少后的config当作缺失证明，也不得重放destroy |
 
 ### 8.2 Preflight blocker 代码
 
@@ -469,6 +472,23 @@ Preflight 的 `data.blockers` 不是顶层错误 envelope，但同样是稳定�
 - Approval：`UPMCTL_APPROVAL_MISSING`、`UPMCTL_APPROVAL_REVOKED`、`UPMCTL_APPROVAL_EXPIRED`、`UPMCTL_APPROVAL_INVALID`。
 
 `UPMCTL_PLAN_ONLY_CAPABILITY`不能通过修改环境消除：它明确表示目标不在当前 M1 lifecycle 执行范围内，而不是普通 Worker stop/restart 能力整体未发布。对所有受支持 Apply，环境锁和并发控制都是协议的一部分；若返回相关错误，应检查当前 Operation 和 lock，而不是绕过 CLI。`PARTIAL`/`INTERRUPTED` Operation 必须保留现场，不能重复 Apply。普通Worker vm.stop/vm.restart、node和environment Operation不支持resume；固定cluster start/stop/restart只允许通过其持久化step receipt和fresh观察执行action-specific resume，遇到未知回执、身份/拓扑漂移或并发fencing失败必须停止，不得重放命令。
+
+### 8.3 普通 node.remove 四文件 publication 中断
+
+此路径只适用于已存在同一Claim和成功VM-destroy receipt的普通`node.remove`。它不是
+故障通用修复或公开`operation resume`。先收集只读证据：
+
+```bash
+upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json
+upmctl context discover --workspace "$WORKSPACE" --output json
+find "$WORKSPACE/.upmctl/publications" -maxdepth 3 -exec ls -ld {} \;
+```
+
+不要读取或修改blob内容，不要删除`active.json`、`committed`、manifest、Plan、Approval、
+Claim或journal。若CLI给出`UPMCTL_RECOVERY_PUBLICATION_PENDING`且其错误details仍指向同一
+Operation，可使用同一`PLAN_ID`重复`apply`；CLI会重新取得Environment锁并自行决定是否能
+继续。若返回INVALID、DRIFT或POSTCONDITION_FAILED，停止重试并升级支持。无论哪种结果，
+禁止手工运行`vagrant destroy`、Kubespray `remove_node.yml`、Ansible或kubectl mutation。
 
 ## 9. 支持包收集
 

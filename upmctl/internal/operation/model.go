@@ -820,6 +820,12 @@ type ObservationRecorded struct {
 	ObservationComplete bool              `json:"observationComplete"`
 	Target              TargetObservation `json:"target"`
 	RecoveryFencing     *Fencing          `json:"recoveryFencing,omitempty"`
+	// PublicationFencing records the newer Environment lease that performed
+	// the narrowly permitted local node.remove topology roll-forward. It is
+	// not a general workflow-resume marker: only the durable destroy-step
+	// POST_EXECUTION observation may carry it.
+	PublicationFencing        *Fencing `json:"publicationFencing,omitempty"`
+	TopologyPublicationDigest *string  `json:"topologyPublicationDigest,omitempty"`
 }
 
 func (ObservationRecorded) operationJournalPayload() {}

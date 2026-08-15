@@ -285,6 +285,78 @@ func TestPostExecutionObservationMustFollowSuccessfulCommandCompletion(t *testin
 	}
 }
 
+func TestTopologyPublicationDigestIsStrictAndPostExecutionOnly(t *testing.T) {
+	intent := mustOperation(t)
+	valid := testDigest
+	for _, test := range []struct {
+		name   string
+		phase  string
+		digest *string
+	}{
+		{name: "valid post execution", phase: "POST_EXECUTION", digest: &valid},
+		{name: "malformed digest", phase: "POST_EXECUTION", digest: ptrString("sha256:not-a-digest")},
+		{name: "pre execution", phase: "PRE_EXECUTION", digest: &valid},
+		{name: "recovery", phase: "RECOVERY", digest: &valid},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			payload := ObservationRecorded{
+				Type: PayloadObservation, Phase: test.phase,
+				ObservedAt:          testCreatedAt.Add(time.Second).Format(time.RFC3339Nano),
+				ObservedStateDigest: testDigest, ObservationComplete: true,
+				Target:                    TargetObservation{Name: intent.Target.Name, Health: "STOPPED", VagrantState: "poweroff", LibvirtState: "shut off", SSHState: "unavailable", KubernetesState: "not-ready"},
+				TopologyPublicationDigest: test.digest,
+			}
+			if test.phase == "RECOVERY" {
+				payload.RecoveryFencing = &Fencing{LockID: intent.Fencing.LockID, Token: intent.Fencing.Token}
+			}
+			_, err := NewJournalEntry(intent, 1, 1, nil, testCreatedAt.Add(time.Second), payload)
+			if test.name == "valid post execution" {
+				if err != nil {
+					t.Fatalf("NewJournalEntry() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "topologyPublicationDigest") {
+				t.Fatalf("NewJournalEntry() error = %v, want topologyPublicationDigest rejection", err)
+			}
+		})
+	}
+}
+
+func TestTopologyPublicationDigestStrictJSONRoundTrip(t *testing.T) {
+	intent := mustOperation(t)
+	digest := testDigest
+	payload := ObservationRecorded{
+		Type: PayloadObservation, Phase: "POST_EXECUTION",
+		ObservedAt:          testCreatedAt.Add(time.Second).Format(time.RFC3339Nano),
+		ObservedStateDigest: testDigest, ObservationComplete: true,
+		Target:                    TargetObservation{Name: intent.Target.Name, Health: "STOPPED", VagrantState: "poweroff", LibvirtState: "shut off", SSHState: "unavailable", KubernetesState: "not-ready"},
+		TopologyPublicationDigest: &digest,
+	}
+	entry, err := NewJournalEntry(intent, 1, 1, nil, testCreatedAt.Add(time.Second), payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := encodeJournalEntry(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeJournalEntry(encoded, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := decoded.Payload.(ObservationRecorded)
+	if !ok || got.TopologyPublicationDigest == nil || *got.TopologyPublicationDigest != digest {
+		t.Fatalf("decoded topology publication digest = %#v", decoded.Payload)
+	}
+	tampered := bytes.Replace(encoded, []byte(`"topologyPublicationDigest":`), []byte(`"unknownPublicationField":true,"topologyPublicationDigest":`), 1)
+	if _, err := decodeJournalEntry(tampered, intent); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("strict journal decode error = %v, want unknown field rejection", err)
+	}
+}
+
+func ptrString(value string) *string { return &value }
+
 func TestSucceededRequiresHealthyIdentityPreservingObservation(t *testing.T) {
 	workspace := t.TempDir()
 	store := NewStore(workspace)

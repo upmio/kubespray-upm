@@ -274,13 +274,13 @@ func TestServiceListStoppedMachineUsesFixedSSHUnavailableWitness(t *testing.T) {
 		},
 		{
 			name:         "unexpected success is inconsistent",
-			vagrantState: "stopped", libvirtState: "poweroff",
+			vagrantState: "stopped", libvirtState: "shut off",
 			probeResult:  runner.Result{Started: true, ExitCode: 0},
 			wantSSHState: "reachable", wantSSHSource: "observed", wantHealth: "INCONSISTENT", wantFinding: "SSH_PROBE_UNEXPECTED_SUCCESS",
 		},
 		{
 			name:         "indeterminate probe is bounded by stopped power evidence",
-			vagrantState: "shut off", libvirtState: "stopped",
+			vagrantState: "shut off", libvirtState: "shut off",
 			probeResult: runner.Result{Started: false, ExitCode: -1}, probeErr: errors.New("vagrant ssh did not start"),
 			wantSSHState: "unavailable", wantSSHSource: "unavailable", wantHealth: "STOPPED", wantFinding: "SSH_PROBE_INFERRED_UNAVAILABLE",
 		},

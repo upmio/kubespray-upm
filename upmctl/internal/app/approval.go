@@ -214,6 +214,23 @@ func (s *Service) grantApproval(ctx context.Context, cwd, workspace, planID stri
 	if err != nil {
 		return approval.Approval{}, invalidApprovalError("", planID, err)
 	}
+	// Human presence and actor observation can outlive the preflight snapshot.
+	// Re-run the complete read-only admission immediately before publication so
+	// recover-add disruption evidence (and every other Plan basis) is fresh at
+	// the Approval boundary, not merely when the terminal exchange began.
+	publicationPreflight, appErr := s.PreflightPlan(ctx, cwd, workspace, planID, func() time.Time { return grantAt })
+	if appErr != nil {
+		return approval.Approval{}, appErr
+	}
+	if publicationPreflight.PreflightStatus != readiness.PreflightPassed {
+		return approval.Approval{}, preflightBlockedError(publicationPreflight)
+	}
+	if publicationPreflight.ApprovalStatus != readiness.ApprovalMissing {
+		return approval.Approval{}, approvalStateError(planID, publicationPreflight.ApprovalStatus)
+	}
+	if publicationPreflight.PlanDigest != finalPlan.PlanDigest {
+		return approval.Approval{}, invalidPlanError(planID, fmt.Errorf("Plan changed before Approval publication preflight"))
+	}
 	if _, err := approval.NewStore(deployment.Workspace).Save(created); err != nil {
 		return approval.Approval{}, mapApprovalStoreError(err, created.ApprovalID, planID)
 	}

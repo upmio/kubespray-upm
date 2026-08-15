@@ -47,6 +47,7 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 	// new command receipt or replaying Vagrant.
 	recoveryStepID := ""
 	recoveryReceiptDigest := ""
+	nodeRemovePublicationFenceSeen := false
 	activeFencing := operation.Fencing
 	currentAttempt := 1
 	for index, entry := range entries {
@@ -146,6 +147,13 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 				if !attemptStepStarted || !attemptCommandCompleted {
 					return Inspection{}, fmt.Errorf("POST_EXECUTION observation exists before command completion")
 				}
+				if payload.PublicationFencing != nil {
+					if nodeRemovePublicationFenceSeen || !nodeRemovePublicationFencingBoundary(operation, workflowIndex, payload, activeFencing) {
+						return Inspection{}, fmt.Errorf("publication fencing is not bound to the node.remove topology publication boundary")
+					}
+					activeFencing = *payload.PublicationFencing
+					nodeRemovePublicationFenceSeen = true
+				}
 				result.Phase = "VERIFYING"
 			case "RECOVERY":
 				if entry.Attempt < 2 || !attemptAdvanced {
@@ -218,6 +226,9 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			recovered := entry.Attempt > 1 && !attemptStepStarted && !attemptCommandCompleted && lastObservation != nil && lastObservationAttempt == entry.Attempt && lastObservation.Phase == "RECOVERY" && recoveryStepID == payload.StepID && recoveryReceiptDigest != "" && payload.ReceiptDigest == recoveryReceiptDigest && payload.ObservationDigest == lastObservation.ObservedStateDigest && clusterRecoveryStepSucceeded(operation, expected, *lastObservation)
 			if !recovered && (!attemptStepStarted || !attemptCommandCompleted || !workflowStepSucceeded(operation, expected, lastCommand, lastObservation) || lastObservation == nil || !lastObservation.ObservationComplete || lastObservationAttempt != entry.Attempt || lastObservation.Phase != "POST_EXECUTION") {
 				return Inspection{}, fmt.Errorf("STEP_COMPLETED is out of order or does not match the active workflow step")
+			}
+			if operation.Action == ActionNodeRemove && expected.StepCode == StepCodeNodeRemoveVM && (lastObservation == nil || lastObservation.TopologyPublicationDigest == nil || lastObservation.PublicationFencing == nil) {
+				return Inspection{}, fmt.Errorf("node.remove VM completion requires topology publication and fencing evidence")
 			}
 			if expected.RequiredReceipt != ReceiptCommand || (!recovered && payload.ReceiptDigest != lastCommandReceiptDigest) || payload.ObservationDigest != lastObservation.ObservedStateDigest {
 				return Inspection{}, fmt.Errorf("STEP_COMPLETED receipt or observation binding is invalid")
@@ -371,6 +382,26 @@ func observationTargetMatches(operation Operation, workflowIndex int, target Tar
 
 func nonResumableWorkflow(operation Operation) bool {
 	return lifecycleWorkflow(operation) || isEnvironmentAction(operation.Action)
+}
+
+// nodeRemovePublicationFencingBoundary is deliberately narrower than an
+// operation resume. It permits audit of a newly acquired lock only when a
+// previously claimed ordinary node.remove has already recorded its successful
+// Vagrant-destroy receipt and is publishing the immutable four-file topology
+// vector. No other environment workflow step may advance fencing in-place.
+func nodeRemovePublicationFencingBoundary(intent Operation, workflowIndex int, observation ObservationRecorded, active Fencing) bool {
+	if intent.Action != ActionNodeRemove || workflowIndex < 0 || workflowIndex >= len(intent.Workflow) || intent.Workflow[workflowIndex].StepCode != StepCodeNodeRemoveVM || observation.TopologyPublicationDigest == nil || observation.PublicationFencing == nil {
+		return false
+	}
+	fencing := *observation.PublicationFencing
+	if fencing.LockID != intent.Fencing.LockID || fencing.LockID != active.LockID {
+		return false
+	}
+	// The original normal execution records its immutable Claim/Operation
+	// fence exactly. A crash-only local publication continuation has no new
+	// Claim and may use only a strictly newer token; the publication store
+	// enforces that strict advancement before this journal event is appended.
+	return (active == intent.Fencing && fencing.Token == intent.Fencing.Token) || fencing.Token > active.Token
 }
 
 func clusterRecoveryStepSucceeded(operation Operation, step WorkflowStep, observation ObservationRecorded) bool {

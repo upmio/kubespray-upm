@@ -71,6 +71,11 @@ func TestEnvironmentMutationPlannersBindClosedWorkflowAndTargets(t *testing.T) {
 		t.Fatalf("ValidateActionContract(recovery) error = %v", err)
 	}
 	input.RecoveryNeedsKubespray = true
+	evidence, err := NewMaintenanceEvidence(testTopology(t, 5), safeDisruption(t, "k8s-5", "node-5", "boot-5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.RecoveryMaintenance = &evidence
 	recoveryWithNodeCleanup, err := NewNodeAddRecovery(input, "operation-"+strings.Repeat("c", 64))
 	if err != nil {
 		t.Fatalf("NewNodeAddRecovery(with node cleanup) error = %v", err)
@@ -78,8 +83,18 @@ func TestEnvironmentMutationPlannersBindClosedWorkflowAndTargets(t *testing.T) {
 	if got := stepCodes(recoveryWithNodeCleanup.Steps); strings.Join(got, ",") != "KUBESPRAY_REMOVE_NODE,VAGRANT_DESTROY_NODE_RECOVERY,VERIFY_NODE_ADD_RECOVERY" {
 		t.Fatalf("recovery cleanup steps = %v", got)
 	}
+	if recoveryWithNodeCleanup.Maintenance == nil || recoveryWithNodeCleanup.Basis.DisruptionDigest != evidence.Disruption.Digest {
+		t.Fatalf("recover-add disruption evidence = %#v / %q", recoveryWithNodeCleanup.Maintenance, recoveryWithNodeCleanup.Basis.DisruptionDigest)
+	}
 	if err := ValidateActionContract(recoveryWithNodeCleanup); err != nil {
 		t.Fatalf("ValidateActionContract(recovery with node cleanup) error = %v", err)
+	}
+	tampered := recoveryWithNodeCleanup
+	tampered.Basis.DisruptionDigest = ""
+	tampered.PlanDigest, _ = tampered.ExpectedDigest()
+	tampered.PlanID, _ = tampered.ExpectedID()
+	if err := Validate(tampered); err == nil || !strings.Contains(err.Error(), "disruption evidence") {
+		t.Fatalf("Validate(recover-add disruption tamper) error = %v", err)
 	}
 }
 
@@ -118,6 +133,27 @@ func TestEnvironmentMutationPlannersFailClosedForNoOpsAndTopologyMistakes(t *tes
 	}
 	if wrongRemove.Disposition != DispositionBlocked || !containsString(wrongRemove.Blockers, "ONLY_HIGHEST_WORKER_CAN_BE_REMOVED") {
 		t.Fatalf("wrong remove plan = %#v", wrongRemove)
+	}
+}
+
+func TestNodeAddRecoveryDisruptionEvidenceMatchesRemoveNodeVariant(t *testing.T) {
+	now := time.Date(2026, 8, 15, 1, 2, 3, 0, time.UTC)
+	operationID := "operation-" + strings.Repeat("d", 64)
+
+	missing := environmentMutationInput(now)
+	missing.RecoveryNeedsKubespray = true
+	if _, err := NewNodeAddRecovery(missing, operationID); err == nil || !strings.Contains(err.Error(), "requires immutable disruption evidence") {
+		t.Fatalf("NewNodeAddRecovery(missing evidence) error = %v", err)
+	}
+
+	evidence, err := NewMaintenanceEvidence(testTopology(t, 5), safeDisruption(t, "k8s-5", "node-5", "boot-5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unexpected := environmentMutationInput(now)
+	unexpected.RecoveryMaintenance = &evidence
+	if _, err := NewNodeAddRecovery(unexpected, operationID); err == nil || !strings.Contains(err.Error(), "must not carry disruption evidence") {
+		t.Fatalf("NewNodeAddRecovery(unexpected evidence) error = %v", err)
 	}
 }
 

@@ -13,6 +13,7 @@
 | UPMCTL-CFG-001 | MUST | 安装期拓扑、网络、CNI、版本和资源配置必须锁定 |
 | UPMCTL-CFG-002 | MUST | `config validate`必须只解析允许的有限语法并拒绝不安全Ruby、摘要和路径漂移 |
 | UPMCTL-CFG-003 | MUST | 新环境非交互配置必须只从显式YAML/JSON文件读取，严格默认化后以无覆盖、私有普通文件发布；显式静态校验不得访问workspace或执行外部命令，并且所有公开结果必须脱敏秘密引用 |
+| UPMCTL-CFG-004 | MUST | 新环境交互配置只能从本地控制TTY读取人工键入的非秘密字段，显示脱敏摘要并经随机challenge确认后，以与非交互配置相同的无覆盖私有文件边界发布；非TTY和取消必须失败关闭 |
 
 ## CLI和状态
 
@@ -61,6 +62,8 @@
 | UPMCTL-NODE-004 | MUST | 添加使用 Guest Baseline、facts 和 `scale.yml`，不触发完整 `cluster.yml` |
 | UPMCTL-NODE-005 | MUST | 删除使用安全检查、`remove_node.yml` 后再销毁 VM |
 | UPMCTL-NODE-006 | MUST | LocalPV/hostPath 数据不可安全迁移时拒绝删除 |
+| UPMCTL-NODE-007 | MUST | 终态PARTIAL/INTERRUPTED的node.add/remove只能通过绑定原Operation的独立R2 recovery Plan恢复；fresh观察必须决定固定清理或控制状态修复边界，禁止旧Operation重放、自动补偿、猜测步骤或任意命令透传 |
+| UPMCTL-NODE-008 | MUST | 普通`node.remove`在成功VM-destroy receipt之后、四份 allowlist topology 工件（inventory、`config.rb`、typed EnvironmentConfig、Managed State）发布期间崩溃时，只能由同一已Claim的Plan重复`apply`作内部本地续接；必须精确绑定Plan、Approval、Claim、Operation、target、原始fencing和manifest before/after向量。续接不得创建新Plan/Approval/Claim/Operation/attempt，不得重放Vagrant、Kubespray、Ansible或kubectl mutation；只允许本地四文件收敛、fresh只读缺失证明、缺失journal suffix和最终只读verify。任何绑定、marker、digest或三源证明异常均fail-closed。 |
 
 ## 网络、磁盘和Addon
 

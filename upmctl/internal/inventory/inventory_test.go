@@ -396,6 +396,36 @@ func TestRemoveNodeSupportsPublishedAndUnpublishedRecoveryStates(t *testing.T) {
 	}
 }
 
+func TestPrepareRemoveNodeRendersWithoutPublishing(t *testing.T) {
+	workspace := t.TempDir()
+	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
+	before, err := Load(workspace, expectedFive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := AddNode(AddNodeInput{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRemoveNode(RemoveNodeInput{Workspace: workspace, ExpectedNodes: expectedAfterNames(), Target: "k8s-6", ExpectedSemanticDigest: added.After.SemanticDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(current, prepared.BeforeBytes) {
+		t.Fatal("PrepareRemoveNode mutated the canonical inventory")
+	}
+	if bytes.Equal(prepared.BeforeBytes, prepared.AfterBytes) || strings.Contains(string(prepared.AfterBytes), "k8s-6 ") {
+		t.Fatalf("prepared inventory did not remove the target: %s", prepared.AfterBytes)
+	}
+	if prepared.Path != path || prepared.Mode.Perm() != 0o600 || len(prepared.After.Nodes) != 5 {
+		t.Fatalf("prepared mutation = %#v", prepared)
+	}
+}
+
 func expectedAfterNames() []string {
 	return []string{"k8s-1", "k8s-2", "k8s-3", "k8s-4", "k8s-5", "k8s-6"}
 }

@@ -28,7 +28,8 @@ amd64 upmctl archive、bootstrap companion archive、192.168.20.91 的 Rocky Lin
 二进制摘要；evaluator 还会重新计算 archive 实际字节摘要。平台archive采用显式交付
 allowlist并排除整个`upmctl/doc`，因此release catalog和历史test run不会反向改变已测
 制品。发布按`R(runtime source) -> E(evidence-only) -> Tag(E)`收口：真实验收绑定R的
-archive，E只提交`upmctl/doc`证据，Tag Pipeline仍以R的commit和epoch重建同字节制品。
+archive，E只提交canonical catalog、catalog指向的test-run和本版本release note，Tag
+Pipeline仍以R的commit和epoch重建同字节制品。
 
 ## 平台与供应链边界
 

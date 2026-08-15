@@ -768,6 +768,30 @@ upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json
 
 `PARTIAL` 或 `INTERRUPTED` 绝不是成功。不要重复 Apply、不要直接运行 Vagrant/virsh/kubectl。普通Worker lifecycle、node和environment Operation会保留现场且不支持 `operation resume`；固定 cluster start/stop/restart 只有在 durable step receipt、fresh identity/topology observation和同一环境fencing都成立时才可通过 action-specific `operation resume`继续，未知回执、漂移或不完整观察必须停止，不得猜测、重放或自动补偿任一步骤。`operation cancel`只在第一个 `STEP_RUNNING` 前可用；Skill 不得自动调用cancel/resume。
 
+#### 普通 node.remove publication 崩溃后的唯一例外
+
+若同一普通`node.remove`已经保存成功的VM destroy receipt，且进程仅在
+inventory、`config.rb`、typed EnvironmentConfig、`state.json`四文件的本地
+publication期间退出，管理员可以再次执行**同一个**已Claim的Apply：
+
+```bash
+upmctl apply --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json \
+  --request-id node-remove-publication-continuation-001 \
+  --log-file "$LOG_FILE"
+```
+
+这不是 `operation resume`，也不能用于任意`RUNNING`、`PARTIAL`或
+`INTERRUPTED` Operation。CLI会自行验证同一Plan、Approval、Claim、Operation、
+target、fencing、manifest和四份文件摘要；只有精确匹配时才进行本地收敛、fresh只读
+三源缺失验证和缺失journal suffix。它不会创建新Plan/Approval/Claim/Operation，
+也不会重放Vagrant、Kubespray、Ansible或kubectl mutation。不要再次grant、不生成新
+Plan、不手工编辑`.upmctl/publications`或journal。
+
+若返回`UPMCTL_PENDING_NODE_REMOVE_PUBLICATION_INVALID`、
+`UPMCTL_RECOVERY_PUBLICATION_POSTCONDITION_FAILED`或`UPMCTL_ENVIRONMENT_DRIFT`，
+立即停止重试，保存错误envelope、Operation ID、requestId和文件元数据后按故障排除
+手册升级；这些错误不是允许直接执行VM destroy的提示。
+
 ### 6.9 Lifecycle 执行证据与终态边界
 
 对已授权的普通Worker `k8s-3..k8s-8` R2 `vm.stop` 或 `vm.restart`，保留 Plan、Approval、Preflight、ApplyResult、OperationInspection，以及前后VM UUID、Node UID/InternalIP、boot ID、cordon状态和集群健康证据。stop成功后确认目标仍cordoned；restart只有在新boot ID和完整健康证据成立后才允许uncordon。

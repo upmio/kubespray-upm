@@ -12,12 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/upmio/kubespray-upm/upmctl/internal/admission"
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
+	"github.com/upmio/kubespray-upm/upmctl/internal/envlock"
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/kubectlmaintenance"
 	"github.com/upmio/kubespray-upm/upmctl/internal/executor/vmstart"
 	"github.com/upmio/kubespray-upm/upmctl/internal/inventory"
 	"github.com/upmio/kubespray-upm/upmctl/internal/managedenv"
+	"github.com/upmio/kubespray-upm/upmctl/internal/noderecovery"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
@@ -480,6 +483,253 @@ func TestNodeAddRecoveryVMDestroyBoundaryAllowsOptionalRemoveNodeStep(t *testing
 	}
 }
 
+func TestNodeAddRecoveryReusesFullDisruptionAdmission(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectlExecutable := lifecycleKubectlExecutable(t)
+	runner := newLifecyclePlanFixtureRunner(kubeconfig, kubectlExecutable)
+	service := New(runner)
+	service.kubectlExecutable = kubectlExecutable
+	observed := environmentHealthyList(workspace, 3)
+	target := &observed.Machines[2]
+	target.Identity.KubernetesNodeUID = "node-uid-3"
+	target.Kubernetes.UID = "node-uid-3"
+	runtime := environmentRuntime{Deployment: upmcontext.Deployment{Workspace: workspace, Kubeconfig: kubeconfig}, Observed: observed}
+	if appErr := service.verifyNodeAddRecoveryDisruption(context.Background(), runtime, "k8s-3"); appErr != nil {
+		t.Fatalf("safe recovery disruption = %#v", appErr)
+	}
+
+	notReady := lifecycleNodeList()
+	readyIndex := strings.LastIndex(notReady, `"status":"True"`)
+	if readyIndex < 0 {
+		t.Fatal("fixture has no target Ready condition")
+	}
+	notReady = notReady[:readyIndex] + `"status":"False"` + notReady[readyIndex+len(`"status":"True"`):]
+	replaceLifecycleNodePayload(runner, notReady)
+	if appErr := service.verifyNodeAddRecoveryDisruption(context.Background(), runtime, "k8s-3"); appErr == nil || appErr.Code != "UPMCTL_RECOVERY_DISRUPTION_UNSAFE" {
+		t.Fatalf("unsafe recovery disruption = %#v", appErr)
+	}
+}
+
+func TestResumeNodeRecoveryPublicationRollsForwardMixedStateWithoutExternalMutation(t *testing.T) {
+	workspace, _ := managedLifecyclePlanWorkspace(t)
+	canonicalizeEnvironmentFixtureState(t, workspace)
+	deployment, err := upmcontext.Discover(workspace, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validation := upmconfig.ParseFile(deployment.ConfigFile)
+	if !validation.Safe || !validation.Valid || !validation.Complete || validation.Config.NodeCount != 3 {
+		t.Fatalf("fixture config = %#v", validation)
+	}
+
+	// Recreate the recover-remove publication boundary: config and typed config
+	// already describe three nodes, while inventory and Managed State still
+	// retain the destroyed tail declaration.
+	stateStore := managedenv.NewStore(workspace)
+	state, err := stateStore.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleState := cloneManagedState(state)
+	staleState.Machines["k8s-4"] = "44444444-4444-4444-8444-444444444444"
+	if _, err := stateStore.Replace(state, staleState); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "inventory", "sample", "vagrant_ansible_inventory"), environmentInventory(4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectedNodes := append(lifecycleExpectedNodeNames(validation.Config), "k8s-4")
+	inventoryBefore, err := inventory.Load(workspace, expectedNodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := environmentHealthyList(workspace, 3)
+	observedDigest, err := upmplan.ObservedDigest(observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managedDigest, err := managedStateDigest(deployment.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	rootOperationID := "operation-" + strings.Repeat("9", 64)
+	candidate, err := upmplan.NewNodeRemoveRecovery(upmplan.EnvironmentMutationInput{
+		EnvironmentID: deployment.EnvironmentID, ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest,
+		ObservedStateDigest: observedDigest, InventoryDigest: inventoryBefore.SemanticDigest, Observed: observed,
+		NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Node: "k8s-4", Now: now, TTL: upmplan.DefaultTTL,
+	}, rootOperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindTestPlanEnvironmentConfig(t, workspace, &candidate)
+	approved := grantTestApproval(t, workspace, candidate, "req-recover-remove-resume-approval")
+
+	run := &environmentApplyRunner{}
+	service := New(run)
+	service.vagrantExecutable = lifecycleVagrantExecutable(t)
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.observe = func(context.Context, upmcontext.Deployment, upmconfig.Config) (vm.List, error) { return observed, nil }
+	lease, err := envlock.Acquire(context.Background(), workspace, deployment.EnvironmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	claimAt := now.Add(3 * time.Minute)
+	claim, err := admission.NewPlanClaim(candidate, approved, admission.ActorObservation{
+		Subject: "os-user:1000", UID: "1000", Username: "operator", Hostname: "test-host", Source: "application-service", AuthMethod: "internal-admission",
+	}, admission.AdmissionBasis{
+		PlanValidation: admission.AdmissionPlanValid, ApprovalValidation: admission.AdmissionApprovalApproved,
+		EnvironmentValidation: admission.AdmissionEnvironmentMatch, DriftValidation: admission.AdmissionDriftMatch,
+		CheckedAt: claimAt.Format(time.RFC3339Nano),
+	}, &admission.LockFencing{LockID: lease.LockID, Token: lease.Token}, claimAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed, Digest: observedDigest, Inventory: inventoryBefore}
+	intent, err := service.buildEnvironmentOperationIntent(deployment, candidate, approved, claim, runtime,
+		ApplyRequest{RequestID: "req-recover-remove-resume", CLIVersion: "0.1.0-test"}, lease, claimAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opStore := operation.NewStore(workspace)
+	if _, err := opStore.Save(intent); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := opStore.Append(intent.OperationID, 1, claimAt.Add(time.Second), operation.ClaimRecorded{
+		Type: operation.PayloadClaimRecorded, ClaimID: claim.ClaimID, ClaimDigest: claim.ClaimDigest, ClaimedAt: claim.ClaimedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preAt := claimAt.Add(2 * time.Second)
+	if _, _, err := opStore.Append(intent.OperationID, 1, preAt, environmentObservationPayload("PRE_EXECUTION", runtime, "k8s-4", true, preAt)); err != nil {
+		t.Fatal(err)
+	}
+	step := intent.Workflow[0]
+	startedAt := claimAt.Add(3 * time.Second)
+	if _, _, err := opStore.Append(intent.OperationID, 1, startedAt, operation.StepRunning{
+		Type: operation.PayloadStepRunning, StepID: step.StepID, StepCode: step.StepCode, StartedAt: startedAt.Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exitCode := 0
+	if _, _, err := opStore.Append(intent.OperationID, 1, claimAt.Add(4*time.Second), operation.CommandCompleted{
+		Type: operation.PayloadCommandCompleted, StepID: step.StepID, Outcome: "EXITED", ExitCode: &exitCode,
+		StdoutDigest: digest(nil), StderrDigest: digest(nil), FinishedAt: claimAt.Add(4 * time.Second).Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := opStore.Inspect(intent.OperationID, claimAt.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing, err = operation.AttachClaim(existing, claim)
+	if err != nil || existing.Status != "RUNNING" {
+		t.Fatalf("running recovery Operation = %#v, %v", existing, err)
+	}
+
+	preparedInventory, err := inventory.PrepareRemoveNode(inventory.RemoveNodeInput{
+		Workspace: workspace, ExpectedNodes: expectedNodes, Target: "k8s-4", ExpectedSemanticDigest: inventoryBefore.SemanticDigest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := prepareEnvironmentNodeCount(deployment, candidate, validation.Config.NodeCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed, err := prepareEnvironmentConfigNodeCount(deployment, candidate, validation.Config.NodeCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextState := cloneManagedState(staleState)
+	delete(nextState.Machines, "k8s-4")
+	nextState.Files["vagrant/config.rb"] = legacy.UpdatedDigest
+	nextState.Status = "ACTIVE"
+	preparedState, err := stateStore.PrepareReplace(staleState, nextState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transactionID := "recovery-publication-" + strings.TrimPrefix(rootOperationID, "operation-")
+	publication := noderecovery.Publication{
+		TransactionID: transactionID, OperationID: rootOperationID, EnvironmentID: candidate.EnvironmentID,
+		Target: "k8s-4", LockID: lease.LockID, FencingToken: lease.Token,
+		Artifacts: []noderecovery.ArtifactTransition{
+			{Kind: "inventory", Path: preparedInventory.Path, Mode: preparedInventory.Mode, Before: preparedInventory.BeforeBytes, After: preparedInventory.AfterBytes},
+			{Kind: "legacy-config", Path: legacy.Path, Mode: legacy.Mode, Before: legacy.Before, After: legacy.After},
+			{Kind: "typed-config", Path: typed.File.Path, Mode: typed.File.Mode, Before: typed.File.Before, After: typed.File.After},
+			{Kind: "managed-state", Path: preparedState.Path, Mode: preparedState.Mode, Before: preparedState.Before, After: preparedState.After},
+		},
+	}
+	publicationStore := noderecovery.NewPublicationStore(workspace)
+	if _, err := publicationStore.Prepare(publication); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash after inventory rename but before state.json commit.
+	if err := os.WriteFile(preparedInventory.Path, preparedInventory.AfterBytes, preparedInventory.Mode); err != nil {
+		t.Fatal(err)
+	}
+	if beforeResume, err := stateStore.Read(); err != nil || beforeResume.Machines["k8s-4"] == "" {
+		t.Fatalf("mixed publication did not preserve Managed State before image: %#v, %v", beforeResume, err)
+	}
+	if afterInventory, err := inventory.Load(workspace, lifecycleExpectedNodeNames(validation.Config)); err != nil || inventoryContainsNode(afterInventory, "k8s-4") {
+		t.Fatalf("mixed publication did not preserve inventory after image: %#v, %v", afterInventory, err)
+	}
+
+	clockCalls := 0
+	clock := func() time.Time {
+		value := claimAt.Add(10*time.Second + time.Duration(clockCalls)*time.Millisecond)
+		clockCalls++
+		return value
+	}
+	result, handled, appErr := service.resumeNodeRecoveryPublication(context.Background(), candidate, existing, lease,
+		ApplyRequest{RequestID: "req-recover-remove-resume", CLIVersion: "0.1.0-test"}, claimAt, clock)
+	if appErr != nil || !handled {
+		t.Fatalf("resumeNodeRecoveryPublication() handled=%t error=%#v", handled, appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.LastCompletedStep != "environment-02" {
+		t.Fatalf("resumed Operation = %#v", result.Operation)
+	}
+	if len(run.calls) != 0 {
+		t.Fatalf("resume invoked Vagrant/Ansible/kubectl mutation: %#v", run.calls)
+	}
+	finalState, err := stateStore.Read()
+	if err != nil || finalState.Machines["k8s-4"] != "" || len(finalState.Machines) != 3 {
+		t.Fatalf("final Managed State = %#v, %v", finalState, err)
+	}
+	finalInventory, err := inventory.Load(workspace, lifecycleExpectedNodeNames(validation.Config))
+	if err != nil || inventoryContainsNode(finalInventory, "k8s-4") {
+		t.Fatalf("final inventory = %#v, %v", finalInventory, err)
+	}
+	publicationOutcome, found, err := publicationStore.Resume(transactionID, rootOperationID, candidate.EnvironmentID, "k8s-4", lease.Token)
+	if err != nil || !found || !publicationOutcome.Committed || publicationOutcome.ManifestDigest == "" {
+		t.Fatalf("committed publication = %#v, found=%t, err=%v", publicationOutcome, found, err)
+	}
+	var externalReceiptDigest, completedReceiptDigest, journalPublicationDigest string
+	for _, entry := range result.Operation.Journal.Entries {
+		switch payload := entry.Payload.(type) {
+		case operation.CommandCompleted:
+			if payload.StepID == "environment-01" {
+				externalReceiptDigest = entry.EntryDigest
+			}
+		case operation.ObservationRecorded:
+			if payload.Phase == "POST_EXECUTION" && payload.TopologyPublicationDigest != nil {
+				journalPublicationDigest = *payload.TopologyPublicationDigest
+			}
+		case operation.StepCompleted:
+			if payload.StepID == "environment-01" {
+				completedReceiptDigest = payload.ReceiptDigest
+			}
+		}
+	}
+	if externalReceiptDigest == "" || completedReceiptDigest != externalReceiptDigest {
+		t.Fatalf("external command receipt was not preserved: command=%q completed=%q", externalReceiptDigest, completedReceiptDigest)
+	}
+	if journalPublicationDigest != publicationOutcome.ManifestDigest || journalPublicationDigest == externalReceiptDigest {
+		t.Fatalf("publication evidence = %q, outcome=%q, external receipt=%q", journalPublicationDigest, publicationOutcome.ManifestDigest, externalReceiptDigest)
+	}
+}
+
 func TestEnvironmentApplyClassifiesCommandOutcomesBeforePostcondition(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -596,7 +846,7 @@ func TestUpdateEnvironmentNodeCountRejectsConfigDriftAndPublishesOnlyExpectedLin
 	}
 }
 
-func TestPublishNodeRemoveTopologyConvergesInventoryConfigAndManagedState(t *testing.T) {
+func TestNodeRemoveTopologyPublicationConvergesAllFourFiles(t *testing.T) {
 	workspace, _ := managedLifecyclePlanWorkspace(t)
 	canonicalizeEnvironmentFixtureState(t, workspace)
 	configPath := filepath.Join(workspace, "vagrant", "config.rb")
@@ -645,13 +895,27 @@ func TestPublishNodeRemoveTopologyConvergesInventoryConfigAndManagedState(t *tes
 	}
 	runtime := environmentRuntime{Deployment: deployment, Config: config.Config, Inventory: inventoryResult}
 	candidate := upmplan.Plan{
-		Action: upmplan.ActionNodeRemove,
+		EnvironmentID: deployment.EnvironmentID, Action: upmplan.ActionNodeRemove,
 		Target: upmplan.Target{Kind: "Node", Name: "k8s-4"},
 		Basis:  upmplan.Basis{ConfigDigest: config.Digest, EnvironmentConfigDigest: typedDigest, ManagedStateDigest: managedDigest, InventoryDigest: inventoryResult.SemanticDigest},
 	}
-
-	if err := New(&countingRunner{}).publishNodeRemoveTopology(runtime, candidate); err != nil {
-		t.Fatalf("publishNodeRemoveTopology() error = %v", err)
+	lease, err := envlock.Acquire(context.Background(), workspace, candidate.EnvironmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	intent := operation.Operation{OperationID: "operation-" + strings.Repeat("8", 64), Fencing: operation.Fencing{LockID: lease.LockID, Token: lease.Token}}
+	publicationDigest, err := reconcileNodeTopologyPublication(runtime, candidate, intent, lease)
+	if err != nil {
+		t.Fatalf("reconcileNodeTopologyPublication() error = %v", err)
+	}
+	if publicationDigest == "" {
+		t.Fatal("reconcileNodeTopologyPublication() returned an empty manifest digest")
+	}
+	transactionID := "recovery-publication-" + strings.TrimPrefix(intent.OperationID, "operation-")
+	outcome, found, err := noderecovery.NewPublicationStore(workspace).Resume(transactionID, intent.OperationID, candidate.EnvironmentID, candidate.Target.Name, lease.Token)
+	if err != nil || !found || !outcome.Committed || outcome.ManifestDigest != publicationDigest {
+		t.Fatalf("committed publication outcome = %#v, found=%t, err=%v, returned digest=%q", outcome, found, err, publicationDigest)
 	}
 
 	updatedConfig := upmconfig.ParseFile(configPath)
@@ -679,7 +943,7 @@ func TestPublishNodeRemoveTopologyConvergesInventoryConfigAndManagedState(t *tes
 	}
 }
 
-func TestPublishNodeRemoveTopologyFailsClosedOnManagedStateDrift(t *testing.T) {
+func TestNodeRemoveTopologyPublicationFailsClosedBeforePrepareOnManagedStateDrift(t *testing.T) {
 	workspace, _ := managedLifecyclePlanWorkspace(t)
 	canonicalizeEnvironmentFixtureState(t, workspace)
 	configPath := filepath.Join(workspace, "vagrant", "config.rb")
@@ -716,9 +980,14 @@ func TestPublishNodeRemoveTopologyFailsClosedOnManagedStateDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := environmentRuntime{Deployment: deployment, Config: config.Config, Inventory: inventoryResult}
-	candidate := upmplan.Plan{Action: upmplan.ActionNodeRemove, Target: upmplan.Target{Kind: "Node", Name: "k8s-4"}, Basis: upmplan.Basis{ConfigDigest: config.Digest, EnvironmentConfigDigest: typedDigest, ManagedStateDigest: "sha256:" + strings.Repeat("a", 64), InventoryDigest: inventoryResult.SemanticDigest}}
-	if err := New(&countingRunner{}).publishNodeRemoveTopology(runtime, candidate); err == nil {
+	candidate := upmplan.Plan{EnvironmentID: deployment.EnvironmentID, Action: upmplan.ActionNodeRemove, Target: upmplan.Target{Kind: "Node", Name: "k8s-4"}, Basis: upmplan.Basis{ConfigDigest: config.Digest, EnvironmentConfigDigest: typedDigest, ManagedStateDigest: "sha256:" + strings.Repeat("a", 64), InventoryDigest: inventoryResult.SemanticDigest}}
+	intent := operation.Operation{OperationID: "operation-" + strings.Repeat("8", 64)}
+	lease := &envlock.Lease{Workspace: workspace, EnvironmentID: candidate.EnvironmentID, Token: 1}
+	if _, err := reconcileNodeTopologyPublication(runtime, candidate, intent, lease); err == nil {
 		t.Fatal("Managed State drift unexpectedly allowed topology publication")
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".upmctl", "publications", "active.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("drift created an active publication: %v", err)
 	}
 	gotConfig, err := os.ReadFile(configPath)
 	if err != nil {

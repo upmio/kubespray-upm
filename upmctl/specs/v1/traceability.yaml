@@ -47,6 +47,14 @@ requirements:
     implementation: [upmctl/internal/environmentconfig, upmctl/internal/app/config_init.go, upmctl/internal/cli/config_init.go, upmctl/internal/cli/help.go]
     tests: [upmctl/internal/environmentconfig/environmentconfig_test.go, upmctl/internal/app/config_init_test.go, upmctl/internal/cli/config_init_test.go, upmctl/internal/contract/schema_contract_test.go, upmctl/scripts/tests/audit-cli-contract.sh]
 
+  UPMCTL-CFG-004:
+    status: implemented
+    phase: phase-3b-declarative-config
+    specifications: [requirements.md, phase-3b-declarative-config.md, configuration-and-cli-ux.md, cli-contract.md, acceptance.md, schemas/environment-config.schema.json, schemas/config-init-result.schema.json]
+    acceptance: [AC-M1-CFG-WIZ-001, AC-M1-CFG-WIZ-002]
+    implementation: [upmctl/internal/cli/config_init.go, upmctl/internal/cli/config_wizard.go, upmctl/internal/cli/help.go, upmctl/internal/terminal/terminal.go, upmctl/internal/app/config_init.go]
+    tests: [upmctl/internal/cli/config_init_test.go, upmctl/internal/terminal/terminal_test.go, upmctl/internal/app/config_init_test.go, upmctl/scripts/tests/audit-cli-contract.sh]
+
   UPMCTL-CLI-001:
     status: in_progress
     specifications: [cli-contract.md]
@@ -61,7 +69,8 @@ requirements:
 
   UPMCTL-OBS-001:
     status: in_progress
-    specifications: [vm-lifecycle.md]
+    specifications: [vm-lifecycle.md, acceptance.md]
+    acceptance: [AC-VM-001, AC-VM-006, AC-VM-007, AC-VM-008, AC-VM-009, AC-VM-010, AC-VM-011, AC-VM-012, AC-VM-013]
     legacy_sources:
       - file: vagrant_setup_scripts/Vagrantfile
         line: 632
@@ -125,7 +134,7 @@ requirements:
     specifications: [state-and-safety.md, cli-contract.md, implementation-plan.md, acceptance.md, schemas/operation.schema.json, schemas/operation-journal-entry.schema.json, schemas/operation-inspection.schema.json, schemas/apply-result.schema.json]
     acceptance: [AC-OP-001, AC-OP-002, AC-OP-003, AC-OP-004, AC-OP-005, AC-OP-006, AC-OP-007, AC-OP-008, AC-OP-009, AC-M1-OP-001, AC-M1-OP-002, AC-M1-OP-003, AC-M1-OP-004, AC-M1-OP-005, AC-M1-OP-006, AC-M1-OP-007]
     implemented_scope: immutable baseline, hash-chain journal, fenced recovery attempts, environment lock, idempotent Apply, get, cancel, observation-only vm.start resume, receipt-bound fixed cluster start/stop/restart resume, and durable Phase 3a lifecycle receipts without replay
-    remaining_scope: action-specific recovery for node and environment operations; fixed cluster start/stop/restart receipt-bound resume is implemented, while ordinary Worker lifecycle resume remains deliberately unavailable
+    remaining_scope: independent node recovery Plans are partially implemented but old node and ordinary Worker lifecycle Operation resume remains deliberately unavailable; fixed cluster start/stop/restart receipt-bound resume is implemented
     implementation: [upmctl/internal/operation, upmctl/internal/envlock, upmctl/internal/app/apply.go, upmctl/internal/app/lifecycle_apply.go, upmctl/internal/app/lifecycle_operation.go, upmctl/internal/app/recovery.go, upmctl/internal/cli/cli.go]
     tests: [upmctl/internal/operation/operation_test.go, upmctl/internal/envlock/envlock_test.go, upmctl/internal/app/apply_test.go, upmctl/internal/app/lifecycle_apply_test.go, upmctl/internal/app/recovery_test.go, upmctl/internal/cli/cli_test.go, upmctl/internal/contract/schema_contract_test.go, upmctl/internal/contract/lifecycle_schema_contract_test.go]
 
@@ -183,8 +192,7 @@ requirements:
     status: verified
     current_phase: phase-3c-cluster-lifecycle
     implemented_scope: immutable fixed-topology cluster Plan, CLI, local-human R3 Approval, fresh read-only topology/VM-state Preflight, Claim and durable Operation journal, fixed Vagrant executor, command/postcondition receipts, Managed State publication, and full-cluster verification
-    verified_real_scope: cluster.destroy recovery cleanup and cluster.deploy clean rebuild on 192.168.21.95, including immutable Plan/Approval/Preflight/Operation evidence, 7 VM/Node identity bindings, final verify and report
-    verified_real_scope: fixed-topology cluster.deploy/destroy/start/stop/restart E2E on 192.168.21.95; rc7 cluster.start recovered safely from PARTIAL without replay
+    verified_real_scope: cluster.destroy recovery cleanup and cluster.deploy clean rebuild plus fixed-topology cluster.deploy/destroy/start/stop/restart E2E on 192.168.21.95, including immutable Plan/Approval/Preflight/Operation evidence, 7 VM/Node identity bindings, final verify/report, and rc7 cluster.start recovery from PARTIAL without replay
     real_evidence: [upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md, upmctl/doc/test-run-192.168.21.95-20260730-m1-final.md, upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md]
     remaining_scope: future action-specific recovery for faults not covered by receipt-bound observation; no blind replay or automatic compensation is supported
     specifications: [vm-lifecycle.md, phase-3c-cluster-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
@@ -289,6 +297,31 @@ requirements:
     specifications: [node-lifecycle.md, cli-contract.md, state-and-safety.md]
     implementation: [upmctl/internal/managedenv/store.go, upmctl/internal/app/environment_apply.go, upmctl/internal/operation]
     tests: [upmctl/internal/managedenv/adopt_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/operation/operation_test.go]
+
+  UPMCTL-NODE-007:
+    status: in_progress
+    phase: phase-m1-environment-lifecycle
+    implemented_scope: independent R2 node.add/node.remove recovery Plan, full recover-add disruption digest binding through Plan/Preflight/Approval/Apply command boundaries, old node.remove VM-destroy journal proof, TTY Approval, Claim, durable Operation, and fixed recovery executors that never replay a proven old external command
+    remaining_scope:
+      - authorized recover-add and recover-remove real E2E evidence on 192.168.20.91
+    real_evidence: []
+    specifications: [requirements.md, node-lifecycle.md, cli-contract.md, state-and-safety.md, acceptance.md, schemas/plan.schema.json]
+    acceptance: [AC-NODE-RECOVER-ADD-001, AC-NODE-RECOVER-REMOVE-001, AC-NODE-RECOVER-SAFE-001]
+    implementation: [upmctl/internal/plan/planner_environment.go, upmctl/internal/noderecovery, upmctl/internal/app/app.go, upmctl/internal/app/approval.go, upmctl/internal/app/apply.go, upmctl/internal/app/environment_apply.go, upmctl/internal/operation, upmctl/internal/executor/environment, upmctl/internal/cli/cli.go]
+    tests: [upmctl/internal/plan/planner_environment_test.go, upmctl/internal/noderecovery/proof_test.go, upmctl/internal/noderecovery/publication_test.go, upmctl/internal/app/recover_add_disruption_evidence_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/app/approval_test.go, upmctl/internal/app/recovery_test.go, upmctl/internal/operation/operation_test.go, upmctl/internal/cli/cli_test.go, upmctl/internal/contract/recovery_disruption_schema_contract_test.go, upmctl/internal/contract/schema_contract_test.go]
+
+  UPMCTL-NODE-008:
+    status: in_progress
+    phase: phase-m1-environment-lifecycle
+    implemented_scope: ordinary node.remove crash-only local publication continuation under the same immutable Plan, Approval, Claim, Operation, and attempt; manifest schema v2 binds original lock ID/token, classifies PREPARED/ACTIVE/COMMITTED/COMMITTED_ACTIVE plus all-after active window, rolls only four allowlisted canonical files forward, and appends only the missing post-destroy/verify/terminal journal suffix without replaying a target mutation
+    remaining_scope:
+      - authorized fault-injection and recovery evidence in a disposable real libvirt/Kubernetes environment
+      - no public operation resume, generic environment resume, or AI-agent autonomous approval is opened by this capability
+    real_evidence: []
+    specifications: [requirements.md, node-lifecycle.md, cli-contract.md, state-and-safety.md, acceptance.md]
+    acceptance: [AC-NODE-REMOVE-PUBLICATION-001, AC-NODE-REMOVE-PUBLICATION-002]
+    implementation: [upmctl/internal/noderecovery/publication.go, upmctl/internal/app/node_remove_publication_continuation.go, upmctl/internal/app/pending_node_remove_publication.go, upmctl/internal/app/environment_apply.go, upmctl/internal/operation/model.go, upmctl/internal/operation/projection.go, upmctl/internal/operation/validate.go]
+    tests: [upmctl/internal/noderecovery/publication_test.go, upmctl/internal/app/pending_node_remove_publication_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/operation/operation_test.go]
 
   UPMCTL-NET-001:
     status: specified

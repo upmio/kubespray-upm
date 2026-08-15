@@ -217,7 +217,7 @@ Apply必须在Claim提交时再次确认Plan未过期、Approval状态为`APPROV
 一个Plan最多绑定一个Operation和一个PlanClaim。相同Plan的重复或并发Apply必须先安全定位既有Operation，而不是创建新ID或重放命令：
 
 - Operation处于`CREATED`且Claim和journal均尚未发布，表示进程可能在intent与Claim之间崩溃。即使能证明执行器调用次数为零，Phase 2b2b1也不得从可变进程状态重新构造或发布该Claim；该Operation永久`ordinaryApplyAllowed=false`，重复Apply只返回同一`CREATED`投影，不得创建第二个Operation、发布Claim或调用执行器。管理员只能只读保留并检查工件，等待后续独立恢复Spec。
-- 已有合法Claim、`RUNNING`状态或journal显示步骤正在进行时，返回同一Operation的in-progress结果，不得并行执行或继续到新的Vagrant调用。
+- 已有合法Claim、`RUNNING`状态或journal显示步骤正在进行时，返回同一Operation的in-progress结果，不得并行执行或继续到新的Vagrant调用。唯一窄例外是普通`node.remove`成功VM-destroy receipt之后的四文件本地publication：同一重复Apply必须先精确验证Plan、Approval、Claim、Operation、target、原始fencing、manifest、marker和before/after摘要；只有该证明成立，才可在同一lock ID、更高token下收敛本地文件并追加缺失的只读journal suffix。它不得创建新授权或attempt，亦不得重放任何外部mutation。
 - 已有`SUCCEEDED`终态时，返回同一Operation并成功退出，执行器调用次数不增加。
 - 已有`BLOCKED`或`FAILED`终态时，返回同一Operation和原失败，不得重新执行；再次尝试需要新观察、新Plan和新Approval。
 - 已有`PARTIAL`或`INTERRUPTED`，或journal在`STEP_RUNNING`后缺少可证明的终态时，返回同一Operation并明确状态未知或需要恢复，绝不能由普通Apply盲目重放。由于Phase 2b2b1尚未开放resume，管理员只能只读检查现场并等待后续恢复能力或按独立人工故障流程处理。
@@ -288,7 +288,7 @@ Phase 3a仅允许受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`和`vm.r
 
 Apply在Environment锁内重新验证所有绑定，先持久化Operation intent、Claim、Claim receipt、pre-execution observation和每个`STEP_RUNNING`，再执行唯一固定workflow：stop为`cordon -> drain -> halt`；restart在前三步完整后追加`start -> health/new boot ID verification -> uncordon`。每步均需命令receipt和fresh postcondition才能`STEP_COMPLETED`。stop成功后保持cordon；restart只在同UUID、同Node UID/InternalIP、新boot ID、Node Ready、CNI和关键DaemonSet健康的journal证据完整时uncordon。
 
-任何`PARTIAL`或`INTERRUPTED`保留现场，不自动补偿、rollback或重放。`operation cancel`仍只允许第一个`STEP_RUNNING`前取消；普通Worker lifecycle、node和environment `operation resume`固定返回capability-unavailable，绝不猜测、继续或补偿cordon、drain、halt、start、uncordon或环境步骤边界。固定cluster start/stop/restart的`operation resume`必须在同一Environment锁内，以durable receipt、fresh身份/拓扑观察和递增fencing token确认第一个未证明步骤；未知回执、漂移、并发状态变化或观察不足均保持fail-closed且不得重放已证明命令。真实E2E只可在明确授权维护窗口的可恢复环境中执行；源代码实现不等于已完成测试环境验证。
+任何`PARTIAL`或`INTERRUPTED`保留现场，不自动补偿、rollback或重放。`operation cancel`仍只允许第一个`STEP_RUNNING`前取消；普通Worker lifecycle、node和environment `operation resume`固定返回capability-unavailable，绝不猜测、继续或补偿cordon、drain、halt、start、uncordon或环境步骤边界。普通`node.remove`的同一已Claim Apply 在成功destroy receipt后的四文件publication崩溃窗口，是**内部Apply local-continuation**而非`operation resume`：它只接受完全绑定的manifest向量，禁止外部命令重放、新Plan/Approval/Claim/Operation/attempt；destroy POST已写入时不得推进publication fence。固定cluster start/stop/restart的`operation resume`必须在同一Environment锁内，以durable receipt、fresh身份/拓扑观察和递增fencing token确认第一个未证明步骤；未知回执、漂移、并发状态变化或观察不足均保持fail-closed且不得重放已证明命令。真实E2E只可在明确授权维护窗口的可恢复环境中执行；源代码实现不等于已完成测试环境验证。
 
 ## 漂移
 

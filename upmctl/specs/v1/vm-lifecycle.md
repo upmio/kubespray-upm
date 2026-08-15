@@ -21,6 +21,11 @@ PROVISIONING PROVISION_FAILED MISSING ORPHANED INCONSISTENT UNKNOWN
 | Kubernetes Ready/UID/InternalIP | 摘要绑定kubeconfig的Node JSON |
 | CPU/内存 | `virsh --connect qemu:///system dominfo`，不可用时回退到声明配置 |
 | SSH endpoint | 可信工作区`vagrant ssh-config`；仅固定执行`vagrant ssh NODE -c true`成功后状态为`reachable` |
+
+所有 `virsh` 观察必须固定使用 C locale，避免宿主机语言改变 `domstate`、`dominfo` 和磁盘
+输出的机器语义。`domstate` 只接受 C locale 的稳定状态枚举；未知、本地化或未来未建模值必须
+转为 `unknown`、标记来源不可用并产生结构化 finding，不能停留在 endpoint 已配置后静默把
+观察报告为完整。
 | block devices | `virsh --connect qemu:///system domblklist --details`，只报告观察结果，不声明归属或可删除性 |
 
 M1 的 libvirt 连接契约仅支持本机系统连接 `qemu:///system`。全部只读 `virsh` 观察必须显式传入 `--connect qemu:///system`，固定 Vagrant mutation 必须使用同一 URI；非 root 用户默认的 `qemu:///session`、`qemu+ssh://...` 等远程连接和其他 URI 均不在支持范围内，也不得由调用方参数或环境覆盖。

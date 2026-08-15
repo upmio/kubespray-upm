@@ -839,7 +839,7 @@ func normalizeVagrantState(value string) string {
 func normalizeLibvirtState(value string) (string, bool) {
 	value = normalize(value)
 	switch value {
-	case "no state", "running", "blocked", "paused", "in shutdown", "shut off", "poweroff", "stopped", "crashed", "pmsuspended":
+	case "no state", "running", "blocked", "paused", "in shutdown", "shut off", "crashed", "pmsuspended":
 		return value, true
 	default:
 		return "unknown", false
