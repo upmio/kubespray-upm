@@ -338,7 +338,20 @@ func nodeRemovePublicationAbsenceProven(intent operation.Operation, step operati
 		return false
 	}
 	payload := environmentObservationPayload("POST_EXECUTION", runtime, step.Resource, true, time.Now().UTC())
-	return operation.EnvironmentStepPostcondition(intent, step, payload)
+	if operation.EnvironmentStepPostcondition(intent, step, payload) {
+		return true
+	}
+	if intent.Action != operation.ActionNodeRemove || step.StepCode != operation.StepCodeNodeRemoveVM || step.Resource == "" || step.Resource != intent.Target.Name {
+		return false
+	}
+	target, found := findMachine(observed, step.Resource)
+	if !found {
+		return false
+	}
+	vagrantAbsent := target.Sources["vagrant"] == "observed" && (target.VagrantState == "not_created" || target.VagrantState == "not created")
+	libvirtAbsent := target.Sources["libvirtInventory"] == "absent"
+	kubernetesAbsent := target.Sources["kubernetes"] == "absent" && !target.Kubernetes.Present && target.Identity.KubernetesNode == "" && target.Identity.KubernetesNodeUID == ""
+	return vagrantAbsent && libvirtAbsent && kubernetesAbsent
 }
 
 func (s *Service) nodeRemovePublicationFinalRuntime(ctx context.Context, workspace string, candidate upmplan.Plan) (upmplan.Plan, environmentRuntime, *Error) {

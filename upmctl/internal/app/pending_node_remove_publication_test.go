@@ -164,6 +164,75 @@ func TestApplyPlanContinuesPreparedNodeRemovePublicationFromManagedWorkspace(t *
 	}
 }
 
+// A real Vagrant destroy can leave the target UUID in the old Managed State
+// until the four-file publication commits. Fresh source observations are
+// nevertheless conclusive: Vagrant reports not_created, libvirt inventory
+// reports the domain absent, and Kubernetes reports the Node absent. The
+// public continuation must consume those independent absence witnesses rather
+// than rejecting the aggregate INCONSISTENT/unknown projection caused solely
+// by the stale pre-publication UUID.
+func TestApplyPlanContinuesPreparedNodeRemovePublicationWithStaleManagedUUID(t *testing.T) {
+	fixture := newPendingNodeRemovePublicationFixture(t)
+	preparePendingNodeRemoveAllBeforeForTest(t, fixture)
+
+	fixture.service.observe = func(_ context.Context, deployment upmcontext.Deployment, _ upmconfig.Config) (vm.List, error) {
+		if _, stale := deployment.MachineIDs[fixture.plan.Target.Name]; !stale {
+			return environmentHealthyList(fixture.workspace, 3), nil
+		}
+		return staleManagedUUIDAbsentObservationForTest(t, fixture), nil
+	}
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-node-remove-prepared-stale-uuid", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(10*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.Operation.OperationID != fixture.operationID {
+		t.Fatalf("PREPARED stale-UUID continuation result = %#v", result)
+	}
+	if len(fixture.runner.calls) != 0 {
+		t.Fatalf("PREPARED stale-UUID continuation replayed external mutation: %#v", fixture.runner.calls)
+	}
+}
+
+func TestApplyPlanPreparedNodeRemoveWithStaleManagedUUIDRequiresObservedLibvirtAbsence(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		libvirtSource    string
+		inventoryWitness string
+	}{
+		{name: "libvirt source unavailable", libvirtSource: "unavailable", inventoryWitness: "absent"},
+		{name: "target inventory absence unknown", libvirtSource: "observed", inventoryWitness: "unknown"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newPendingNodeRemovePublicationFixture(t)
+			preparePendingNodeRemoveAllBeforeForTest(t, fixture)
+			fixture.service.observe = func(_ context.Context, deployment upmcontext.Deployment, _ upmconfig.Config) (vm.List, error) {
+				if _, stale := deployment.MachineIDs[fixture.plan.Target.Name]; !stale {
+					return environmentHealthyList(fixture.workspace, 3), nil
+				}
+				observed := staleManagedUUIDAbsentObservationForTest(t, fixture)
+				observed.Sources.Libvirt = test.libvirtSource
+				target, _ := machineByName(&observed, fixture.plan.Target.Name)
+				target.Sources["libvirtInventory"] = test.inventoryWitness
+				return observed, nil
+			}
+
+			_, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+				ApplyRequest{RequestID: "req-node-remove-prepared-missing-libvirt-witness", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(10*time.Minute)))
+			if appErr == nil || appErr.Code != "UPMCTL_RECOVERY_PUBLICATION_POSTCONDITION_FAILED" {
+				t.Fatalf("ApplyPlan() error = %#v, want fail-closed publication postcondition", appErr)
+			}
+			if len(fixture.runner.calls) != 0 {
+				t.Fatalf("rejected continuation replayed external mutation: %#v", fixture.runner.calls)
+			}
+			if status := pendingNodeRemovePublicationStatusForTest(t, fixture); status.State != noderecovery.PublicationPrepared || !status.AllBefore {
+				t.Fatalf("rejected continuation changed publication: %#v", status)
+			}
+		})
+	}
+}
+
 // Reconcile publishes inventory first. If the process crashes immediately
 // after that replacement, the publication is mixed ACTIVE but Context remains
 // MANAGED_VALID because config.rb, typed config, and Managed State still bind
@@ -1279,6 +1348,60 @@ func pendingNodeRemovePublicationStatusForTest(t *testing.T, fixture *pendingNod
 		t.Fatalf("InspectNodeRemove() = %#v, found=%t, err=%v", status, found, err)
 	}
 	return status
+}
+
+func preparePendingNodeRemoveAllBeforeForTest(t *testing.T, fixture *pendingNodeRemovePublicationFixture) {
+	t.Helper()
+	configPath := filepath.Join(fixture.workspace, "vagrant", "config.rb")
+	reduced, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := []byte(strings.Replace(string(reduced), "$num_instances = 3", "$num_instances = 4", 1))
+	if string(before) == string(reduced) {
+		t.Fatal("fixture config did not contain the reduced node count")
+	}
+	if err := os.WriteFile(configPath, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.workspace, "inventory", "sample", "vagrant_ansible_inventory"), environmentInventory(4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(fixture.workspace, ".upmctl", "publications", "active.json")); err != nil {
+		t.Fatal(err)
+	}
+	status := pendingNodeRemovePublicationStatusForTest(t, fixture)
+	if status.State != noderecovery.PublicationPrepared || !status.AllBefore {
+		t.Fatalf("publication status = %#v, want PREPARED/all-before", status)
+	}
+}
+
+func staleManagedUUIDAbsentObservationForTest(t *testing.T, fixture *pendingNodeRemovePublicationFixture) vm.List {
+	t.Helper()
+	observed := environmentHealthyList(fixture.workspace, 4)
+	target, found := machineByName(&observed, fixture.plan.Target.Name)
+	if !found {
+		t.Fatal("stale Managed State target is missing from observation")
+	}
+	target.Health = "INCONSISTENT"
+	target.Consistency = "inconsistent"
+	target.VagrantState = "not_created"
+	target.LibvirtState = "unknown"
+	target.Network = vm.Network{Addresses: []string{}, SSHState: "not-applicable"}
+	target.Kubernetes = vm.Kubernetes{State: "missing"}
+	target.KubernetesState = "missing"
+	target.Identity.KubernetesNode = ""
+	target.Identity.KubernetesNodeUID = ""
+	target.Identity.VagrantLibvirtUUID = ""
+	target.Identity.InventoryLibvirtUUID = ""
+	if target.Sources == nil {
+		target.Sources = map[string]string{}
+	}
+	target.Sources["vagrant"] = "observed"
+	target.Sources["libvirt"] = "unknown"
+	target.Sources["libvirtInventory"] = "absent"
+	target.Sources["kubernetes"] = "absent"
+	return observed
 }
 
 func appendCommittedNodeRemoveFailedVerifyReceipt(t *testing.T, fixture *pendingNodeRemovePublicationFixture, at time.Time) {
