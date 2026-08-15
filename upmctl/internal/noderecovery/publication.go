@@ -37,6 +37,12 @@ var publicationArtifactContracts = []struct {
 	{kind: "managed-state", paths: []string{".upmctl/state.json"}},
 }
 
+// publicationCrashCheckpoint is an inert production hook. The explicitly
+// tagged upmctl_test candidate replaces it with an environment-bound,
+// audit-logged process crash so real recovery tests can stop at deterministic
+// durable publication boundaries. Release builds cannot activate it.
+var publicationCrashCheckpoint = func(string, string) {}
+
 // ArtifactTransition is an internal publication instruction. Callers must
 // provide the already-rendered exact before and after bytes; PublicationStore
 // owns durable staging, compare-and-swap replacement and roll-forward.
@@ -510,6 +516,7 @@ func (s *PublicationStore) Prepare(value Publication) (PublicationOutcome, error
 	if err := writeCreateOnly(filepath.Join(directory, "manifest.json"), manifestBytes, 0o600); err != nil {
 		return PublicationOutcome{}, fmt.Errorf("publish manifest: %w", err)
 	}
+	publicationCrashCheckpoint("PREPARED", manifest.EnvironmentID)
 	activeBytes, err := json.Marshal(activePublication{TransactionID: manifest.TransactionID, ManifestDigest: manifest.Digest})
 	if err != nil {
 		return PublicationOutcome{}, err
@@ -595,17 +602,23 @@ func (s *PublicationStore) Reconcile(transactionID string) (PublicationOutcome, 
 				return PublicationOutcome{}, err
 			}
 		}
+		if index == 0 {
+			publicationCrashCheckpoint("ACTIVE_MIXED", manifest.EnvironmentID)
+		}
 	}
+	publicationCrashCheckpoint("ACTIVE_ALL_AFTER", manifest.EnvironmentID)
 
 	if err := writeCreateOnly(filepath.Join(s.transactionDirectory(transactionID), "committed"), []byte(manifest.Digest+"\n"), 0o600); err != nil {
 		return PublicationOutcome{}, fmt.Errorf("commit publication: %w", err)
 	}
+	publicationCrashCheckpoint("COMMITTED_ACTIVE", manifest.EnvironmentID)
 	if err := os.Remove(s.activePath()); err != nil {
 		return PublicationOutcome{}, fmt.Errorf("clear active publication: %w", err)
 	}
 	if err := syncDirectory(filepath.Dir(s.activePath())); err != nil {
 		return PublicationOutcome{}, err
 	}
+	publicationCrashCheckpoint("COMMITTED", manifest.EnvironmentID)
 	return s.committedOutcome(manifest)
 }
 

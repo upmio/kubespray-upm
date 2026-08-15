@@ -48,6 +48,32 @@ func TestPublicationRollsForwardAfterEveryArtifactCrash(t *testing.T) {
 	}
 }
 
+func TestPublicationEmitsDeterministicCrashCheckpoints(t *testing.T) {
+	workspace, publication := publicationFixture(t)
+	original := publicationCrashCheckpoint
+	t.Cleanup(func() { publicationCrashCheckpoint = original })
+
+	var checkpoints []string
+	publicationCrashCheckpoint = func(checkpoint, environmentID string) {
+		if environmentID != publication.EnvironmentID {
+			t.Fatalf("checkpoint environment = %q, want %q", environmentID, publication.EnvironmentID)
+		}
+		checkpoints = append(checkpoints, checkpoint)
+	}
+
+	store := NewPublicationStore(workspace)
+	if _, err := store.Prepare(publication); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	if _, err := store.Reconcile(publication.TransactionID); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	want := []string{"PREPARED", "ACTIVE_MIXED", "ACTIVE_ALL_AFTER", "COMMITTED_ACTIVE", "COMMITTED"}
+	if strings.Join(checkpoints, ",") != strings.Join(want, ",") {
+		t.Fatalf("crash checkpoints = %v, want %v", checkpoints, want)
+	}
+}
+
 func TestPublicationAdoptsEveryBeforeAfterSubset(t *testing.T) {
 	for mask := 0; mask < 1<<4; mask++ {
 		workspace, publication := publicationFixture(t)
