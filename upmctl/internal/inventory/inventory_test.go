@@ -284,6 +284,7 @@ ansible_user=vagrant
 
 func TestAddNodeAtomicallyClonesTailHostAndExpandsKubeNodeRange(t *testing.T) {
 	workspace := t.TempDir()
+	runtimePaths := runtimePathsForTest(t)
 	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
 	before, err := Load(workspace, expectedFive)
 	if err != nil {
@@ -295,7 +296,7 @@ func TestAddNodeAtomicallyClonesTailHostAndExpandsKubeNodeRange(t *testing.T) {
 	mutation, err := AddNode(AddNodeInput{
 		Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6",
 		AnsibleHost: "192.0.2.66", AnsiblePort: 2222, InternalIP: "192.0.2.16",
-		ExpectedSemanticDigest: before.SemanticDigest,
+		ExpectedSemanticDigest: before.SemanticDigest, RuntimePaths: runtimePaths,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -324,6 +325,7 @@ func TestAddNodeAtomicallyClonesTailHostAndExpandsKubeNodeRange(t *testing.T) {
 
 func TestAddNodeRejectsDigestDriftWithoutMutation(t *testing.T) {
 	workspace := t.TempDir()
+	runtimePaths := runtimePathsForTest(t)
 	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
 	original, err := os.ReadFile(path)
 	if err != nil {
@@ -332,7 +334,7 @@ func TestAddNodeRejectsDigestDriftWithoutMutation(t *testing.T) {
 	_, err = AddNode(AddNodeInput{
 		Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6",
 		AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16",
-		ExpectedSemanticDigest: "sha256:" + strings.Repeat("a", 64),
+		ExpectedSemanticDigest: "sha256:" + strings.Repeat("a", 64), RuntimePaths: runtimePaths,
 	})
 	assertErrorIs(t, err, ErrDigestMismatch)
 	current, readErr := os.ReadFile(path)
@@ -346,14 +348,15 @@ func TestAddNodeRejectsDigestDriftWithoutMutation(t *testing.T) {
 
 func TestAddNodeRejectsExistingTargetAndUnsafeAddresses(t *testing.T) {
 	workspace := t.TempDir()
+	runtimePaths := runtimePathsForTest(t)
 	writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
 	before, err := Load(workspace, expectedFive)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cases := []AddNodeInput{
-		{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-5", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest},
-		{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "not-an-ip", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest},
+		{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-5", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest, RuntimePaths: runtimePaths},
+		{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "not-an-ip", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest, RuntimePaths: runtimePaths},
 	}
 	for index, input := range cases {
 		if _, err := AddNode(input); err == nil {
@@ -362,8 +365,35 @@ func TestAddNodeRejectsExistingTargetAndUnsafeAddresses(t *testing.T) {
 	}
 }
 
+func TestRuntimePathsFromEnvironmentRejectsUncontrolledDirectories(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home", "operator")
+	vagrantHome := filepath.Join(home, ".vagrant.d")
+	otherVagrantHome := filepath.Join(root, "other-vagrant-home")
+	for _, path := range []string{vagrantHome, otherVagrantHome} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := map[string][]string{
+		"missing HOME":           {"VAGRANT_HOME=" + vagrantHome},
+		"duplicate HOME":         {"HOME=" + home, "HOME=" + home, "VAGRANT_HOME=" + vagrantHome},
+		"arbitrary Vagrant home": {"HOME=" + home, "VAGRANT_HOME=" + otherVagrantHome},
+	}
+	for name, environment := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := RuntimePathsFromEnvironment(environment)
+			assertErrorIs(t, err, ErrMutationUnsafe)
+		})
+	}
+}
+
 func TestRemoveNodeSupportsPublishedAndUnpublishedRecoveryStates(t *testing.T) {
 	workspace := t.TempDir()
+	runtimePaths := runtimePathsForTest(t)
 	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
 	before, err := Load(workspace, expectedFive)
 	if err != nil {
@@ -376,7 +406,7 @@ func TestRemoveNodeSupportsPublishedAndUnpublishedRecoveryStates(t *testing.T) {
 	if noOp.Before.SemanticDigest != noOp.After.SemanticDigest {
 		t.Fatalf("unpublished recovery changed digest: %#v", noOp)
 	}
-	added, err := AddNode(AddNodeInput{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest})
+	added, err := AddNode(AddNodeInput{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest, RuntimePaths: runtimePaths})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,12 +428,13 @@ func TestRemoveNodeSupportsPublishedAndUnpublishedRecoveryStates(t *testing.T) {
 
 func TestPrepareRemoveNodeRendersWithoutPublishing(t *testing.T) {
 	workspace := t.TempDir()
+	runtimePaths := runtimePathsForTest(t)
 	path := writeInventory(t, workspace, PreferredRelativePath, generatedInventory())
 	before, err := Load(workspace, expectedFive)
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := AddNode(AddNodeInput{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest})
+	added, err := AddNode(AddNodeInput{Workspace: workspace, ExpectedNodes: expectedFive, Target: "k8s-6", AnsibleHost: "192.0.2.66", AnsiblePort: 22, InternalIP: "192.0.2.16", ExpectedSemanticDigest: before.SemanticDigest, RuntimePaths: runtimePaths})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,4 +506,22 @@ func repeatedNodes(count int) []string {
 		result = append(result, "k8s-"+strconv.Itoa(index))
 	}
 	return result
+}
+
+func runtimePathsForTest(t *testing.T) RuntimePaths {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home", "operator")
+	vagrantHome := filepath.Join(home, ".vagrant.d")
+	if err := os.MkdirAll(vagrantHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := RuntimePathsFromEnvironment([]string{"HOME=" + home, "VAGRANT_HOME=" + vagrantHome})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
 }

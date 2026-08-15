@@ -25,6 +25,46 @@ type AddNodeInput struct {
 	AnsiblePort            int
 	InternalIP             string
 	ExpectedSemanticDigest string
+	RuntimePaths           RuntimePaths
+}
+
+// RuntimePaths is the closed local-account path binding used while rendering
+// generated Ansible host variables. Its fields are intentionally private:
+// callers must derive it from the same allowlisted mutation environment that
+// is used by the fixed Vagrant and Kubespray executors.
+type RuntimePaths struct {
+	home        string
+	vagrantHome string
+}
+
+// RuntimePathsFromEnvironment accepts the already-controlled executor
+// environment and extracts only HOME and VAGRANT_HOME. Both directories must
+// be real, canonical directories, and VAGRANT_HOME is fixed beneath HOME so a
+// caller cannot redirect inventory credentials to an arbitrary path.
+func RuntimePathsFromEnvironment(environment []string) (RuntimePaths, error) {
+	values := make(map[string]string, 2)
+	for _, entry := range environment {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || (key != "HOME" && key != "VAGRANT_HOME") {
+			continue
+		}
+		if _, duplicate := values[key]; duplicate {
+			return RuntimePaths{}, fmt.Errorf("%w: mutation environment contains duplicate %s", ErrMutationUnsafe, key)
+		}
+		values[key] = value
+	}
+	home, err := canonicalRuntimeDirectory(values["HOME"])
+	if err != nil {
+		return RuntimePaths{}, fmt.Errorf("%w: HOME is invalid: %v", ErrMutationUnsafe, err)
+	}
+	vagrantHome, err := canonicalRuntimeDirectory(values["VAGRANT_HOME"])
+	if err != nil {
+		return RuntimePaths{}, fmt.Errorf("%w: VAGRANT_HOME is invalid: %v", ErrMutationUnsafe, err)
+	}
+	if vagrantHome != filepath.Join(home, ".vagrant.d") {
+		return RuntimePaths{}, fmt.Errorf("%w: VAGRANT_HOME is not the fixed directory beneath HOME", ErrMutationUnsafe)
+	}
+	return RuntimePaths{home: home, vagrantHome: vagrantHome}, nil
 }
 
 // Mutation is the durable evidence returned after an atomic inventory
@@ -237,6 +277,9 @@ func validateAddInput(input AddNodeInput) error {
 	if !inventoryDigestPattern.MatchString(input.ExpectedSemanticDigest) {
 		return fmt.Errorf("%w: expected semantic digest is invalid", ErrMutationUnsafe)
 	}
+	if input.RuntimePaths.home == "" || input.RuntimePaths.vagrantHome == "" || input.RuntimePaths.vagrantHome != filepath.Join(input.RuntimePaths.home, ".vagrant.d") {
+		return fmt.Errorf("%w: controlled inventory runtime paths are required", ErrMutationUnsafe)
+	}
 	return nil
 }
 
@@ -284,6 +327,10 @@ func resultForContents(path string, contents []byte, expected []string) (Result,
 
 func addNodeContents(contents []byte, input AddNodeInput) ([]byte, error) {
 	lines := splitLines(contents)
+	expectedHosts := make(map[string]struct{}, len(input.ExpectedNodes))
+	for _, name := range input.ExpectedNodes {
+		expectedHosts[name] = struct{}{}
+	}
 	section := ""
 	hostIndex := -1
 	targetDeclared := false
@@ -320,6 +367,15 @@ func addNodeContents(contents []byte, input AddNodeInput) ([]byte, error) {
 			continue
 		}
 		token := fields[0]
+		if section == "" || section == "all" {
+			if _, managed := expectedHosts[token]; managed {
+				rewritten, rewriteErr := rewriteManagedHostRuntimePaths(fields, input.RuntimePaths)
+				if rewriteErr != nil {
+					return nil, rewriteErr
+				}
+				lines[index] = rewritten + lineEnding(raw)
+			}
+		}
 		if (section == "" || section == "all") && token == "k8s-"+strconv.Itoa(currentMax) {
 			if hostIndex != -1 {
 				return nil, fmt.Errorf("%w: predecessor host declaration is duplicated", ErrMutationUnsafe)
@@ -381,6 +437,60 @@ func addNodeContents(contents []byte, input AddNodeInput) ([]byte, error) {
 	}
 	lines = append(lines[:hostIndex+1], append([]string{newHost + ending}, lines[hostIndex+1:]...)...)
 	return []byte(strings.Join(lines, "")), nil
+}
+
+func rewriteManagedHostRuntimePaths(fields []string, paths RuntimePaths) (string, error) {
+	if len(fields) < 2 {
+		return "", fmt.Errorf("%w: managed host declaration has no variables", ErrMutationUnsafe)
+	}
+	rewritten := append([]string(nil), fields...)
+	for index := 1; index < len(rewritten); index++ {
+		key, value, ok := strings.Cut(rewritten[index], "=")
+		if !ok {
+			continue
+		}
+		quote := byte(0)
+		if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+			quote = value[0]
+			value = value[1 : len(value)-1]
+		}
+		var replacement string
+		switch key {
+		case "ansible_ssh_private_key_file":
+			const rootVagrantHome = "/root/.vagrant.d"
+			if value == rootVagrantHome || strings.HasPrefix(value, rootVagrantHome+"/") {
+				replacement = paths.vagrantHome + strings.TrimPrefix(value, rootVagrantHome)
+			}
+		case "download_cache_dir":
+			const rootCache = "/root/.cache/kubespray"
+			if value == rootCache || strings.HasPrefix(value, rootCache+"/") {
+				replacement = filepath.Join(paths.home, ".cache", "kubespray") + strings.TrimPrefix(value, rootCache)
+			}
+		}
+		if replacement == "" {
+			continue
+		}
+		if quote != 0 {
+			replacement = string(quote) + replacement + string(quote)
+		}
+		rewritten[index] = key + "=" + replacement
+	}
+	return strings.Join(rewritten, " "), nil
+}
+
+func canonicalRuntimeDirectory(path string) (string, error) {
+	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\r\n") {
+		return "", fmt.Errorf("path must be an absolute clean path")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("path is not a real directory")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.Clean(resolved) != path {
+		return "", fmt.Errorf("path is not canonical")
+	}
+	return path, nil
 }
 
 func removeNodeContents(contents []byte, target string, targetIndex, currentCount int) ([]byte, error) {

@@ -905,7 +905,7 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 			if err != nil {
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "MANAGED_STATE_UPDATE_FAILED", err.Error(), []string{"the new VM may exist; do not replay the Vagrant step"}, clock)
 			}
-			if err := s.bindAddedInventory(runtime.Deployment, candidate, runtime.Config, addedMachine); err != nil {
+			if err := s.bindAddedInventory(runtime.Deployment, candidate, runtime.Config, addedMachine, env); err != nil {
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "INVENTORY_UPDATE_FAILED", err.Error(), []string{"the new VM identity is bound; repair the inventory through a new recovery Plan before retrying"}, clock)
 			}
 		}
@@ -2088,7 +2088,7 @@ func (s *Service) bindAddedMachine(deployment upmcontext.Deployment, candidate u
 // only after Vagrant has proved the VM identity. Vagrant's --no-provision
 // boundary does not regenerate Kubespray inventory, so this narrowly scoped
 // mutation is part of node.add rather than a caller-editable repair command.
-func (s *Service) bindAddedInventory(deployment upmcontext.Deployment, candidate upmplan.Plan, previous upmconfig.Config, machine vm.Machine) error {
+func (s *Service) bindAddedInventory(deployment upmcontext.Deployment, candidate upmplan.Plan, previous upmconfig.Config, machine vm.Machine, env vmstart.Environment) error {
 	if machine.Network.SSHHost == "" || machine.Network.SSHPort < 1 || machine.Network.SSHPort > 65535 {
 		return fmt.Errorf("new node %q has no safe Vagrant SSH endpoint", candidate.Target.Name)
 	}
@@ -2105,10 +2105,14 @@ func (s *Service) bindAddedInventory(deployment upmcontext.Deployment, candidate
 		return err
 	}
 	expectedBefore := lifecycleExpectedNodeNames(previous)
+	runtimePaths, err := inventory.RuntimePathsFromEnvironment([]string(env))
+	if err != nil {
+		return fmt.Errorf("derive inventory runtime paths from the fixed mutation environment: %w", err)
+	}
 	mutation, err := inventory.AddNode(inventory.AddNodeInput{
 		Workspace: deployment.Workspace, ExpectedNodes: expectedBefore, Target: candidate.Target.Name,
 		AnsibleHost: machine.Network.SSHHost, AnsiblePort: machine.Network.SSHPort,
-		InternalIP: internalIP, ExpectedSemanticDigest: candidate.Basis.InventoryDigest,
+		InternalIP: internalIP, ExpectedSemanticDigest: candidate.Basis.InventoryDigest, RuntimePaths: runtimePaths,
 	})
 	if err != nil {
 		return err
