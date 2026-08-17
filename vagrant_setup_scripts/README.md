@@ -23,16 +23,22 @@
 vagrant_setup_scripts/
 ├── libvirt_kubespray_setup.sh
 ├── containerd.yml                 # 可选，由用户创建
-└── kubespray-upm/                 # 脚本 clone/update 的部署工作区
-    ├── Vagrantfile                # 被本目录的 Vagrantfile 覆盖
+└── kubespray-upm/                 # 脚本 clone/update 的 Kubespray 基础代码和部署工作区
+    ├── Vagrantfile                # 被当前 companion 中的 Vagrantfile 覆盖
     ├── vagrant/config.rb          # 由 nat/bridge 模板生成
     ├── inventory/sample/artifacts/
     │   ├── admin.conf
     │   └── kubectl
-    └── vagrant_setup_scripts/upm_setup.sh
+    └── vagrant_setup_scripts/upm_setup.sh # 被当前 companion 中的脚本覆盖
 ```
 
 因此部署完成后，`vagrant status`、`vagrant ssh`、`vagrant halt` 等命令必须在生成的 `vagrant_setup_scripts/kubespray-upm` 目录中执行。扩展组件也应使用该工作区内的 `upm_setup.sh`，这样它才能读取同一工作区的 `vagrant/config.rb`。
+
+`libvirt_kubespray_setup.sh` 只把 clone/update 的仓库用作 Kubespray 基础代码。生成
+`vagrant/config.rb` 的 NAT/Bridge 模板、工作区 `Vagrantfile` 和工作区
+`vagrant_setup_scripts/upm_setup.sh` 必须来自脚本所在的、已校验的 companion 目录；脚本
+会覆盖 clone 中的同名文件，并拒绝符号链接目标。这样 GitHub 分支中的同名交付资产发生
+漂移时，不会静默替换已经通过 `SHA256SUMS` 验证的 companion 资产。
 
 ## 宿主机要求
 

@@ -18,6 +18,9 @@
   `libvirt_kubespray_setup.sh`、`Vagrantfile`、网络模板、`upm_setup.sh` 和运维文档；
   该 archive 与三个 upmctl 平台包一起进入顶层 `SHA256SUMS`、manifest、release
   smoke、GitLab Generic Package Registry 和 GitLab Release 校验。
+- bootstrap 执行时，网络模板、工作区 `Vagrantfile` 和工作区 `upm_setup.sh` 固定取自
+  已校验 companion；clone/update 的远端仓库只提供 Kubespray 基础代码，不能用其中
+  的同名文件静默替换随包资产。
 - Plan schema 新增恢复动作及其窄化绑定字段，Operation journal 新增 topology publication
   fencing 证据。这些字段为可选兼容扩展；旧工件的读取语义保持不变。
 - 普通 `node.remove` 在已持久化成功 VM destroy receipt 后，如进程在四文件本地发布期间

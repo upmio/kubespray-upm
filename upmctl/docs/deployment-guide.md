@@ -88,6 +88,9 @@ tarball 解包后必须在唯一顶层目录中包含`upmctl`、`install.sh`、`
 bootstrap companion 必须包含`libvirt_kubespray_setup.sh`、`upm_setup.sh`、
 `Vagrantfile`、NAT/Bridge模板、README、随包回归入口、独立`release-manifest.json`和内部
 `SHA256SUMS`。两个Linux amd64 archive必须绑定同一版本和Git commit。
+运行随包 `libvirt_kubespray_setup.sh` 时，clone/update 的工作区只提供 Kubespray 基础
+代码；生成配置所用的网络模板、工作区 `Vagrantfile` 和工作区 `upm_setup.sh` 必须来自
+已经校验的 companion 解包目录，不能从远端分支中的同名文件取代它们。
 
 先把 tarball 和 `SHA256SUMS` 放在一个空目录中，并验证下载结果：
 

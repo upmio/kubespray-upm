@@ -40,6 +40,9 @@ CI artifact 保留期。
 - 已有 v0.1.0 的手工资产保持不变；后续 Tag 自动拥有长期资产链接。
 - bootstrap companion 与upmctl平台包绑定同一版本和commit，但只声明Linux amd64
   Rocky/RHEL 9候选资格；它不把Darwin或Linux arm64提升为真实环境认证平台。
+- bootstrap 的 clone/update 工作区只提供 Kubespray 基础代码；网络模板、工作区
+  `Vagrantfile` 和工作区 `upm_setup.sh` 从已校验 companion 安装，不能从远端分支中的
+  同名文件读取。
 - release binding 的`releaseInputPaths`覆盖upmctl Go runtime、CI、构建/打包脚本、交付
   手册与Skill、bootstrap companion builder的全部实际源文件和根LICENSE；任一输入在
   真实验收后变化都要求重新生成并验证制品。
