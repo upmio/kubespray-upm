@@ -1,4 +1,4 @@
-# Phase 3a Worker VM lifecycle command contract
+# M1 environment lifecycle command contract
 
 ## Available commands
 
@@ -6,14 +6,22 @@
 upmctl version
 upmctl capabilities
 upmctl context discover
+upmctl config init --file FILE [--from SOURCE --non-interactive]
 upmctl config validate
 upmctl status
 upmctl vm list
 upmctl vm status [NODE]
 upmctl vm inspect NODE
+upmctl vm ssh NODE
+upmctl node list
+upmctl node status NODE
 upmctl plan vm start --node NODE
 upmctl plan vm stop --node NODE
 upmctl plan vm restart --node NODE
+upmctl plan cluster deploy|destroy|start|stop|restart
+upmctl plan node add [--node NODE]
+upmctl plan node remove --node NODE
+upmctl plan node recover-add|recover-remove --operation-id OPERATION_ID [--node NODE]
 upmctl plan get PLAN_ID
 upmctl plan validate PLAN_ID
 upmctl preflight --plan-id PLAN_ID
@@ -23,6 +31,8 @@ upmctl apply --plan-id PLAN_ID
 upmctl operation get OPERATION_ID
 upmctl operation cancel OPERATION_ID
 upmctl operation resume OPERATION_ID
+upmctl verify
+upmctl report generate
 ```
 
 Only a human in a local controlling terminal may run the normal `approval grant` or `approval revoke`. The Skill must not simulate that boundary. An explicitly authorized disposable test job may invoke only the `upmctl_test`-tagged binary's `approval grant --test-auto` path when its exact environment ID and private `--log-file` gate are present; this creates distinct automated-audit evidence and is never valid for production.
@@ -30,15 +40,15 @@ Only a human in a local controlling terminal may run `environment adopt`; the Sk
 
 ## Current change boundary
 
-- `plan vm start --node NODE`, `plan vm stop --node NODE`, and `plan vm restart --node NODE` are implemented Plan generators.
+- Worker VM lifecycle, fixed-topology `cluster deploy|destroy|start|stop|restart`, one-tail-Worker `node add|remove`, and eligible terminal node recovery are implemented Plan generators.
 - A Plan is immutable, stored only for `ACTION_REQUIRED`, and does not execute a change.
 - `preflightStatus=PASSED` means the implemented read-only Plan/basis checks passed.
 - `approvalStatus` is `MISSING`, `APPROVED`, `CLAIMED`, `REVOKED`, `EXPIRED`, or `INVALID`.
-- An approved R1 `vm.start` Plan or approved R2 `vm.stop` / `vm.restart` Plan for a managed libvirt ordinary Worker `k8s-3..k8s-8` can reach `applyDecision=READY` and `executionAvailable=true`.
+- An approved R1 `vm.start` Plan, approved R2 `vm.stop` / `vm.restart` Plan for a managed libvirt ordinary Worker `k8s-3..k8s-8`, fixed R3 cluster Plan, one-tail-Worker R2 node Plan, or valid R2 node recovery Plan can reach `applyDecision=READY` and `executionAvailable=true`.
 - Apply uses an environment lock, a single-use Claim, fixed no-provision Vagrant commands where applicable, fixed kubectl maintenance argv for lifecycle, and a durable Operation journal.
 - R2 lifecycle execution is strictly `cordon -> drain -> halt` for stop, and `cordon -> drain -> halt -> start -> health/new boot ID verification -> uncordon` for restart. `k8s-1`, R3 `k8s-2`, non-allowlist, unsafe, or drifted lifecycle Plans remain non-executable; do not bypass their blocker or `UPMCTL_PLAN_ONLY_CAPABILITY`.
-- `operation get`, `operation cancel`, and observation-only `operation resume` are public for the implemented vm.start protocol. Lifecycle Operations do not support resume. This Skill may read with `get`, but must not automate cancel or resume.
-- Control-plane start, node scaling, Addon mutation, and MCP Server remain unavailable.
+- `operation get`, pre-step `operation cancel`, observation-only vm.start resume, and receipt-bound fixed cluster start/stop/restart resume are public. Worker lifecycle, node, deploy, and destroy Operations do not support resume. This Skill may read with `get`, but must not automate cancel or resume.
+- Fixed cluster workflows and tail-worker scaling are available only through Plan/Approval/fresh Preflight/Apply. Single-VM lifecycle for `k8s-1` or service node `k8s-2`, generic VM create/destroy, control-plane/service-node scaling, Addon mutation, MCP writes, and arbitrary command passthrough remain unavailable.
 
 ## Safe command examples
 
@@ -50,10 +60,15 @@ upmctl vm list --workspace "$WORKSPACE" --output json
 upmctl plan vm start --node k8s-3 --workspace "$WORKSPACE" --output json
 upmctl plan vm stop --node k8s-3 --workspace "$WORKSPACE" --output json
 upmctl plan vm restart --node k8s-3 --workspace "$WORKSPACE" --output json
+upmctl plan cluster restart --workspace "$WORKSPACE" --output json
+upmctl plan node add --node k8s-6 --workspace "$WORKSPACE" --output json
+upmctl plan node remove --node k8s-6 --workspace "$WORKSPACE" --output json
 upmctl preflight --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json
 upmctl approval list --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json
 upmctl apply --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json
 upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json
+upmctl verify --workspace "$WORKSPACE" --output json
+upmctl report generate --workspace "$WORKSPACE" --output json
 ```
 
 Do not use these examples to bypass exact workspace discovery or substitute environment variables for normal Approval interaction. Normal Approval reason and challenge are accepted only from the human controlling terminal. Test-auto variables are accepted only by the tagged test candidate and exact environment gate described above.
@@ -71,7 +86,7 @@ Do not use these examples to bypass exact workspace discovery or substitute envi
 | `REVOKED` | Stop; require a new Plan. |
 | `EXPIRED` | Stop; require a new Plan. |
 | `INVALID` | Stop; report unsafe or damaged control state without editing it. |
-| `PARTIAL` / `INTERRUPTED` | Never report success; preserve identifiers and follow the future operation recovery contract. |
+| `PARTIAL` / `INTERRUPTED` | Never report success; inspect the Operation and report only an upmctl-declared action-specific recovery path. Never replay Apply or use direct infrastructure commands. |
 
 For `vm.stop` and `vm.restart`, an eligible R2 ordinary Worker `k8s-3..k8s-8` follows the generic `ACTION_REQUIRED` row. `k8s-1`, R3 `k8s-2`, non-allowlist, unsafe, or drifted lifecycle Plans are the exception: explain their immutable evidence and blocker, then stop without Approval or Apply.
 
@@ -81,6 +96,7 @@ For `vm.stop` and `vm.restart`, an eligible R2 ordinary Worker `k8s-3..k8s-8` fo
 - A newly created Apply may return a nonzero exit code with a valid Operation. Read `data.operation.status` and retain its Operation ID.
 - A repeated Apply can return the existing Operation with exit 0 even when its historical terminal status is not `SUCCEEDED`; always inspect the status.
 - `SUCCEEDED` for vm.start requires VM/libvirt running, SSH reachable, the original Node UID/InternalIP Ready, CNI and critical DaemonSet health, and unchanged cordon/config/managed identity. A lifecycle stop additionally proves poweroff/shut off/SSH unavailable while retaining cordon; lifecycle restart additionally proves a new boot ID and only then restores original schedulability through the fixed uncordon step.
+- `SUCCEEDED` for cluster workflows requires the fixed ordered VM workflow, durable receipts, topology/identity checks, and the action-specific final ACTIVE/STOPPED/DESTROYED postcondition. `SUCCEEDED` for node add/remove or recovery requires the expected VM/Node presence, allowlisted topology publication, inventory/state consistency, and final verification; command exit 0 alone is insufficient.
 - `FAILED`, `PARTIAL`, and `INTERRUPTED` never authorize a direct Vagrant, virsh, kubectl, SSH, or legacy-script repair.
 
 ## Forbidden fallbacks

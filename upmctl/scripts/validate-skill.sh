@@ -24,3 +24,36 @@ fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required for Skill validation" >&2; exit 1; }
 
 python3 "$validator" "$skill_dir"
+
+skill=$skill_dir/SKILL.md
+contract=$skill_dir/references/phase-3a-worker-vm-lifecycle-contract.md
+metadata=$skill_dir/agents/openai.yaml
+for required_file in "$skill" "$contract" "$metadata"; do
+	[ -f "$required_file" ] || {
+		echo "required upmctl Skill file not found: $required_file" >&2
+		exit 1
+	}
+done
+
+require_text() {
+	file=$1
+	value=$2
+	grep -F -- "$value" "$file" >/dev/null || {
+		echo "upmctl Skill contract is missing '$value' in $file" >&2
+		exit 1
+	}
+}
+
+require_text "$skill" 'fixed VM, cluster, or tail-worker workflow'
+require_text "$skill" 'plan node recover-add|recover-remove'
+require_text "$contract" 'upmctl plan cluster deploy|destroy|start|stop|restart'
+require_text "$contract" 'upmctl plan node add [--node NODE]'
+require_text "$contract" 'upmctl plan node remove --node NODE'
+require_text "$contract" 'upmctl verify'
+require_text "$contract" 'upmctl report generate'
+require_text "$metadata" 'VM, cluster, and node workflows'
+
+if grep -F -- 'node scaling, Addon mutation, and MCP Server remain unavailable' "$contract" >/dev/null; then
+	echo "upmctl Skill contract still marks supported node scaling unavailable" >&2
+	exit 1
+fi

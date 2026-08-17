@@ -1,4 +1,4 @@
 interface:
   display_name: "UPMCTL Environment Manager"
-  short_description: "Inspect, plan, and apply approved eligible Worker VM lifecycle operations"
-  default_prompt: "Use $upmctl-environment to inspect this managed environment and safely handle an approved eligible Worker VM start, stop, or restart."
+  short_description: "Inspect and manage approved VM, cluster, and node workflows"
+  default_prompt: "Use $upmctl-environment to inspect this managed environment and safely plan or apply an approved VM, cluster, or tail-worker operation."

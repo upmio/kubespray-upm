@@ -88,7 +88,7 @@ When Approval is required:
 
 - Call `apply --plan-id PLAN_ID` only when the user requested the change, `capabilities` reports `plan.apply.available=true`, a fresh Preflight reports `applyDecision=READY`/`executionAvailable=true`, and a human Approval is `APPROVED`.
 - After Apply, read the returned Operation status and call `upmctl operation get OPERATION_ID`; do not infer success from exit code alone.
-- Treat `PARTIAL` or `INTERRUPTED` as a stop condition. Do not repeat Apply as recovery, and do not call `operation cancel/resume` from this Skill.
+- Treat `PARTIAL` or `INTERRUPTED` as a stop condition. Do not repeat Apply as recovery, and do not automate `operation cancel/resume` from this Skill. Inspect the immutable Operation and report only the action-specific upmctl recovery path: an explicitly requested `plan node recover-add|recover-remove` for an eligible terminal node Operation, or the exact human-run cluster resume command when upmctl reports it available.
 - If Apply is unavailable or the Plan is outside the current M1 execution scope, stop and report it; do not fall back to legacy Shell.
 - `plan vm stop` and `plan vm restart` are target-environment read-only planning commands. An `ACTION_REQUIRED` Plan for a managed libvirt ordinary Worker `k8s-3..k8s-8` may proceed to human Approval, fresh `READY` Preflight, and an explicitly user-requested capability-gated Apply. `k8s-1`, R3 `k8s-2`, non-allowlist, drifted, or unsafe lifecycle Plans must not proceed; report their blocker or `UPMCTL_PLAN_ONLY_CAPABILITY` and do not create a workaround.
 - Never call `vagrant`, `virsh`, `ssh`, `kubectl`, `helm`, `ansible-playbook`, or the legacy setup scripts to perform a mutation.
