@@ -524,6 +524,50 @@ func TestApplyPlanCommittedNodeRemovePublicationDoesNotAdvancePublishedFencingAf
 	}
 }
 
+func TestApplyPlanCommittedNodeRemovePublicationRejectsStagedBlobDriftWithoutMutation(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		name := "COMMITTED"
+		if active {
+			name = "COMMITTED_ACTIVE"
+		}
+		t.Run(name, func(t *testing.T) {
+			fixture := newPendingNodeRemovePublicationFixture(t)
+			publication, _ := commitPendingNodeRemovePublicationForTest(t, fixture)
+			if active {
+				marker, err := json.Marshal(map[string]string{
+					"transactionId":  fixture.transactionID,
+					"manifestDigest": publication.ManifestDigest,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(fixture.workspace, ".upmctl", "publications", "active.json")
+				if err := os.WriteFile(path, append(marker, '\n'), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			raw, err := os.ReadFile(pendingNodeRemoveManifestPath(fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest pendingNodeRemoveManifestForTest
+			if err := json.Unmarshal(raw, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if len(manifest.Artifacts) == 0 {
+				t.Fatal("publication manifest has no staged artifacts")
+			}
+			blobPath := filepath.Join(fixture.workspace, ".upmctl", "publications", fixture.transactionID, manifest.Artifacts[0].Blob)
+			if err := os.WriteFile(blobPath, []byte("forged committed staged inventory\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			assertPendingNodeRemovePublicationRejectedWithoutMutation(t, fixture, "req-committed-node-remove-staged-drift-"+strings.ToLower(name))
+		})
+	}
+}
+
 // A non-zero durable verify receipt is not a retryable success. It must close
 // the exact claimed operation as PARTIAL with RECOVERY_VERIFY_FAILED, never
 // synthesize a healthy postcondition or SUCCEEDED terminal record.

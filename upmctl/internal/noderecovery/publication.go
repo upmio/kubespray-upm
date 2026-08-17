@@ -254,6 +254,9 @@ func (s *PublicationStore) InspectNodeRemove(transactionID, operationID, environ
 		if !allArtifactStates(states, true) {
 			return PublicationStatus{}, true, fmt.Errorf("%w: committed publication is not at its complete after image", ErrPublicationInvalid)
 		}
+		if err := s.validateStagedBlobs(manifest); err != nil {
+			return PublicationStatus{}, true, err
+		}
 		outcome.Committed = true
 		if activeFound {
 			return PublicationStatus{State: PublicationCommittedActive, Outcome: outcome, AllAfter: true}, true, nil

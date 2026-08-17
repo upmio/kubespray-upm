@@ -321,6 +321,64 @@ func TestResumeNodeRemoveClearsMatchingActiveMarkerAfterCommit(t *testing.T) {
 	assertPublicationAfter(t, publication)
 }
 
+func TestInspectAndResumeNodeRemoveRejectCommittedStagedBlobDrift(t *testing.T) {
+	for _, state := range []PublicationState{PublicationCommitted, PublicationCommittedActive} {
+		t.Run(string(state), func(t *testing.T) {
+			workspace, publication := publicationFixture(t)
+			store := NewPublicationStore(workspace)
+			if _, err := store.Prepare(publication); err != nil {
+				t.Fatal(err)
+			}
+			if outcome, err := store.Reconcile(publication.TransactionID); err != nil || !outcome.Committed {
+				t.Fatalf("initial Reconcile() = %#v, %v", outcome, err)
+			}
+			if state == PublicationCommittedActive {
+				manifest, err := store.loadManifest(publication.TransactionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				active, err := json.Marshal(activePublication{TransactionID: publication.TransactionID, ManifestDigest: manifest.Digest})
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustWritePublicationTestFile(t, store.activePath(), append(active, '\n'), 0o600)
+			}
+
+			manifest, err := store.loadManifest(publication.TransactionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blobPath := filepath.Join(store.transactionDirectory(publication.TransactionID), manifest.Artifacts[0].Blob)
+			forged := []byte("forged committed staged inventory\n")
+			mustWritePublicationTestFile(t, blobPath, forged, 0o600)
+			activeBefore, activeErrBefore := os.ReadFile(store.activePath())
+
+			original := Fencing{LockID: publication.LockID, Token: publication.FencingToken}
+			continuation := Fencing{LockID: publication.LockID, Token: publication.FencingToken + 1}
+			if _, found, err := store.InspectNodeRemove(publication.TransactionID, publication.OperationID, publication.EnvironmentID, publication.Target, original); !found || !errors.Is(err, ErrPublicationInvalid) {
+				t.Fatalf("InspectNodeRemove() found=%v err=%v, want committed staged-blob rejection", found, err)
+			}
+			if _, found, err := store.ResumeNodeRemove(publication.TransactionID, publication.OperationID, publication.EnvironmentID, publication.Target, original, continuation); !found || !errors.Is(err, ErrPublicationInvalid) {
+				t.Fatalf("ResumeNodeRemove() found=%v err=%v, want committed staged-blob rejection", found, err)
+			}
+			if current, err := store.loadFencingToken(publication.TransactionID); err != nil || current != original.Token {
+				t.Fatalf("durable fencing token = %d, %v, want %d", current, err, original.Token)
+			}
+			blobAfter, err := os.ReadFile(blobPath)
+			if err != nil || string(blobAfter) != string(forged) {
+				t.Fatalf("failed continuation changed staged blob: %q, %v", blobAfter, err)
+			}
+			activeAfter, activeErrAfter := os.ReadFile(store.activePath())
+			activeUnchanged := activeErrBefore == nil && activeErrAfter == nil && string(activeAfter) == string(activeBefore)
+			activeAbsent := errors.Is(activeErrBefore, os.ErrNotExist) && errors.Is(activeErrAfter, os.ErrNotExist)
+			if !activeUnchanged && !activeAbsent {
+				t.Fatalf("failed continuation changed active marker: before=%q/%v after=%q/%v", activeBefore, activeErrBefore, activeAfter, activeErrAfter)
+			}
+			assertPublicationAfter(t, publication)
+		})
+	}
+}
+
 func TestInspectNodeRemoveClassifiesAllAfterActiveCrashWindow(t *testing.T) {
 	workspace, publication := publicationFixture(t)
 	store := NewPublicationStore(workspace)
