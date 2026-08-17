@@ -207,6 +207,7 @@ func TestApplyPlanPreparedNodeRemoveWithStaleManagedUUIDRequiresObservedLibvirtA
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newPendingNodeRemovePublicationFixture(t)
 			preparePendingNodeRemoveAllBeforeForTest(t, fixture)
+			fixture.service.postconditionTimeout = 0
 			fixture.service.observe = func(_ context.Context, deployment upmcontext.Deployment, _ upmconfig.Config) (vm.List, error) {
 				if _, stale := deployment.MachineIDs[fixture.plan.Target.Name]; !stale {
 					return environmentHealthyList(fixture.workspace, 3), nil
@@ -278,6 +279,98 @@ func TestApplyPlanContinuesInventoryOnlyActiveNodeRemovePublicationFromManagedWo
 	}
 	if len(fixture.runner.calls) != 0 {
 		t.Fatalf("inventory-only ACTIVE continuation replayed external mutation: %#v", fixture.runner.calls)
+	}
+}
+
+// Reconcile replaces Managed State last. A process can therefore crash after
+// all four canonical artifacts reached their after images but before the
+// committed marker became durable. active.json still proves the exact local
+// transaction. Repeating the same claimed Apply must finish that publication
+// and continue the existing Operation without replaying an external mutation.
+func TestApplyPlanContinuesActiveAllAfterNodeRemovePublication(t *testing.T) {
+	fixture := newPendingNodeRemovePublicationFixture(t)
+	preparePendingNodeRemoveActiveAllAfterForTest(t, fixture)
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-node-remove-active-all-after", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(10*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.Operation.OperationID != fixture.operationID {
+		t.Fatalf("ACTIVE all-after continuation result = %#v", result)
+	}
+	if len(fixture.runner.calls) != 0 {
+		t.Fatalf("ACTIVE all-after continuation replayed external mutation: %#v", fixture.runner.calls)
+	}
+	committed := pendingNodeRemovePublicationStatusForTest(t, fixture)
+	if committed.State != noderecovery.PublicationCommitted || !committed.AllAfter || !committed.Outcome.Committed {
+		t.Fatalf("continued publication status = %#v, want COMMITTED/all-after", committed)
+	}
+}
+
+// A successful Vagrant destroy and four-file roll-forward can become visible
+// slightly before every read-only source converges on target absence. The
+// continuation owns a bounded postcondition window and must use it instead of
+// requiring an operator to repeat Apply after one transient observation.
+func TestApplyPlanRetriesTransientActiveAllAfterNodeRemoveAbsenceObservation(t *testing.T) {
+	fixture := newPendingNodeRemovePublicationFixture(t)
+	preparePendingNodeRemoveActiveAllAfterForTest(t, fixture)
+	fixture.service.postconditionTimeout = 100 * time.Millisecond
+	fixture.service.postconditionInterval = time.Millisecond
+	observations := 0
+	fixture.service.observe = func(_ context.Context, deployment upmcontext.Deployment, _ upmconfig.Config) (vm.List, error) {
+		observations++
+		if observations == 1 {
+			observed := staleManagedUUIDAbsentObservationForTest(t, fixture)
+			observed.Sources.Libvirt = "unavailable"
+			return observed, nil
+		}
+		return environmentHealthyList(fixture.workspace, 3), nil
+	}
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-node-remove-active-all-after-transient", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(10*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.Operation.OperationID != fixture.operationID {
+		t.Fatalf("ACTIVE all-after transient continuation result = %#v", result)
+	}
+	if observations < 2 {
+		t.Fatalf("absence observations = %d, want a bounded retry after the transient witness", observations)
+	}
+	if len(fixture.runner.calls) != 0 {
+		t.Fatalf("ACTIVE all-after transient continuation replayed external mutation: %#v", fixture.runner.calls)
+	}
+}
+
+func TestApplyPlanActiveAllAfterNodeRemoveAbsenceTimeoutFailsClosed(t *testing.T) {
+	fixture := newPendingNodeRemovePublicationFixture(t)
+	preparePendingNodeRemoveActiveAllAfterForTest(t, fixture)
+	fixture.service.postconditionTimeout = 5 * time.Millisecond
+	fixture.service.postconditionInterval = time.Millisecond
+	observations := 0
+	fixture.service.observe = func(_ context.Context, deployment upmcontext.Deployment, _ upmconfig.Config) (vm.List, error) {
+		observations++
+		observed := staleManagedUUIDAbsentObservationForTest(t, fixture)
+		observed.Sources.Libvirt = "unavailable"
+		return observed, nil
+	}
+
+	_, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-node-remove-active-all-after-timeout", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(10*time.Minute)))
+	if appErr == nil || appErr.Code != "UPMCTL_RECOVERY_PUBLICATION_POSTCONDITION_FAILED" {
+		t.Fatalf("ApplyPlan() error = %#v, want fail-closed absence timeout", appErr)
+	}
+	if observations < 2 {
+		t.Fatalf("absence observations = %d, want bounded retries before failure", observations)
+	}
+	if len(fixture.runner.calls) != 0 {
+		t.Fatalf("timed-out ACTIVE all-after continuation replayed external mutation: %#v", fixture.runner.calls)
+	}
+	status := pendingNodeRemovePublicationStatusForTest(t, fixture)
+	if status.State != noderecovery.PublicationActive || !status.AllAfter || status.Outcome.Committed {
+		t.Fatalf("timed-out publication status = %#v, want unchanged ACTIVE/all-after", status)
 	}
 }
 
@@ -1455,6 +1548,35 @@ func pendingNodeRemovePublicationStatusForTest(t *testing.T, fixture *pendingNod
 		t.Fatalf("InspectNodeRemove() = %#v, found=%t, err=%v", status, found, err)
 	}
 	return status
+}
+
+func preparePendingNodeRemoveActiveAllAfterForTest(t *testing.T, fixture *pendingNodeRemovePublicationFixture) {
+	t.Helper()
+	raw, err := os.ReadFile(pendingNodeRemoveManifestPath(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest pendingNodeRemoveManifestForTest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, artifact := range manifest.Artifacts {
+		staged, err := os.ReadFile(filepath.Join(fixture.workspace, ".upmctl", "publications", fixture.transactionID, artifact.Blob))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fixture.workspace, filepath.FromSlash(artifact.RelativePath)), staged, os.FileMode(artifact.Mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	committedPath := filepath.Join(fixture.workspace, ".upmctl", "publications", fixture.transactionID, "committed")
+	if _, err := os.Stat(committedPath); !os.IsNotExist(err) {
+		t.Fatalf("ACTIVE all-after fixture unexpectedly has a committed marker: %v", err)
+	}
+	status := pendingNodeRemovePublicationStatusForTest(t, fixture)
+	if status.State != noderecovery.PublicationActive || !status.AllAfter || status.Outcome.Committed {
+		t.Fatalf("publication status = %#v, want ACTIVE/all-after/uncommitted", status)
+	}
 }
 
 func preparePendingNodeRemoveAllBeforeForTest(t *testing.T, fixture *pendingNodeRemovePublicationFixture) {

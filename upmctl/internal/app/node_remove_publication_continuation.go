@@ -144,6 +144,10 @@ func (s *Service) resumeOrdinaryNodeRemovePublication(ctx context.Context, candi
 	if preErr != nil {
 		return newApplyResult(request, requestedAt, applyInProgress, existing), true, preErr
 	}
+	preRuntime, preErr = s.waitForNodeRemovePublicationAbsence(ctx, lease.Workspace, candidate, intent, progress.destroyStep, lease, preRuntime)
+	if preErr != nil {
+		return newApplyResult(request, requestedAt, applyInProgress, existing), true, preErr
+	}
 	if !nodeRemovePublicationAbsenceProven(intent, progress.destroyStep, preRuntime) {
 		return newApplyResult(request, requestedAt, applyInProgress, existing), true, applyError("UPMCTL_RECOVERY_PUBLICATION_POSTCONDITION_FAILED", "fresh Vagrant, libvirt, and Kubernetes observation does not prove the destroyed node absent", "do not replay the VM destroy; restore complete read-only observation before retrying the same Apply", 3)
 	}
@@ -364,6 +368,64 @@ func nodeRemovePublicationAbsenceProven(intent operation.Operation, step operati
 	libvirtAbsent := target.Sources["libvirtInventory"] == "absent"
 	kubernetesAbsent := target.Sources["kubernetes"] == "absent" && !target.Kubernetes.Present && target.Identity.KubernetesNode == "" && target.Identity.KubernetesNodeUID == ""
 	return vagrantAbsent && libvirtAbsent && kubernetesAbsent
+}
+
+// waitForNodeRemovePublicationAbsence uses the existing bounded
+// postcondition window to let independent Vagrant, libvirt, and Kubernetes
+// readers converge after a successful destroy receipt. Every iteration is
+// read-only and revalidates the Environment lease and stable workspace; it
+// never invokes the destroy or any other mutation executor.
+func (s *Service) waitForNodeRemovePublicationAbsence(ctx context.Context, workspace string, candidate upmplan.Plan, intent operation.Operation, step operation.WorkflowStep, lease *envlock.Lease, current environmentRuntime) (environmentRuntime, *Error) {
+	if nodeRemovePublicationAbsenceProven(intent, step, current) || s.postconditionTimeout <= 0 {
+		return current, nil
+	}
+	now := s.postconditionNow
+	if now == nil {
+		now = time.Now
+	}
+	waiter := s.postconditionWait
+	if waiter == nil {
+		waiter = waitContext
+	}
+	verifyContext, cancel := context.WithTimeout(ctx, s.postconditionTimeout)
+	defer cancel()
+	deadline := now().Add(s.postconditionTimeout)
+	for {
+		if err := lease.Validate(); err != nil {
+			return current, applyError("UPMCTL_ENVIRONMENT_LEASE_LOST", err.Error(), "do not replay; reacquire a stable Environment lock before retrying read-only absence observation", 6)
+		}
+		if err := validateNodeRemovePublicationStableWorkspace(workspace, candidate.EnvironmentID); err != nil {
+			return current, pendingNodeRemovePublicationError(err.Error())
+		}
+		remaining := deadline.Sub(now())
+		if remaining <= 0 {
+			return current, nil
+		}
+		waitFor := s.postconditionInterval
+		if waitFor <= 0 || waitFor > remaining {
+			waitFor = remaining
+		}
+		if err := waiter(verifyContext, waitFor); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && verifyContext.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+				return current, nil
+			}
+			return current, applyError("UPMCTL_INTERRUPTED", err.Error(), "retry the same Apply; no external command was replayed", 6)
+		}
+		next, appErr := s.nodeRemovePublicationRuntimeObservation(verifyContext, workspace, candidate)
+		if appErr != nil {
+			if appErr.Code == "UPMCTL_VM_OBSERVE_FAILED" && verifyContext.Err() == nil {
+				continue
+			}
+			if errors.Is(verifyContext.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				return current, nil
+			}
+			return current, appErr
+		}
+		current = next
+		if nodeRemovePublicationAbsenceProven(intent, step, current) {
+			return current, nil
+		}
+	}
 }
 
 func (s *Service) nodeRemovePublicationFinalRuntime(ctx context.Context, workspace string, candidate upmplan.Plan) (upmplan.Plan, environmentRuntime, *Error) {
