@@ -320,8 +320,8 @@ requirements:
     real_evidence: []
     specifications: [requirements.md, node-lifecycle.md, cli-contract.md, state-and-safety.md, acceptance.md]
     acceptance: [AC-NODE-REMOVE-PUBLICATION-001, AC-NODE-REMOVE-PUBLICATION-002]
-    implementation: [upmctl/internal/noderecovery/publication.go, upmctl/internal/app/node_remove_publication_continuation.go, upmctl/internal/app/pending_node_remove_publication.go, upmctl/internal/app/environment_apply.go, upmctl/internal/operation/model.go, upmctl/internal/operation/projection.go, upmctl/internal/operation/validate.go]
-    tests: [upmctl/internal/noderecovery/publication_test.go, upmctl/internal/app/pending_node_remove_publication_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/operation/operation_test.go]
+    implementation: [upmctl/internal/noderecovery/publication.go, upmctl/internal/noderecovery/publication_fault_upmctl.go, upmctl/internal/app/node_remove_publication_continuation.go, upmctl/internal/app/pending_node_remove_publication.go, upmctl/internal/app/environment_apply.go, upmctl/internal/operation/model.go, upmctl/internal/operation/projection.go, upmctl/internal/operation/validate.go]
+    tests: [upmctl/internal/noderecovery/publication_test.go, upmctl/internal/noderecovery/publication_fault_injection_test.go, upmctl/internal/app/pending_node_remove_publication_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/operation/operation_test.go, upmctl/scripts/tests/test_test_candidate_partition.sh]
 
   UPMCTL-NET-001:
     status: specified

@@ -108,7 +108,7 @@ upmctl/scripts/tests/evaluate-release-gate.sh \
 
 平台 archive 使用精确 allowlist，并明确排除整个 `upmctl/doc`，避免 catalog/testRun
 对自身 archive 摘要形成自引用。正式流程先在运行与打包输入提交 R 构建、测试两个
-archive，再只修改 canonical catalog、catalog 指向的 test-run 和当前版本 release note
+archive；当前版本 release note 必须在 R 定稿，E 再只修改 canonical catalog 和 catalog 指向的 test-run
 形成证据提交 E 并把 Tag 指向 E；Tag Pipeline 从 catalog
 读取 R，用 R 的提交时间和 source commit 重建同一 archive，然后执行上述完整校验。
 fixture 通过只证明 evaluator 行为，不能被当作 v0.1.2 的真实发布证据。

@@ -13,6 +13,7 @@ git -C "$fixture" config user.email test@example.invalid
 mkdir -p "$fixture/upmctl/doc" "$fixture/upmctl/docs/releases" "$fixture/upmctl/docs"
 printf '%s\n' runtime >"$fixture/upmctl/Makefile"
 printf '%s\n' delivery >"$fixture/upmctl/docs/user-guide.md"
+printf '%s\n' release-note >"$fixture/upmctl/docs/releases/upmctl-v0.1.2.md"
 printf '%s\n' 'latestRun: {}' >"$fixture/upmctl/doc/release-test-catalog.yaml"
 git -C "$fixture" add .
 git -C "$fixture" commit -qm R
@@ -25,7 +26,6 @@ latestRun:
       testRun: upmctl/doc/test-run-192.168.20.91-20260815-v0.1.2.md
 YAML
 printf '%s\n' evidence >"$fixture/upmctl/doc/test-run-192.168.20.91-20260815-v0.1.2.md"
-printf '%s\n' release-note >"$fixture/upmctl/docs/releases/upmctl-v0.1.2.md"
 git -C "$fixture" add .
 git -C "$fixture" commit -qm E
 evidence_commit=$(git -C "$fixture" rev-parse HEAD)
@@ -77,6 +77,15 @@ delivery_drift_commit=$(git -C "$fixture" rev-parse HEAD)
 # shellcheck disable=SC2086
 assert_rejected delivery-document-drift "non-evidence path changed between R and E: upmctl/docs/user-guide.md" \
 	$common_args --source-commit "$runtime_commit" --evidence-commit "$delivery_drift_commit"
+
+git -C "$fixture" checkout -q "$evidence_commit"
+printf '%s\n' changed >"$fixture/upmctl/docs/releases/upmctl-v0.1.2.md"
+git -C "$fixture" add upmctl/docs/releases/upmctl-v0.1.2.md
+git -C "$fixture" commit -qm release-note-drift
+release_note_drift_commit=$(git -C "$fixture" rev-parse HEAD)
+# shellcheck disable=SC2086
+assert_rejected release-note-drift "non-evidence path changed between R and E: upmctl/docs/releases/upmctl-v0.1.2.md" \
+	$common_args --source-commit "$runtime_commit" --evidence-commit "$release_note_drift_commit"
 
 git -C "$fixture" checkout -q "$evidence_commit"
 printf '%s\n' unrelated >"$fixture/upmctl/doc/unrelated.md"

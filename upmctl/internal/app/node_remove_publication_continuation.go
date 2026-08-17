@@ -132,6 +132,9 @@ func (s *Service) resumeOrdinaryNodeRemovePublication(ctx context.Context, candi
 	if !publicationFound {
 		return ApplyResult{}, false, nil
 	}
+	if err := validateNodeRemovePublicationStableWorkspace(lease.Workspace, candidate.EnvironmentID); err != nil {
+		return newApplyResult(request, requestedAt, applyInProgress, existing), true, pendingNodeRemovePublicationError(err.Error())
+	}
 
 	// Re-prove absence before changing even a local topology artifact. The
 	// observer is deliberately rendered with the removed tail still expected,
@@ -149,6 +152,9 @@ func (s *Service) resumeOrdinaryNodeRemovePublication(ctx context.Context, candi
 	if progress.destroyPost == nil {
 		if err := lease.Validate(); err != nil {
 			return newApplyResult(request, requestedAt, applyInProgress, existing), true, applyError("UPMCTL_ENVIRONMENT_LEASE_LOST", err.Error(), "do not replay; reacquire a stable Environment lock before local publication recovery", 6)
+		}
+		if err := validateNodeRemovePublicationStableWorkspace(lease.Workspace, candidate.EnvironmentID); err != nil {
+			return newApplyResult(request, requestedAt, applyInProgress, existing), true, pendingNodeRemovePublicationError(err.Error())
 		}
 		outcome, found, resumeErr := publication.ResumeNodeRemove(transactionID, publicationOperationID, candidate.EnvironmentID, candidate.Target.Name, originalFencing, noderecovery.Fencing{LockID: lease.LockID, Token: lease.Token})
 		if !found {
@@ -168,6 +174,9 @@ func (s *Service) resumeOrdinaryNodeRemovePublication(ctx context.Context, candi
 		if status.State == noderecovery.PublicationCommittedActive {
 			if err := lease.Validate(); err != nil {
 				return newApplyResult(request, requestedAt, applyInProgress, existing), true, applyError("UPMCTL_ENVIRONMENT_LEASE_LOST", err.Error(), "do not replay; reacquire a stable Environment lock before marker cleanup", 6)
+			}
+			if err := validateNodeRemovePublicationStableWorkspace(lease.Workspace, candidate.EnvironmentID); err != nil {
+				return newApplyResult(request, requestedAt, applyInProgress, existing), true, pendingNodeRemovePublicationError(err.Error())
 			}
 			outcome, reconcileErr := publication.Reconcile(transactionID)
 			if reconcileErr != nil {
@@ -193,6 +202,9 @@ func (s *Service) resumeOrdinaryNodeRemovePublication(ctx context.Context, candi
 	for iteration := 0; iteration < 8; iteration++ {
 		if err := lease.Validate(); err != nil {
 			return newApplyResult(request, requestedAt, applyInProgress, existing), true, applyError("UPMCTL_ENVIRONMENT_LEASE_LOST", err.Error(), "do not replay; reacquire a stable Environment lock before completing the read-only suffix", 6)
+		}
+		if err := validateNodeRemovePublicationStableWorkspace(lease.Workspace, candidate.EnvironmentID); err != nil {
+			return newApplyResult(request, requestedAt, applyInProgress, existing), true, pendingNodeRemovePublicationError(err.Error())
 		}
 		current, inspectErr := store.Inspect(intent.OperationID, clock())
 		if inspectErr != nil {

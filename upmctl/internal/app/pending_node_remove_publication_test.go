@@ -386,6 +386,32 @@ func TestApplyPlanPendingNodeRemovePublicationRejectsEveryMutableBinding(t *test
 			},
 		},
 		{
+			name: "Vagrantfile outside publication vector",
+			mutate: func(t *testing.T, fixture *pendingNodeRemovePublicationFixture) {
+				path := filepath.Join(fixture.workspace, "Vagrantfile")
+				contents, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, append(contents, []byte("\n# unrelated drift\n")...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "kubeconfig outside publication vector",
+			mutate: func(t *testing.T, fixture *pendingNodeRemovePublicationFixture) {
+				path := filepath.Join(fixture.workspace, "inventory", "sample", "artifacts", "admin.conf")
+				contents, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, append(contents, []byte("# unrelated drift\n")...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
 			name: "plan binding in operation",
 			mutate: func(t *testing.T, fixture *pendingNodeRemovePublicationFixture) {
 				rewritePendingNodeRemoveOperationAndJournalForTest(t, fixture, func(intent *operation.Operation) {
@@ -1296,6 +1322,7 @@ func assertPendingNodeRemovePublicationRejectedWithoutMutation(t *testing.T, fix
 	}
 	lockTokensBefore := pendingNodeRemoveLockTokens(t, fixture.workspace, fixture.plan.EnvironmentID)
 	claimEventsBefore := pendingNodeRemoveClaimEventCount(before)
+	publicationsBefore := snapshotPendingNodeRemovePublications(t, fixture.workspace)
 
 	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
 		ApplyRequest{RequestID: requestID, CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(10*time.Minute)))
@@ -1325,6 +1352,42 @@ func assertPendingNodeRemovePublicationRejectedWithoutMutation(t *testing.T, fix
 	if lockTokensAfter := pendingNodeRemoveLockTokens(t, fixture.workspace, fixture.plan.EnvironmentID); !reflect.DeepEqual(lockTokensAfter, lockTokensBefore) {
 		t.Fatalf("rejected publication acquired a new environment lock: before=%#v after=%#v", lockTokensBefore, lockTokensAfter)
 	}
+	if publicationsAfter := snapshotPendingNodeRemovePublications(t, fixture.workspace); !reflect.DeepEqual(publicationsAfter, publicationsBefore) {
+		t.Fatalf("rejected publication changed publication state: before=%#v after=%#v", publicationsBefore, publicationsAfter)
+	}
+}
+
+func snapshotPendingNodeRemovePublications(t *testing.T, workspace string) map[string]string {
+	t.Helper()
+	root := filepath.Join(workspace, ".upmctl", "publications")
+	snapshot := map[string]string{}
+	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			snapshot[filepath.ToSlash(relative)] = info.Mode().String()
+			return nil
+		}
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(contents)
+		snapshot[filepath.ToSlash(relative)] = fmt.Sprintf("%s:%x", info.Mode().String(), sum)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
 }
 
 func pendingNodeRemoveClaimEventCount(inspection operation.Inspection) int {

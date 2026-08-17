@@ -67,12 +67,16 @@ case "${test_run#upmctl/doc/}" in
 esac
 
 release_note="upmctl/docs/releases/upmctl-v${version}.md"
-for required_path in "$catalog" "$test_run" "$release_note"; do
+for required_path in "$catalog" "$test_run"; do
 	git -C "$repository" cat-file -e "$evidence_commit:$required_path" || {
 		echo "required evidence path is missing at E: $required_path" >&2
 		exit 1
 	}
 done
+git -C "$repository" cat-file -e "$source_commit:$release_note" || {
+	echo "release note is missing at R: $release_note" >&2
+	exit 1
+}
 
 changed_paths=$(mktemp "${TMPDIR:-/tmp}/upmctl-release-evidence-paths.XXXXXX")
 trap 'rm -f "$changed_paths"' EXIT HUP INT TERM
@@ -83,7 +87,7 @@ git -C "$repository" diff --name-only --diff-filter=ACDMRTUXB "$source_commit..$
 }
 while IFS= read -r path; do
 	case "$path" in
-		"$catalog"|"$test_run"|"$release_note") ;;
+		"$catalog"|"$test_run") ;;
 		*) echo "non-evidence path changed between R and E: $path" >&2; exit 1 ;;
 	esac
 done <"$changed_paths"

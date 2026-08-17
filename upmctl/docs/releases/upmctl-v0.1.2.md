@@ -1,8 +1,9 @@
 # upmctl v0.1.2
 
-`upmctl-v0.1.2` 是面向新宿主机交付可靠性的维护版本，不改变 CLI 业务命令、
-`upmctl.upm.io/v1alpha1` API 契约、Approval/Apply 安全边界，也不重构 Vagrant 或
-Kubespray。本版本把宿主机 bootstrap 脚本作为可校验的 companion 制品正式交付。
+`upmctl-v0.1.2` 是面向新宿主机交付可靠性和中断恢复安全性的维护版本，不重构 Vagrant
+或 Kubespray。本版本把宿主机 bootstrap 脚本作为可校验的 companion 制品正式交付，
+并以向后兼容的方式扩展内部 `upmctl.upm.io/v1alpha1` Plan/Operation 工件，使普通
+`node.remove` 能在严格限定的本地 topology publication 崩溃点安全续接。
 
 ## 本版本变更
 
@@ -17,6 +18,12 @@ Kubespray。本版本把宿主机 bootstrap 脚本作为可校验的 companion �
   `libvirt_kubespray_setup.sh`、`Vagrantfile`、网络模板、`upm_setup.sh` 和运维文档；
   该 archive 与三个 upmctl 平台包一起进入顶层 `SHA256SUMS`、manifest、release
   smoke、GitLab Generic Package Registry 和 GitLab Release 校验。
+- Plan schema 新增恢复动作及其窄化绑定字段，Operation journal 新增 topology publication
+  fencing 证据。这些字段为可选兼容扩展；旧工件的读取语义保持不变。
+- 普通 `node.remove` 在已持久化成功 VM destroy receipt 后，如进程在四文件本地发布期间
+  崩溃，重复执行同一已 Claim Plan 可续接同一 Operation/attempt。该能力不开放通用
+  resume，不创建新 Claim，不重放 Vagrant、Kubespray、Ansible 或 kubectl mutation，
+  任一 Plan/Approval/Claim/Operation/fencing/manifest/非发布文件绑定漂移都会 fail-closed。
 
 ## 测试证据边界
 
@@ -27,9 +34,9 @@ amd64 upmctl archive、bootstrap companion archive、192.168.20.91 的 Rocky Lin
 绑定必须使用两个完整 archive 在顶层 `SHA256SUMS` 中的摘要，而不是解包后的 upmctl
 二进制摘要；evaluator 还会重新计算 archive 实际字节摘要。平台archive采用显式交付
 allowlist并排除整个`upmctl/doc`，因此release catalog和历史test run不会反向改变已测
-制品。发布按`R(runtime source) -> E(evidence-only) -> Tag(E)`收口：真实验收绑定R的
-archive，E只提交canonical catalog、catalog指向的test-run和本版本release note，Tag
-Pipeline仍以R的commit和epoch重建同字节制品。
+制品。发布按`R(runtime source) -> E(evidence-only) -> Tag(E)`收口：本版本 release note
+必须在 R 定稿，真实验收绑定 R 的 archive，E 只提交 canonical catalog 和 catalog 指向的
+test-run，Tag Pipeline仍以R的commit和epoch重建同字节制品。
 
 ## 平台与供应链边界
 
@@ -45,5 +52,5 @@ Pipeline仍以R的commit和epoch重建同字节制品。
 - upmctl 可按部署手册使用 `install.sh --replace` 从 v0.1.1 升级。
 - bootstrap companion 不是 upmctl 二进制安装器；管理员应先校验顶层和包内
   `SHA256SUMS`，在专用 Rocky/RHEL 9 x86_64 宿主机解包后按随包文档运行。
-- 已有 workspace、环境接管、Plan、Approval、fresh Preflight、Apply、Operation journal
-  和 verify/report 语义保持不变。
+- 已有 workspace、环境接管、Approval、fresh Preflight 和 verify/report 语义保持不变；
+  Plan/Operation 仅增加上述向后兼容字段与严格限定的已 Claim 续接行为。

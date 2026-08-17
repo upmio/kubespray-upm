@@ -163,6 +163,46 @@ func RefreshGeneratedFileDigests(workspace string, state State, relativePaths []
 	return next, nil
 }
 
+// ValidateFileBindings proves that each requested Managed State file still
+// has the exact safe on-disk image recorded by state. It is intentionally
+// stricter than context discovery for generated files: callers use it at
+// recovery boundaries where a local publication may explain changes to its
+// own canonical artifacts, but must never mask drift in any file outside that
+// publication vector.
+func ValidateFileBindings(workspace string, state State, relativePaths []string) error {
+	root, err := realWorkspace(workspace)
+	if err != nil {
+		return failure(FailureUnsafeWorkspace, "%v", err)
+	}
+	if state.Workspace != root {
+		return failure(FailureStoreUnsafe, "managed state workspace does not match the canonical workspace")
+	}
+	if err := state.Validate(); err != nil {
+		return failure(FailureStoreUnsafe, "managed state is invalid: %v", err)
+	}
+	paths := append([]string(nil), relativePaths...)
+	sort.Strings(paths)
+	for _, relative := range paths {
+		relative = filepath.ToSlash(filepath.Clean(relative))
+		expected, found := state.Files[relative]
+		if !found || relative == "." || filepath.IsAbs(relative) {
+			return failure(FailureStoreUnsafe, "managed file binding is unavailable: %s", relative)
+		}
+		maximum := int64(16 << 20)
+		if relative == "vagrant/config.rb" {
+			maximum = 1 << 20
+		}
+		actual, digestErr := safeFileDigest(root, filepath.Join(root, filepath.FromSlash(relative)), maximum)
+		if digestErr != nil {
+			return failure(FailureUnsafeWorkspace, "managed file %s is unsafe: %v", relative, digestErr)
+		}
+		if actual != expected {
+			return failure(FailureStoreUnsafe, "managed file digest does not match: %s", relative)
+		}
+	}
+	return nil
+}
+
 func isGeneratedFilePath(path string) bool {
 	switch path {
 	case "inventory/sample/artifacts/admin.conf", "artifacts/admin.conf":

@@ -39,14 +39,14 @@
   companion archive 各自的版本、SHA-256、source commit 和真实 E2E 记录。完整检查必须
   通过 `--checksums` 提供同一候选目录的顶层 `SHA256SUMS`；evaluator 会同时计算 archive
   实际字节摘要，不能用解包后的二进制 SHA-256 替代。Tag 所在证据提交 E 必须与已测
-  runtime 提交 R 不同，且 R 必须是 E 的祖先。R..E 只允许修改 canonical catalog、catalog
-  明确指向的单个 test-run，以及当前版本的 release note；任何其他路径都直接阻断，其中包括
+  runtime 提交 R 不同，且 R 必须是 E 的祖先。当前版本 release note 必须在 R 定稿；R..E
+  只允许修改 canonical catalog 和 catalog 明确指向的单个 test-run。任何其他路径都直接阻断，其中包括
   `.go-version`、`go.mod`、`go.sum`、`cmd/`、`internal/`、`vendor/`，bootstrap builder
   的全部输入（两份 README、Vagrantfile、containerd 模板、两份脚本、network wizard
   测试、vagrant-config）或根 `LICENSE` 任一路径发生变化都会阻断。
 - 三个平台archive只携带`upmctl/docs`中的显式交付allowlist，整个`upmctl/doc`均被排除；
   `releaseInputPaths`也不把该证据目录视为runtime source。发布采用`R(runtime source) ->
-  E(evidence-only) -> Tag(E)`：在R上构建并完成真实验收，E只更新上述三项证据路径，随后Tag
+  E(evidence-only) -> Tag(E)`：在R上定稿 release note、构建并完成真实验收，E只更新上述两项证据路径，随后Tag
   Pipeline以R的version、commit和epoch重建。若R到E出现allowlist内源码变化，或重建
   archive与真实验收绑定的SHA-256不一致，门禁必须fail-closed。
 

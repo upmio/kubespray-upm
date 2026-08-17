@@ -73,6 +73,9 @@ func (s *Service) resumePendingUntrustedNodeRemovePublication(ctx context.Contex
 	if candidate.EnvironmentID != state.EnvironmentID {
 		return ApplyResult{}, true, pendingNodeRemovePublicationError("Plan and structurally valid Managed State do not name the same Environment")
 	}
+	if err := validateNodeRemovePublicationStableBindings(initial.Workspace, state); err != nil {
+		return ApplyResult{}, true, pendingNodeRemovePublicationError(err.Error())
+	}
 
 	opStore := operation.NewStore(initial.Workspace)
 	admissionStore := admission.NewStore(initial.Workspace)
@@ -105,6 +108,9 @@ func (s *Service) resumePendingUntrustedNodeRemovePublication(ctx context.Contex
 	lockedState, stateErr := stateStore.Read()
 	if stateErr != nil || lockedState.EnvironmentID != candidate.EnvironmentID || lockedState.Workspace != lease.Workspace {
 		return ApplyResult{}, true, applyError("UPMCTL_ENVIRONMENT_DRIFT", "Managed State identity changed while acquiring the pending node.remove publication lock", "do not replay; inspect the publication manifest and regenerate a Plan only after resolving drift", 3)
+	}
+	if err := validateNodeRemovePublicationStableBindings(lease.Workspace, lockedState); err != nil {
+		return ApplyResult{}, true, pendingNodeRemovePublicationError(err.Error())
 	}
 	locked, contextErr := s.DiscoverContext("", lease.Workspace)
 	if contextErr != nil || locked.Workspace != lease.Workspace {
@@ -207,6 +213,15 @@ func (s *Service) probeCommittedManagedNodeRemovePublication(workspace string, c
 	if inspectErr != nil {
 		return true, pendingNodeRemovePublicationError(inspectErr.Error())
 	}
+	if publicationFound {
+		state, stateErr := managedenv.NewStore(workspace).Read()
+		if stateErr != nil {
+			return true, pendingNodeRemovePublicationError("Managed State is not exact for the claimed node.remove publication")
+		}
+		if err := validateNodeRemovePublicationStableBindings(workspace, state); err != nil {
+			return true, pendingNodeRemovePublicationError(err.Error())
+		}
+	}
 	return publicationFound, nil
 }
 
@@ -270,6 +285,9 @@ func (s *Service) resumeCommittedManagedNodeRemovePublicationWithLease(ctx conte
 	if stateErr != nil || state.EnvironmentID != candidate.EnvironmentID || state.Workspace != initial.Workspace {
 		return ApplyResult{}, true, pendingNodeRemovePublicationError("Managed State is not exact for the claimed node.remove publication")
 	}
+	if err := validateNodeRemovePublicationStableBindings(initial.Workspace, state); err != nil {
+		return ApplyResult{}, true, pendingNodeRemovePublicationError(err.Error())
+	}
 	lease := heldLease
 	if lease == nil {
 		lockErr := error(nil)
@@ -290,6 +308,9 @@ func (s *Service) resumeCommittedManagedNodeRemovePublicationWithLease(ctx conte
 	lockedState, lockedStateErr := stateStore.Read()
 	if lockedStateErr != nil || lockedState.EnvironmentID != candidate.EnvironmentID || lockedState.Workspace != lease.Workspace {
 		return ApplyResult{}, true, applyError("UPMCTL_ENVIRONMENT_DRIFT", "Managed State changed while acquiring the node.remove publication lock", "do not replay; inspect the exact publication manifest", 3)
+	}
+	if err := validateNodeRemovePublicationStableBindings(lease.Workspace, lockedState); err != nil {
+		return ApplyResult{}, true, pendingNodeRemovePublicationError(err.Error())
 	}
 	lockedPlan, planErr := readStoredPlan(lease.Workspace, candidate.PlanID)
 	if planErr != nil || !reflect.DeepEqual(lockedPlan, candidate) {
@@ -339,4 +360,28 @@ func exactNodeRemovePublicationContext(deployment upmcontext.Deployment, environ
 	default:
 		return false
 	}
+}
+
+func validateNodeRemovePublicationStableBindings(workspace string, state managedenv.State) error {
+	paths := make([]string, 0, len(state.Files))
+	for path := range state.Files {
+		// vagrant/config.rb is one of the four manifest-bound publication
+		// artifacts. Every other Managed State file is outside that vector and
+		// must retain its exact pre-publication digest.
+		if path != "vagrant/config.rb" {
+			paths = append(paths, path)
+		}
+	}
+	return managedenv.ValidateFileBindings(workspace, state, paths)
+}
+
+func validateNodeRemovePublicationStableWorkspace(workspace, environmentID string) error {
+	state, err := managedenv.NewStore(workspace).Read()
+	if err != nil {
+		return err
+	}
+	if state.Workspace != workspace || state.EnvironmentID != environmentID {
+		return errors.New("Managed State identity does not match the node.remove publication")
+	}
+	return validateNodeRemovePublicationStableBindings(workspace, state)
 }
