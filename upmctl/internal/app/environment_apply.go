@@ -1023,6 +1023,7 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 			// the synthetic observation keeps the journal target binding stable.
 			postPayload.Target.Name = step.Resource
 		}
+		postPayload = normalizeNodeRemoveAbsentObservation(postPayload, candidate, step, complete)
 		if _, _, err := store.Append(intent.OperationID, 1, clock(), postPayload); err != nil {
 			return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
 		}
@@ -1615,6 +1616,25 @@ func environmentObservationPayloadWithHealth(phase string, runtime environmentRu
 		// asserting that the whole cluster is missing.
 		payload.Target.Name = "cluster"
 		payload.Target.KubernetesState = target.KubernetesState
+	}
+	return payload
+}
+
+// normalizeNodeRemoveAbsentObservation projects the richer application-layer
+// three-source absence proof into the Operation journal's intentionally small
+// target schema. A reduced config can make Vagrant represent the destroyed
+// tail as an omitted entry with unknown display state; once the caller has
+// already proven the step complete, the durable equivalent is the canonical
+// MISSING/not_created observation used throughout the journal contract.
+func normalizeNodeRemoveAbsentObservation(payload operation.ObservationRecorded, candidate upmplan.Plan, step operation.WorkflowStep, complete bool) operation.ObservationRecorded {
+	if !complete || candidate.Action != upmplan.ActionNodeRemove || (step.StepCode != operation.StepCodeNodeRemoveVM && step.StepCode != operation.StepCodeEnvironmentVerify) {
+		return payload
+	}
+	cni := payload.Target.CNIHealthy
+	daemons := payload.Target.CriticalDaemonSetsHealthy
+	payload.Target = operation.TargetObservation{
+		Name: step.Resource, Health: "MISSING", VagrantState: "not_created", LibvirtState: "not_created",
+		SSHState: "not-applicable", KubernetesState: "missing", CNIHealthy: cni, CriticalDaemonSetsHealthy: daemons,
 	}
 	return payload
 }

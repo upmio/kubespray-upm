@@ -229,6 +229,7 @@ func (s *Service) resumeOrdinaryNodeRemovePublication(ctx context.Context, candi
 		if !progress.destroyCompleted {
 			if progress.destroyPost == nil {
 				post := environmentObservationPayload("POST_EXECUTION", runtime, progress.destroyStep.Resource, true, clock())
+				post = normalizeNodeRemoveAbsentObservation(post, localCandidate, progress.destroyStep, true)
 				post.TopologyPublicationDigest = &publicationOutcome.ManifestDigest
 				post.PublicationFencing = &operation.Fencing{LockID: publicationOutcome.EffectiveFencing.LockID, Token: publicationOutcome.EffectiveFencing.Token}
 				if _, _, err := store.Append(intent.OperationID, 1, clock(), post); err != nil {
@@ -281,6 +282,7 @@ func (s *Service) resumeOrdinaryNodeRemovePublication(ctx context.Context, candi
 				return result, true, appErr
 			}
 			post := environmentObservationPayloadWithHealth("POST_EXECUTION", runtime, progress.verifyStep.Resource, true, verification.CNIHealthy, verification.CriticalDaemonSetsHealthy, clock())
+			post = normalizeNodeRemoveAbsentObservation(post, localCandidate, progress.verifyStep, true)
 			if _, _, err := store.Append(intent.OperationID, 1, clock(), post); err != nil {
 				return journalFailure(err)
 			}
@@ -364,7 +366,14 @@ func nodeRemovePublicationAbsenceProven(intent operation.Operation, step operati
 	if !found {
 		return false
 	}
-	vagrantAbsent := target.Sources["vagrant"] == "observed" && (target.VagrantState == "not_created" || target.VagrantState == "not created")
+	// Before config.rb is reduced, Vagrant reports a declared destroyed tail as
+	// not_created. At the ACTIVE/all-after boundary the same successful status
+	// query omits that no-longer-declared tail, which the VM observer records as
+	// source "absent". Accept both negative representations only after the
+	// global Vagrant source was proven observed above and alongside independent
+	// libvirt-inventory and Kubernetes absence below.
+	vagrantAbsent := target.Sources["vagrant"] == "absent" ||
+		(target.Sources["vagrant"] == "observed" && (target.VagrantState == "not_created" || target.VagrantState == "not created"))
 	libvirtAbsent := target.Sources["libvirtInventory"] == "absent"
 	kubernetesAbsent := target.Sources["kubernetes"] == "absent" && !target.Kubernetes.Present && target.Identity.KubernetesNode == "" && target.Identity.KubernetesNodeUID == ""
 	return vagrantAbsent && libvirtAbsent && kubernetesAbsent

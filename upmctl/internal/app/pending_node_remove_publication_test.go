@@ -308,6 +308,33 @@ func TestApplyPlanContinuesActiveAllAfterNodeRemovePublication(t *testing.T) {
 	}
 }
 
+// Once config.rb is at the reduced after image, a successful Vagrant status
+// no longer lists the destroyed tail at all. The per-machine source is then
+// "absent", not "observed" with a not_created state. Combined with observed
+// libvirt inventory and Kubernetes API absence, that is the real
+// ACTIVE/all-after three-source witness and must not require the old Vagrant
+// declaration to reappear.
+func TestApplyPlanContinuesActiveAllAfterWhenReducedVagrantConfigOmitsDestroyedTarget(t *testing.T) {
+	fixture := newPendingNodeRemovePublicationFixture(t)
+	preparePendingNodeRemoveActiveAllAfterForTest(t, fixture)
+	fixture.service.postconditionTimeout = 0
+	fixture.service.observe = func(_ context.Context, _ upmcontext.Deployment, _ upmconfig.Config) (vm.List, error) {
+		return reducedConfigTargetAbsentObservationForTest(t, fixture), nil
+	}
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-node-remove-active-all-after-vagrant-absent", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(10*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.Operation.OperationID != fixture.operationID {
+		t.Fatalf("ACTIVE all-after Vagrant-absent continuation result = %#v", result)
+	}
+	if len(fixture.runner.calls) != 0 {
+		t.Fatalf("ACTIVE all-after Vagrant-absent continuation replayed external mutation: %#v", fixture.runner.calls)
+	}
+}
+
 // A successful Vagrant destroy and four-file roll-forward can become visible
 // slightly before every read-only source converges on target absence. The
 // continuation owns a bounded postcondition window and must use it instead of
@@ -1630,6 +1657,20 @@ func staleManagedUUIDAbsentObservationForTest(t *testing.T, fixture *pendingNode
 	target.Sources["libvirt"] = "unknown"
 	target.Sources["libvirtInventory"] = "absent"
 	target.Sources["kubernetes"] = "absent"
+	return observed
+}
+
+func reducedConfigTargetAbsentObservationForTest(t *testing.T, fixture *pendingNodeRemovePublicationFixture) vm.List {
+	t.Helper()
+	observed := staleManagedUUIDAbsentObservationForTest(t, fixture)
+	target, found := machineByName(&observed, fixture.plan.Target.Name)
+	if !found {
+		t.Fatal("reduced-config target is missing from observation")
+	}
+	target.VagrantState = "unknown"
+	target.Power.Vagrant = "unknown"
+	target.Sources["vagrant"] = "absent"
+	target.Sources["libvirt"] = "absent"
 	return observed
 }
 
