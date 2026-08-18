@@ -24,6 +24,88 @@ run_test() {
     tests_run=$((tests_run + 1))
 }
 
+test_rocky_libvirt_packages_use_distribution_package_names() (
+    local package
+    for package in $LIBVIRT_PACKAGES; do
+        [[ $package != "libvirt-python3" ]] || return 1
+    done
+    [[ " $LIBVIRT_PACKAGES " == *" python3-libvirt "* ]]
+)
+
+test_sudo_preflight_rejects_root_operator() (
+    local temp_root output
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    : >"$temp_root/sudo-calls"
+    export SUDO_CALLS="$temp_root/sudo-calls"
+    current_effective_uid() { printf '%s\n' 0; }
+    has_controlling_tty() { return 0; }
+    sudo() {
+        printf '%s\n' "$*" >>"$SUDO_CALLS"
+        return 0
+    }
+    error_exit() {
+        printf '%s\n' "$1"
+        exit 1
+    }
+
+    if output=$(check_sudo_privileges 2>&1); then
+        return 1
+    fi
+    [[ $output == *"non-root operator"* ]]
+    [[ ! -s $SUDO_CALLS ]]
+)
+
+test_sudo_preflight_fails_clearly_without_tty() (
+    local temp_root output
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    : >"$temp_root/sudo-calls"
+    export SUDO_CALLS="$temp_root/sudo-calls"
+    current_effective_uid() { printf '%s\n' 1000; }
+    has_controlling_tty() { return 1; }
+    sudo() {
+        printf '%s\n' "$*" >>"$SUDO_CALLS"
+        return 1
+    }
+    error_exit() {
+        printf '%s\n' "$1"
+        exit 1
+    }
+
+    if output=$(check_sudo_privileges 2>&1); then
+        return 1
+    fi
+    [[ $output == *"controlling TTY"* ]]
+    [[ $(paste -sd, "$SUDO_CALLS") == "-n true" ]]
+)
+
+test_sudo_preflight_uses_tty_credential_validation() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    : >"$temp_root/sudo-calls"
+    export SUDO_CALLS="$temp_root/sudo-calls"
+    current_effective_uid() { printf '%s\n' 1000; }
+    has_controlling_tty() { return 0; }
+    sudo() {
+        printf '%s\n' "$*" >>"$SUDO_CALLS"
+        [[ ${1:-} == "-v" ]]
+    }
+
+    check_sudo_privileges >/dev/null
+    [[ $(paste -sd, "$SUDO_CALLS") == "-n true,-v" ]]
+)
+
+test_main_runs_sudo_preflight_before_privileged_system_checks() (
+    local body before_preflight
+    body=$(declare -f main)
+    [[ $body == *"check_sudo_privileges"* ]]
+    before_preflight=${body%%check_sudo_privileges*}
+    [[ $before_preflight != *"check_system_requirements"* ]]
+    [[ $before_preflight != *"check_ntp_synchronization"* ]]
+)
+
 test_interactive_vm_network_defaults_to_nat() (
     NETWORK_TYPE=""
     NETWORK_TYPE_EXPLICIT=false
@@ -1283,6 +1365,11 @@ test_python_environment_stops_after_python_install_retry_limit() (
     [[ $(paste -sd, "$temp_root/sleeps") == 5,10 ]]
 )
 
+run_test "Rocky libvirt dependencies use valid distribution package names" test_rocky_libvirt_packages_use_distribution_package_names
+run_test "bootstrap refuses a root operator before sudo use" test_sudo_preflight_rejects_root_operator
+run_test "bootstrap explains passworded sudo needs a controlling TTY" test_sudo_preflight_fails_clearly_without_tty
+run_test "bootstrap validates sudo credentials through the controlling TTY" test_sudo_preflight_uses_tty_credential_validation
+run_test "bootstrap checks sudo before privileged system checks" test_main_runs_sudo_preflight_before_privileged_system_checks
 run_test "interactive VM network defaults to NAT" test_interactive_vm_network_defaults_to_nat
 run_test "interactive VM network can select Bridge" test_interactive_vm_network_can_select_bridge
 run_test "-y uses safe NAT default" test_auto_confirm_uses_safe_vm_network_default

@@ -75,7 +75,7 @@ readonly BRIDGE_NAME="br0"
 
 # Package lists
 readonly SYSTEM_PACKAGES="curl git rsync yum-utils"
-readonly LIBVIRT_PACKAGES="qemu-kvm libvirt libvirt-python3 libvirt-client virt-install virt-viewer virt-manager"
+readonly LIBVIRT_PACKAGES="qemu-kvm libvirt python3-libvirt libvirt-client virt-install virt-viewer virt-manager"
 readonly PLUGIN_DEPENDENCIES="pkgconf-pkg-config libvirt-libs libvirt-devel libxml2-devel libxslt-devel ruby-devel gcc gcc-c++ make krb5-devel zlib-devel bridge-utils"
 readonly PYENV_DEPENDENCIES="gcc make patch zlib-devel bzip2 bzip2-devel readline-devel sqlite sqlite-devel openssl-devel tk-devel libffi-devel xz-devel"
 
@@ -255,8 +255,16 @@ read_file_mode() {
 # Safe sudo execution function
 # Usage: safe_sudo command [args...]
 # Returns: exit code of the command
+current_effective_uid() {
+    printf '%s\n' "$EUID"
+}
+
+has_controlling_tty() {
+    [[ -t 0 && -t 1 ]]
+}
+
 safe_sudo() {
-    if [ "$EUID" -eq 0 ]; then
+    if [[ $(current_effective_uid) -eq 0 ]]; then
         "$@"
     else
         sudo "$@"
@@ -1993,11 +2001,22 @@ validate_network_and_proxy() {
 
 check_sudo_privileges() {
     log_info "Checking sudo privileges..."
-    if [ "$EUID" -ne 0 ] && ! sudo -n true 2>/dev/null; then
-        log_info "This script requires sudo privileges. Please enter your password when prompted."
-        if ! sudo true; then
-            error_exit "Failed to obtain sudo privileges"
-        fi
+    if [[ $(current_effective_uid) -eq 0 ]]; then
+        error_exit "Run this script as the intended non-root operator with sudo access; running the complete bootstrap as root would create root-owned Vagrant, pyenv, kubeconfig, and workspace state"
+    fi
+    if ! command -v sudo >/dev/null 2>&1; then
+        error_exit "sudo is required for the host-bootstrap steps; install sudo and grant the operator an approved scoped policy"
+    fi
+    if sudo -n true 2>/dev/null; then
+        log_info "Sudo privileges confirmed"
+        return 0
+    fi
+    if ! has_controlling_tty; then
+        error_exit "Passworded sudo requires a controlling TTY; rerun this bootstrap interactively as the non-root operator or provide an approved scoped non-interactive sudo policy"
+    fi
+    log_info "This script requires sudo privileges. Please enter your password when prompted."
+    if ! sudo -v; then
+        error_exit "Failed to obtain sudo privileges"
     fi
     log_info "Sudo privileges confirmed"
 }
@@ -3971,6 +3990,11 @@ main() {
 
     # Select and validate the Kubernetes CNI independently from the VM network mode.
     configure_kubernetes_networking_interactive
+
+    # Validate the privilege boundary before any system check that may enable a
+    # repository, install a package, or start a service. The complete bootstrap
+    # must retain the non-root operator's HOME and Vagrant context.
+    check_sudo_privileges
 
     # System validation
     check_system_requirements

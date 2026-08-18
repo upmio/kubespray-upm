@@ -12,6 +12,11 @@
 - pyenv installer 不再只相信上游脚本退出码；它会同时校验 `pyenv`、
   `pyenv-update` 和 `pyenv-virtualenv` 三个可执行文件。残缺安装会被清理后重试，
   不会误报成功。
+- Rocky/RHEL 9 的 Python libvirt 依赖修正为发行版实际提供的 `python3-libvirt`，避免 fresh
+  bootstrap 在创建 VM 前因不存在的 `libvirt-python3` 包失败。
+- bootstrap 在任何可能修改宿主机的检查前验证运行身份和 sudo：完整流程拒绝 root
+  操作者，密码型 sudo 缺少控制 TTY 时给出明确错误；普通用户的 Vagrant、pyenv、
+  Kubeconfig 和工作区所有权不会被 root 上下文污染。
 - `pyenv update` 和 Python 3.12.11 安装分别执行同样的三次有界重试与 5/10 秒退避，
   重试耗尽后保持 fail-closed。
 - 发布资产新增 Linux amd64 bootstrap companion archive，绑定

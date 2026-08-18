@@ -51,6 +51,24 @@ vagrant_setup_scripts/
 - CPU 必须暴露 `vmx` 或 `svm` 虚拟化标志。
 - 当前用户具有 sudo 权限，并可访问系统软件仓库、GitHub、PyPI、Vagrant Cloud 和容器镜像仓库。
 
+### 运行身份与提权边界
+
+完整 bootstrap 必须由最终负责该环境的非 root 运维用户运行。脚本只在安装系统包、配置
+SELinux/服务和系统 libvirt 网络时通过 `sudo` 提权；pyenv、Vagrant home、Kubeconfig、
+部署工作区和后续 `.upmctl` 状态始终保留为该运维用户所有。不要使用 `sudo
+./libvirt_kubespray_setup.sh`，否则会把这些用户状态写入 `/root` 或产生 root 所有文件。
+
+密码型 sudo 必须从控制 TTY 运行。`-y` 只自动接受普通配置确认，不会也不应绕过 sudo
+认证；通过 SSH 执行时应直接以运维用户登录并分配 TTY，例如：
+
+```bash
+ssh -tt upmops@HOST 'cd /absolute/bootstrap/package && ./libvirt_kubespray_setup.sh -y -n nat -p calico'
+```
+
+无 TTY 时，仅支持组织预先审核的、限定主机 bootstrap 命令的非交互 sudo 策略；不得为此
+设置永久 `NOPASSWD: ALL`。bootstrap 完成后，日常 `upmctl`、Vagrant 和 Kubespray 工作区
+操作继续使用同一非 root 用户且不应执行 `sudo upmctl`。
+
 运行脚本会对宿主机产生以下改动：
 
 - 停止并禁用 firewalld。

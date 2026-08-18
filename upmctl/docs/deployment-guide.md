@@ -105,6 +105,28 @@ tar -tzf "${ARCHIVE}"
 tar -tzf "${BOOTSTRAP_ARCHIVE}"
 ```
 
+bootstrap companion 的完整脚本必须由将来拥有工作区的非 root 运维用户从控制 TTY
+运行。脚本会对包安装、SELinux、系统服务和 libvirt 网络使用 `sudo`，但不会把用户级
+Vagrant、pyenv、Kubeconfig 或工作区切换到 root。不要运行 `sudo
+./libvirt_kubespray_setup.sh`，也不要配置永久 `NOPASSWD: ALL`。`-y` 只处理配置确认，
+不表示 sudo 可以脱离 TTY：
+
+```bash
+BOOTSTRAP_STAGE="$(mktemp -d)"
+tar -xzf "${BOOTSTRAP_ARCHIVE}" -C "${BOOTSTRAP_STAGE}"
+BOOTSTRAP_ROOT="${BOOTSTRAP_STAGE}/kubespray-upm-bootstrap_${VERSION}_linux_amd64"
+(cd "${BOOTSTRAP_ROOT}" && sha256sum -c SHA256SUMS)
+test "$(id -u)" -ne 0
+sudo -v
+cd "${BOOTSTRAP_ROOT}"
+./libvirt_kubespray_setup.sh -y -n nat -p calico
+```
+
+远程执行时应直接 SSH 到该运维用户并显式分配 TTY。若组织要求无人值守，只能使用经过
+审核且限定主机 bootstrap 命令的 sudo 策略；companion 会在无 TTY 且无法 `sudo -n`
+时于任何宿主机变更前明确失败。bootstrap 完成后，日常 `upmctl` 必须继续由同一非 root
+用户运行。
+
 以下任一情况必须停止安装：
 
 - 校验和不通过，或 `SHA256SUMS` 中没有该 tarball；
