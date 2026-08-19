@@ -106,6 +106,12 @@ test_main_runs_sudo_preflight_before_privileged_system_checks() (
     [[ $before_preflight != *"check_ntp_synchronization"* ]]
 )
 
+test_vagrant_ansible_provisioner_uses_upmctl_bound_executable() (
+    local vagrantfile="${TEST_DIR}/../Vagrantfile"
+    grep -Fq "UPMCTL_ANSIBLE_PLAYBOOK" "$vagrantfile"
+    grep -Fq "ansible.playbook_command" "$vagrantfile"
+)
+
 test_interactive_vm_network_defaults_to_nat() (
     NETWORK_TYPE=""
     NETWORK_TYPE_EXPLICIT=false
@@ -1370,6 +1376,7 @@ run_test "bootstrap refuses a root operator before sudo use" test_sudo_preflight
 run_test "bootstrap explains passworded sudo needs a controlling TTY" test_sudo_preflight_fails_clearly_without_tty
 run_test "bootstrap validates sudo credentials through the controlling TTY" test_sudo_preflight_uses_tty_credential_validation
 run_test "bootstrap checks sudo before privileged system checks" test_main_runs_sudo_preflight_before_privileged_system_checks
+run_test "Vagrant Ansible provisioner uses the upmctl-bound executable" test_vagrant_ansible_provisioner_uses_upmctl_bound_executable
 run_test "interactive VM network defaults to NAT" test_interactive_vm_network_defaults_to_nat
 run_test "interactive VM network can select Bridge" test_interactive_vm_network_can_select_bridge
 run_test "-y uses safe NAT default" test_auto_confirm_uses_safe_vm_network_default

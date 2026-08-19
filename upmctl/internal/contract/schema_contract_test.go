@@ -417,7 +417,7 @@ func TestEnvironmentOperationArtifactsConformToSchemas(t *testing.T) {
 		Basis:  upmplan.Basis{ConfigDigest: digest, ManagedStateDigest: digest, ObservedStateDigest: digest, InventoryDigest: digest}, Baseline: base.Baseline,
 		Fencing: base.Fencing,
 		Executor: upmoperation.Executor{EnvironmentBinding: &upmoperation.EnvironmentExecutionBinding{
-			VagrantExecutablePathDigest: digest, WorkspaceDigest: digest, RepositoryDigest: digest, EnvironmentPolicy: "CLEAN_ALLOWLIST_ENVIRONMENT_V1",
+			VagrantExecutablePathDigest: digest, AnsibleExecutablePathDigest: digest, WorkspaceDigest: digest, RepositoryDigest: digest, EnvironmentPolicy: "CLEAN_ALLOWLIST_ENVIRONMENT_V1",
 			ProvisionExecutionTimeoutSec: 3600, CommandExecutionTimeoutSec: 1800, PostconditionTimeoutSec: 600,
 		}},
 		Workflow: []upmoperation.WorkflowStep{

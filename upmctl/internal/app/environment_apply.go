@@ -55,6 +55,7 @@ var environmentGeneratedFilePaths = []string{
 var (
 	instanceAssignment  = regexp.MustCompile(`(?m)^[ \t]*\$num_instances[ \t]*=[ \t]*[0-9]+[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)`)
 	residualLibvirtUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	pyenvVersionName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
 type environmentRuntime struct {
@@ -665,6 +666,56 @@ func oneOfOperationStatus(value string, values ...string) bool {
 	return false
 }
 
+// resolveClusterDeployAnsibleExecutable converts a pyenv shim discovered from
+// the operator's login PATH into the exact virtualenv executable selected by
+// the workspace. Vagrant receives that canonical path directly, so its clean
+// mutation environment does not depend on shell initialization or re-evaluate
+// .python-version after the Operation binds the executable path digest.
+func resolveClusterDeployAnsibleExecutable(workspace, discovered string) (string, error) {
+	discovered, err := canonicalExecutable(discovered)
+	if err != nil {
+		return "", err
+	}
+	shimDirectory := filepath.Dir(discovered)
+	if filepath.Base(shimDirectory) != "shims" {
+		return discovered, nil
+	}
+	pyenvRoot := filepath.Dir(shimDirectory)
+	if _, err := os.Lstat(filepath.Join(pyenvRoot, "versions")); err != nil {
+		return "", fmt.Errorf("pyenv versions directory is unavailable")
+	}
+	versionFile := filepath.Join(workspace, ".python-version")
+	info, err := os.Lstat(versionFile)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 128 {
+		return "", fmt.Errorf("pyenv Ansible requires a safe workspace .python-version")
+	}
+	contents, err := os.ReadFile(versionFile)
+	if err != nil {
+		return "", fmt.Errorf("read workspace .python-version: %w", err)
+	}
+	version := strings.TrimSpace(string(contents))
+	if !pyenvVersionName.MatchString(version) {
+		return "", fmt.Errorf("workspace .python-version is invalid")
+	}
+	candidate := filepath.Join(pyenvRoot, "versions", version, "bin", "ansible-playbook")
+	return canonicalExecutable(candidate)
+}
+
+func canonicalExecutable(path string) (string, error) {
+	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", fmt.Errorf("executable path is not absolute and clean")
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve executable %q: %w", path, err)
+	}
+	info, err := os.Lstat(canonical)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("executable %q is not a regular executable file", canonical)
+	}
+	return filepath.Clean(canonical), nil
+}
+
 func (s *Service) buildEnvironmentOperationIntent(deployment upmcontext.Deployment, candidate upmplan.Plan, approved approval.Approval, claim admission.PlanClaim, runtime environmentRuntime, request ApplyRequest, lease *envlock.Lease, createdAt time.Time) (operation.Operation, error) {
 	if s.environmentExecutor == nil || s.vagrantExecutable == "" {
 		return operation.Operation{}, fmt.Errorf("closed environment executor or canonical Vagrant executable is unavailable")
@@ -696,7 +747,7 @@ func (s *Service) buildEnvironmentOperationIntent(deployment upmcontext.Deployme
 			return operation.Operation{}, err
 		}
 	}
-	needsAnsible := candidate.Action == upmplan.ActionNodeAdd || candidate.Action == upmplan.ActionNodeRemove
+	needsAnsible := candidate.Action == upmplan.ActionClusterDeploy || candidate.Action == upmplan.ActionNodeAdd || candidate.Action == upmplan.ActionNodeRemove
 	if candidate.Action == upmplan.ActionNodeAddRecovery {
 		for _, step := range candidate.Steps {
 			if step.Code == "KUBESPRAY_REMOVE_NODE" {
@@ -706,10 +757,17 @@ func (s *Service) buildEnvironmentOperationIntent(deployment upmcontext.Deployme
 		}
 	}
 	if needsAnsible {
-		if s.ansibleExecutable == "" {
+		ansibleExecutable := s.ansibleExecutable
+		if candidate.Action == upmplan.ActionClusterDeploy {
+			ansibleExecutable, err = resolveClusterDeployAnsibleExecutable(deployment.Workspace, ansibleExecutable)
+		}
+		if err != nil {
+			return operation.Operation{}, fmt.Errorf("resolve canonical ansible-playbook executable: %w", err)
+		}
+		if ansibleExecutable == "" {
 			return operation.Operation{}, fmt.Errorf("canonical ansible-playbook executable is unavailable")
 		}
-		binding.AnsibleExecutablePathDigest, err = upmdigest.Sum(s.ansibleExecutable)
+		binding.AnsibleExecutablePathDigest, err = upmdigest.Sum(ansibleExecutable)
 		if err != nil {
 			return operation.Operation{}, err
 		}
@@ -1284,7 +1342,15 @@ func (s *Service) executeEnvironmentStep(ctx context.Context, step operation.Wor
 		zero := 0
 		return lifecycleCommandEvidence{Outcome: string(getenvironment.OutcomeExited), ExitCode: &zero, Started: true}, nil
 	case operation.StepCodeClusterProvision:
-		result, err = s.environmentExecutor.Provision(ctx, s.vagrantExecutable, runtime.Deployment.Workspace, requestEnv)
+		ansibleExecutable, resolveErr := resolveClusterDeployAnsibleExecutable(runtime.Deployment.Workspace, s.ansibleExecutable)
+		if resolveErr != nil {
+			return lifecycleCommandEvidence{Outcome: string(getenvironment.OutcomeStartError)}, resolveErr
+		}
+		ansibleDigest, digestErr := upmdigest.Sum(ansibleExecutable)
+		if digestErr != nil || intent.Executor.EnvironmentBinding == nil || ansibleDigest != intent.Executor.EnvironmentBinding.AnsibleExecutablePathDigest {
+			return lifecycleCommandEvidence{Outcome: string(getenvironment.OutcomeStartError)}, fmt.Errorf("cluster.deploy Ansible executable binding changed before execution")
+		}
+		result, err = s.environmentExecutor.Provision(ctx, s.vagrantExecutable, ansibleExecutable, runtime.Deployment.Workspace, requestEnv)
 	case operation.StepCodeClusterDestroy:
 		result, err = s.environmentExecutor.Destroy(ctx, s.vagrantExecutable, runtime.Deployment.Workspace, requestEnv)
 	case operation.StepCodeNodeAddVM:

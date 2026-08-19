@@ -276,12 +276,25 @@ command -v vagrant
 command -v ssh
 command -v virsh
 command -v kubectl
+command -v ansible-playbook
 
 vagrant --version
 ssh -V
 virsh --version
 kubectl version --client
+ansible-playbook --version
 ```
+
+只读观察依赖从启动 upmctl 的当前 `PATH` 解析。所有 mutation 则使用不包含用户可写目录的
+固定 clean `PATH`；不得把 `~/.pyenv/shims` 加入该受信路径。`cluster.deploy` 会在创建
+Operation 前要求 canonical `ansible-playbook` 可用并摘要绑定，然后通过专用内部环境字段
+把该绝对路径交给 Vagrant host Ansible provisioner。该字段不是 CLI 输入，也不会继承调用者
+同名环境变量。
+
+如果 deploy Operation 已经返回 `FAILED/PARTIAL/INTERRUPTED`，即使 VM 已出现，也不要直接
+运行 `vagrant provision` 或 Ansible 补偿。先读取 Operation terminal/receipt 和三源只读现场；
+只有新的受支持 recovery/destroy Plan 可以清理失败 deploy 的严格绑定残留，原 Plan、Approval
+和固定命令都不得重放。
 
 使用与 `upmctl` 相同的用户、shell、`PATH` 和工作区，并显式使用 M1 固定的 `qemu:///system` 连接复现：
 

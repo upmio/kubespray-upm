@@ -342,7 +342,7 @@ func mustNodeRemoveOperation(t *testing.T) operation.Operation {
 		Baseline: operation.BaselineSnapshot{SourcesComplete: true, SourcesDigest: proofTestDigest, EnvironmentFindingsDigest: proofTestDigest, VMs: baseline},
 		Fencing:  operation.Fencing{LockID: "lock-" + strings.Repeat("4", 64), Token: 1},
 		Executor: operation.Executor{EnvironmentBinding: &operation.EnvironmentExecutionBinding{
-			VagrantExecutablePathDigest: proofTestDigest, WorkspaceDigest: proofTestDigest, RepositoryDigest: proofTestDigest,
+			VagrantExecutablePathDigest: proofTestDigest, AnsibleExecutablePathDigest: proofTestDigest, WorkspaceDigest: proofTestDigest, RepositoryDigest: proofTestDigest,
 			EnvironmentPolicy: "CLEAN_ALLOWLIST_ENVIRONMENT_V1", ProvisionExecutionTimeoutSec: 60,
 			CommandExecutionTimeoutSec: 60, PostconditionTimeoutSec: 60,
 		}},

@@ -65,6 +65,19 @@ func TestEnvironmentClusterDeployApplyPersistsJournalAndManagedState(t *testing.
 	if len(fixture.runner.calls) != 1 || !sameArgs(fixture.runner.calls[0].Args, []string{"up", "--provider=libvirt", "--no-parallel", "--provision"}) {
 		t.Fatalf("cluster deploy mutation calls = %#v", fixture.runner.calls)
 	}
+	if !containsString(fixture.runner.calls[0].Env, "UPMCTL_ANSIBLE_PLAYBOOK="+fixture.service.ansibleExecutable) {
+		t.Fatalf("cluster deploy did not bind the canonical Ansible executable: env=%#v", fixture.runner.calls[0].Env)
+	}
+	binding := result.Operation.Operation.Executor.EnvironmentBinding
+	if binding == nil || binding.AnsibleExecutablePathDigest == "" {
+		t.Fatalf("cluster deploy Operation did not digest-bind Ansible: %#v", binding)
+	}
+	missingAnsibleBinding := result.Operation.Operation
+	missingAnsibleBinding.OperationDigest = ""
+	missingAnsibleBinding.Executor.EnvironmentBinding.AnsibleExecutablePathDigest = ""
+	if _, err := operation.NewIntent(missingAnsibleBinding); err == nil {
+		t.Fatal("cluster deploy Operation without an Ansible executable digest passed integrity validation")
+	}
 	if _, err := operation.NewStore(fixture.workspace).Read(result.Operation.Operation.OperationID); err != nil {
 		t.Fatalf("read durable cluster operation: %v", err)
 	}
@@ -103,6 +116,66 @@ func TestEnvironmentClusterDeployApplyPersistsJournalAndManagedState(t *testing.
 		if node == "" || uuid == "" {
 			t.Fatalf("managed state contains empty identity: %#v", state.Machines)
 		}
+	}
+}
+
+func TestResolveClusterDeployAnsibleExecutablePinsPyenvWorkspaceVersion(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(root, "workspace")
+	shim := filepath.Join(root, ".pyenv", "shims", "ansible-playbook")
+	versioned := filepath.Join(root, ".pyenv", "versions", "kubespray-venv", "bin", "ansible-playbook")
+	for _, directory := range []string{workspace, filepath.Dir(shim), filepath.Dir(versioned)} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, executable := range []string{shim, versioned} {
+		if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".python-version"), []byte("kubespray-venv\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolveClusterDeployAnsibleExecutable(workspace, shim)
+	if err != nil || got != versioned {
+		t.Fatalf("resolveClusterDeployAnsibleExecutable() = %q, %v; want %q", got, err, versioned)
+	}
+}
+
+func TestResolveClusterDeployAnsibleExecutableRejectsUnsafePyenvSelection(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(root, "workspace")
+	shim := filepath.Join(root, ".pyenv", "shims", "ansible-playbook")
+	if err := os.MkdirAll(filepath.Dir(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".pyenv", "versions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside-version")
+	if err := os.WriteFile(outside, []byte("kubespray-venv\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(workspace, ".python-version")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := resolveClusterDeployAnsibleExecutable(workspace, shim); err == nil {
+		t.Fatal("unsafe symlink .python-version was accepted")
 	}
 }
 

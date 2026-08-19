@@ -14,6 +14,10 @@
   不会误报成功。
 - Rocky/RHEL 9 的 Python libvirt 依赖修正为发行版实际提供的 `python3-libvirt`，避免 fresh
   bootstrap 在创建 VM 前因不存在的 `libvirt-python3` 包失败。
+- `cluster.deploy` 不再依赖 clean mutation `PATH` 发现 bootstrap 安装在用户 pyenv 中的
+  Ansible。upmctl 会解析并校验 canonical `ansible-playbook`，把其摘要写入不可变
+  Operation execution binding，再通过专用 allowlist 环境字段显式交给 Vagrant host
+  provisioner；固定命令、受信 `PATH` 和 legacy 直接 Vagrant 行为保持不变。
 - bootstrap 在任何可能修改宿主机的检查前验证运行身份和 sudo：完整流程拒绝 root
   操作者，密码型 sudo 缺少控制 TTY 时给出明确错误；普通用户的 Vagrant、pyenv、
   Kubeconfig 和工作区所有权不会被 root 上下文污染。
