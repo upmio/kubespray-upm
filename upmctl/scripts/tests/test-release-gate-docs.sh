@@ -4,6 +4,7 @@ set -eu
 
 project_dir=$(CDPATH='' cd -P "$(dirname "$0")/../.." && pwd)
 doc_dir=$project_dir/doc
+user_guide=$project_dir/docs/user-guide.md
 
 required='README.md functional-classification.md release-test-catalog.yaml source-map.md test-run-template.md'
 for file in $required; do
@@ -12,6 +13,26 @@ for file in $required; do
 		exit 1
 	}
 done
+
+[ -f "$user_guide" ] || {
+	echo "delivery document is missing: docs/user-guide.md" >&2
+	exit 1
+}
+
+grep -F 'data.operation.operation.operationId' "$user_guide" >/dev/null || {
+	echo "user guide must read the nested Operation ID from ApplyResult" >&2
+	exit 1
+}
+
+grep -F 'OPERATION_ID=$(jq -er '\''.data.operation.operation.operationId | select(test("^operation-[0-9a-f]{64}$"))' "$user_guide" >/dev/null || {
+	echo "user guide must fail closed while extracting the ApplyResult Operation ID" >&2
+	exit 1
+}
+
+if grep -F 'data.operation.operationId' "$user_guide" >/dev/null; then
+	echo "user guide contains the invalid flattened ApplyResult Operation ID path" >&2
+	exit 1
+fi
 
 command -v ruby >/dev/null 2>&1 || {
 	echo "ruby is required to validate release-test-catalog.yaml" >&2
