@@ -202,14 +202,18 @@ Plan和Approval必须在Claim原子提交时仍有效。Claim成功后，Plan或
 {
   "disposition": "CREATED|IN_PROGRESS|REUSED_TERMINAL",
   "operation": {
-    "operationId": "operation-...",
-    "planId": "plan-...",
-    "status": "CREATED|RUNNING|SUCCEEDED|FAILED|PARTIAL|INTERRUPTED|BLOCKED"
+    "operation": {
+      "operationId": "operation-...",
+      "planBinding": {
+        "planId": "plan-..."
+      }
+    },
+    "status": "CREATED|RUNNING|SUCCEEDED|FAILED|PARTIAL|INTERRUPTED|BLOCKED|CANCELLED"
   }
 }
 ```
 
-`CREATED`表示本次调用创建了Operation；同步执行结束后仍保持`CREATED`，最终结果只从`operation.status`读取。`operation`必须是对应Operation journal严格重建并完整校验后的完整projection，不只限于示例字段。输出不得包含原始外部命令stdout/stderr、环境变量、凭据、完整路径或未脱敏Guest数据；只能包含Schema允许的有界、脱敏诊断码和摘要。
+`CREATED`表示本次调用创建了Operation；同步执行结束后仍保持`CREATED`，最终结果只从`operation.status`读取，Operation ID从`operation.operation.operationId`读取，Plan ID从`operation.operation.planBinding.planId`读取。外层`operation`必须是对应Operation journal严格重建并完整校验后的完整OperationInspection projection，不只限于示例字段。输出不得包含原始外部命令stdout/stderr、环境变量、凭据、完整路径或未脱敏Guest数据；只能包含Schema允许的有界、脱敏诊断码和摘要。
 
 同一Plan的重复`apply`是幂等查询，不是重放：
 
@@ -223,7 +227,7 @@ Plan和Approval必须在Claim原子提交时仍有效。Claim成功后，Plan或
 
 ## Operation查询契约
 
-`operation get OPERATION_ID`仅从当前Managed Environment的Operation header和append-only journal重建projection，返回`kind=OperationInspection`。它严格校验ID、文件身份、权限、大小、事件顺序、摘要链、Plan/Approval/Claim/Environment绑定和终态唯一性；未知、缺失、截断、重复、乱序或篡改事件不得返回部分可信结果。该命令不获取执行权、不调用Vagrant/virsh/kubectl/SSH、不重新观察目标环境，也不写状态。只要合法Operation存在，无论其状态如何，查询退出码均为0；业务结果由`data.operation.status`表达。
+`operation get OPERATION_ID`仅从当前Managed Environment的Operation header和append-only journal重建projection，返回`kind=OperationInspection`。它严格校验ID、文件身份、权限、大小、事件顺序、摘要链、Plan/Approval/Claim/Environment绑定和终态唯一性；未知、缺失、截断、重复、乱序或篡改事件不得返回部分可信结果。该命令不获取执行权、不调用Vagrant/virsh/kubectl/SSH、不重新观察目标环境，也不写状态。只要合法Operation存在，无论其状态如何，查询退出码均为0；业务结果由`data.status`表达。
 
 下列命令仍必须返回 `UPMCTL_NOT_IMPLEMENTED`：
 
