@@ -2,7 +2,7 @@
 
 本手册面向运行和支持 `upmctl` M1 的工程师。当前版本提供环境发现、配置初始化/校验、VM 与 Kubernetes 节点观察、Plan、Preflight、本地人工 Approval，以及 VM、cluster 和 node 的固定执行器 Apply/Operation 闭环，同时提供 verify/report 只读结果。R2 Worker lifecycle 仅面向受管 libvirt 普通 Worker `k8s-3..k8s-8`；`k8s-1`始终拒绝，R3 `k8s-2`、范围外、漂移或不安全目标不执行。Addon、MCP 和任意参数透传仍不支持。
 
-> 重要：`preflightStatus=PASSED` 或 `approvalStatus=APPROVED` 本身都不表示可以执行变更。只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`同时满足fresh Preflight `applyDecision=READY` / `executionAvailable=true`、有效人类Approval和明确用户请求时才可Apply。lifecycle的固定工作流不得被参数、底层命令或重试替代；`UPMCTL_PLAN_ONLY_CAPABILITY`只适用于R3 `k8s-2`等范围外lifecycle Plan。
+> 重要：`preflightStatus=PASSED` 或 `approvalStatus=APPROVED` 本身都不表示可以执行变更。只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R2 node add/remove workflow或满足终态证据约束的R2 node recovery workflow，同时满足fresh Preflight `applyDecision=READY` / `executionAvailable=true`、有效人类Approval和明确用户请求时才可Apply。固定工作流不得被参数、底层命令或重试替代；`UPMCTL_PLAN_ONLY_CAPABILITY`只适用于R3 `k8s-2`等范围外lifecycle Plan。
 
 ## 1. 运行时记录模型
 
@@ -348,7 +348,7 @@ upmctl --workspace "$WORKSPACE" --timeout 5m --output json preflight --plan-id "
 
 ### 6.2 Preflight 的退出码
 
-对未批准、drift、或范围外lifecycle Plan，Preflight会以exit 3返回结构化阻断结果；符合全部R1 `vm.start`或R2 `vm.stop`/`vm.restart`条件时才会以exit 0返回READY。这不是CLI崩溃；应同时检查：
+对未批准、drift、或范围外Plan，Preflight会以exit 3返回结构化阻断结果；符合全部受支持VM、固定cluster、连续尾Worker node或独立node recovery workflow条件时才会以exit 0返回READY。这不是CLI崩溃；应同时检查：
 
 ```text
 preflightStatus
@@ -368,7 +368,7 @@ blockers
 | 状态 | 含义 | 运维处理 |
 | --- | --- | --- |
 | `MISSING` | 该 Plan 没有 Approval 证据 | 先确认只读 Preflight 基线可接受，再由人类在控制 TTY 直接运行 `approval grant` |
-| `APPROVED` | 存在当前有效、与 Plan 完整绑定的 Approval | 重新运行 Preflight；仅 `READY` 的受支持 vm.start 可 Apply |
+| `APPROVED` | 存在当前有效、与 Plan 完整绑定的 Approval | 重新运行 Preflight；仅 `READY` 的受支持 VM、固定 cluster、连续尾 Worker node 或独立 node recovery Plan 可 Apply |
 | `CLAIMED` | Approval 已被唯一 Operation 消费 | 使用 `operation get` 查看，不要重复 grant 或 Apply |
 | `REVOKED` | Admission 槽中存在有效 Revocation | 不能重新批准同一 Plan；重新生成 Plan |
 | `EXPIRED` | Approval TTL 已到期 | 不能续期或覆盖；重新生成 Plan 并重新批准 |
@@ -433,6 +433,11 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED 或可信的 
 | `UPMCTL_CONFIG_SOURCE_UNSAFE` | 3 | 声明式source/target含symlink、非普通文件、路径身份变化、超限或不存在的父目录 | 使用现有真实目录中的明确普通文件；不要使用`/var`等逻辑路径或`-`/FIFO/设备 |
 | `UPMCTL_CONFIG_EXISTS` | 3 | `config init`目标已存在，或并发调用已先成功发布 | 不覆盖或手工替换；先运行`config validate --file FILE`审阅已有文件，需新配置时选择新路径 |
 | `UPMCTL_SECRET_REFERENCE_INVALID` | 3 | 声明式配置中的secret reference形状不受支持 | 仅使用支持的`localFile`引用形状；不要在配置中放入秘密值 |
+| `UPMCTL_ENVIRONMENT_CONFIG_REQUIRED` | 3 | 已接管workspace缺少`.upmctl/environment-config.json`，或Plan没有typed配置摘要绑定 | 评审与legacy见证一致的EnvironmentConfig，并用`config init`发布固定目标后重新生成Plan |
+| `UPMCTL_ENVIRONMENT_CONFIG_UNSAFE` | 3 | typed配置不是稳定普通非symlink文件，父路径/文件身份变化，或文件超限等安全读取条件不满足 | 修复真实路径链、文件类型、大小和稳定性；`config init`生成目标时固定使用`0600`，但现有source读取不会以属主/模式错误单独产生本错误；不要手工替换已绑定Plan的文件 |
+| `UPMCTL_ENVIRONMENT_CONFIG_INVALID` | 3 | typed配置无法严格解码、规范化或通过语义校验 | 对source运行`config validate --file`并修复findings，再发布新目标和生成新Plan |
+| `UPMCTL_ENVIRONMENT_CONFIG_MISMATCH` | 3 | environmentId或provider/topology/virtualization/network/Kubernetes/data-disk/proxy presence与Managed Environment或legacy `config.rb`不一致 | 同时审阅state、typed配置和legacy见证；保持三者同一环境后生成新Plan |
+| `UPMCTL_ENVIRONMENT_CONFIG_DRIFT` | 3 | typed配置在Plan生成后发生变化 | 保留旧Plan证据，不覆盖配置或Plan；审阅当前配置并生成新Plan和新Approval |
 | `UPMCTL_MANAGED_STATE_INVALID` | 3 | `.upmctl/state.json` 不是安全普通文件、身份/摘要无效或读取期间变化 | 停止规划，核对 Managed State 和受管文件；不手工伪造 digest |
 | `UPMCTL_VM_NOT_FOUND` | 3 | NODE 不在联合观察结果中 | 先运行 `vm list`，使用列出的精确名称 |
 | `UPMCTL_STATUS_FAILED` / `UPMCTL_VM_OBSERVE_FAILED` | 4 | 外部只读观察返回未被容错的失败 | 分别直接复现 Vagrant、virsh、kubectl 命令，检查用户和环境 |

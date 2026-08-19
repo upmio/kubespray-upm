@@ -17,6 +17,10 @@
 - bootstrap 在任何可能修改宿主机的检查前验证运行身份和 sudo：完整流程拒绝 root
   操作者，密码型 sudo 缺少控制 TTY 时给出明确错误；普通用户的 Vagrant、pyenv、
   Kubeconfig 和工作区所有权不会被 root 上下文污染。
+- 部署、使用和故障排除手册明确接管后的声明式配置门禁：`environment adopt`只建立环境
+  身份，管理员还必须评审并发布与legacy `config.rb`一致的
+  `.upmctl/environment-config.json`；手册同时将Approval、fresh READY和Apply范围与已开放的
+  VM、固定cluster和连续尾Worker node workflow保持一致。
 - `pyenv update` 和 Python 3.12.11 安装分别执行同样的三次有界重试与 5/10 秒退避，
   重试耗尽后保持 fail-closed。
 - 发布资产新增 Linux amd64 bootstrap companion archive，绑定

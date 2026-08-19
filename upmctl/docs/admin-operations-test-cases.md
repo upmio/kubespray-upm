@@ -258,7 +258,7 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 - Steps：运行 `plan vm start --node <worker>`。
 - Expected：exit 0、`ACTION_REQUIRED`、riskLevel R1、TTL 严格 30 分钟；唯一写入为 0600 的不可变 Plan；VM 保持 poweroff，Node 不因 Plan 被改变。
 - Evidence：变更单、Plan、文件权限/摘要、现场前后快照。
-- Recovery：保留 Plan 进入 Approval 流程；最终由已批准的外部恢复步骤恢复 Worker，因为当前 upmctl 不能 Apply。
+- Recovery：保留Plan并进入人类TTY Approval、fresh READY、Apply和Operation验证；不得改用外部Vagrant/virsh恢复步骤绕过upmctl。
 
 ### TC-PLAN-003 固定角色节点风险为 R2
 
@@ -341,13 +341,13 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 - Evidence：前后摘要、JSON。
 - Recovery：销毁副本，禁止在真实工作区手工恢复 JSON。
 
-### TC-PLAN-012 范围外lifecycle与其他Plan命令拒绝
+### TC-PLAN-012 范围外lifecycle与非法cluster/node目标拒绝
 
-- Story/Class/Priority/Level：OPS-12/13/14 / `CURRENT_REFUSAL_CONTRACT` + `V1_FUTURE_NOT_IMPLEMENTED` / P0 / E2E refusal
-- Steps：对`k8s-1`及R3 `k8s-2`执行plan vm stop/restart；执行plan cluster全部动作、plan node add/remove、plan addon install。
-- Expected：lifecycle越界目标返回`kind=Plan`、`BLOCKED`、exit 0、无Plan/Operation/lock/Claim/目标环境变更；Addon/直接 VM 等命令返回`UPMCTL_NOT_IMPLEMENTED`、exit 3。该用例不替代合法 VM/cluster/node 正向 E2E。
+- Story/Class/Priority/Level：OPS-12/13/14 / `CURRENT_REFUSAL_CONTRACT` / P0 / E2E refusal
+- Steps：对`k8s-1`及R3 `k8s-2`执行plan vm stop/restart；在已部署集群请求deploy，或对非下一个/非最高尾Worker请求node add/remove；对错误或非终态Operation请求recover-add/recover-remove；另执行plan addon install。已销毁集群再次destroy属于单独的`NOOP`正向契约，不放入本拒绝用例。
+- Expected：越界或不满足状态机的VM/cluster/node/recovery目标返回`kind=Plan`、`BLOCKED`或稳定安全错误，且无Action Plan/Operation/lock/Claim/目标环境变更；Addon/直接VM等未开放命令返回`UPMCTL_NOT_IMPLEMENTED`、exit 3。合法固定cluster、连续尾Worker node和终态证据约束的recovery路径属于正向E2E，不得归入本拒绝用例。
 - Evidence：每条 Error、运行日志、目录和现场差异。
-- Recovery：无；业务状态记 `NOT_APPLICABLE_CURRENT_PHASE`。
+- Recovery：无。
 
 ## 8. F — Preflight 和人工 Approval
 

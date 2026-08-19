@@ -12,6 +12,7 @@
 - 由本机控制 TTY 上的人类创建或撤销受支持普通Worker R1 `vm.start`及R2 `vm.stop`/`vm.restart`的Approval，及只读查询Approval；
 - 对受支持普通Worker `k8s-3..k8s-8`执行固定的R1 `vm.start`或R2 lifecycle Apply：stop为`cordon -> drain -> halt`，restart在此前三步后执行`start -> health/new boot ID verification -> uncordon`；
 - 对固定拓扑执行 R3 `cluster.deploy/destroy/start/stop/restart`，以及对连续尾部普通 Worker 执行 R2 `node.add/remove`；这些动作均必须经过 Plan、fresh Preflight、Approval、Claim 和 Operation；
+- 对终态`PARTIAL`/`INTERRUPTED` node Operation，仅可使用显式R2 `plan node recover-add|recover-remove --operation-id`生成独立恢复Plan；它仍需新的人工Approval、fresh READY、Claim和Operation，绝不是旧Operation resume或底层命令重放；
 - 读取Operation；cancel只阻止未开始步骤，观察式resume适用于`vm.start`和固定cluster start/stop/restart的receipt-bound恢复；普通Worker vm.stop/vm.restart、node及environment Operation不支持resume。唯一内部例外是已Claim普通`node.remove`成功destroy receipt后的四文件publication崩溃续接：管理员只能重复同一Apply，CLI只收敛allowlist本地文件和缺失journal/只读verify，不重放外部mutation、不创建新授权工件。
 
 当前版本明确不支持 Addon 安装/升级/卸载、MCP 写操作、通用 VM create/destroy、直接 `vm start/stop/restart/ssh` 和任意 provider/命令参数透传。可执行 lifecycle 范围严格限定为受管 libvirt 普通 Worker `k8s-3..k8s-8`、固定拓扑 cluster workflow 和连续尾 Worker node workflow：`k8s-1` 单节点 lifecycle 始终拒绝，R3 `k8s-2`、范围外、漂移或不安全 Plan 保持 `BLOCKED` / `UPMCTL_PLAN_ONLY_CAPABILITY`，且不产生目标环境副作用。
@@ -263,6 +264,37 @@ CLI会在TTY展示canonical workspace、文件摘要和全部libvirt UUID，并�
 
 该文件以`0700/0600`权限绑定工作区绝对身份、`Vagrantfile`、`vagrant/config.rb`、存在的受支持kubeconfig摘要、VM UUID及actor/reason/typed-challenge审计证据。**不要手工创建、复制或编辑该文件。** 若Adopt拒绝，先按稳定错误码修复legacy身份问题，再由人类重新运行。
 
+Adopt只建立环境身份，不会从legacy `config.rb`猜测或生成typed配置。接管成功后，管理员必须
+评审并发布与`config.rb`兼容见证完全一致的`EnvironmentConfig`，mutation Plan才可用：
+
+```bash
+CONFIG_SOURCE=/secure/reviewed/environment-source.yaml
+TYPED_CONFIG="${WORKSPACE}/.upmctl/environment-config.json"
+
+upmctl config validate --file "${CONFIG_SOURCE}" --output json \
+  --request-id deploy-typed-config-validate-001
+
+test ! -e "${TYPED_CONFIG}"
+upmctl config init \
+  --file "${TYPED_CONFIG}" \
+  --from "${CONFIG_SOURCE}" \
+  --non-interactive \
+  --output json \
+  --request-id deploy-typed-config-init-001
+
+test "$(stat -c '%a' "${TYPED_CONFIG}")" = 600
+```
+
+SOURCE的`metadata.environmentId`必须等于Adopt的环境ID，并显式包含与`config.rb`一致的
+provider、拓扑、guest OS、时区、资源、数据盘、网络、Kubernetes版本、CNI和features；
+`subnet_split4=N`对应`nodeAddressStart=N+1`。若legacy配置的任一代理字段非空，`spec.proxy`
+必须存在且只能使用`localFile`引用，不能内联代理URL。应按安全契约预创建由root或当前操作者
+拥有、权限为`0600`的本地JSON secret文件；但v0.1.2只静态校验引用形状和legacy代理是否存在，
+不会读取该文件，`secrets=NOT_CHECKED`也不能证明值或权限有效。当前legacy代理值仍由受审阅的
+`config.rb`提供给既有脚本流程。`config init`从不覆盖已有目标；缺少typed配置时Plan返回
+`UPMCTL_ENVIRONMENT_CONFIG_REQUIRED`，与legacy不一致时返回
+`UPMCTL_ENVIRONMENT_CONFIG_MISMATCH`。不要通过手工编辑目标文件绕过评审和规范化发布。
+
 ### 5.2 二进制和上下文冒烟
 
 ```bash
@@ -286,7 +318,8 @@ tail -n 2 "${LOG_FILE}"
 - `capabilities.data.phase` 与 Release 说明一致；
 - 上下文返回的 `workspace` 是预期绝对路径，没有指向其他 checkout；
 - 完整测试要求 `trust=MANAGED_VALID`、`managed=true` 且 `environmentId` 非空；
-- 配置验证为安全、完整、有效。Legacy 只读结果不是完整验收通过。
+- legacy配置验证为安全、完整、有效，并且`${WORKSPACE}/.upmctl/environment-config.json`
+  已按5.1发布、权限为`0600`。Legacy只读结果或`MANAGED_VALID`本身都不代表mutation Plan已就绪。
 - 可选日志文件只有允许的生命周期字段，包含 `deploy-version-001` 的 `start/complete`，不包含工作区、参数值或环境数据。
 
 ### 5.3 真实环境只读验证

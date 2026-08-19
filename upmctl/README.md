@@ -44,6 +44,8 @@ go run ./cmd/upmctl plan cluster stop --output json --workspace /path/to/deploym
 go run ./cmd/upmctl plan cluster restart --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan node add --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan node remove --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan node recover-add --operation-id operation-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
+go run ./cmd/upmctl plan node recover-remove --operation-id operation-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan get plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl plan validate plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
 go run ./cmd/upmctl preflight --plan-id plan-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --output json --workspace /path/to/deployment/workspace
@@ -71,6 +73,13 @@ VM外部观察只会对`.upmctl/state.json`中绑定了Vagrantfile、config.rb�
 
 `environment adopt`用于安全接管已有的legacy libvirt Vagrant工作区。它必须由工程师直接在本地控制TTY执行：CLI会展示workspace、绑定文件摘要和所有机器UUID，并从TTY读取reason及随机挑战。该命令拒绝Skill/MCP/pipe/CI、parallels或混合provider、未知/缺失节点、非法/重复UUID、symlink、不安全config和任何已有`.upmctl`状态。成功时仅原子创建权限为`0700/0600`的`.upmctl/state.json`，记录OS actor、人机证据、request ID和CLI版本；不会运行Vagrant、virsh、kubectl或修改目标环境。OS/TTY记录是审计线索，不是现实身份的强认证。
 
+Adopt不会从legacy `config.rb`静默生成声明式配置。接管完成后，管理员必须单独评审一份与
+`config.rb`完全一致的`EnvironmentConfig`，先执行`config validate --file SOURCE`，再用
+`config init --file TARGET --from SOURCE --non-interactive`发布到固定目标
+`$WORKSPACE/.upmctl/environment-config.json`。规范化目标权限为`0600`。若legacy配置启用了代理，typed配置必须使用
+`localFile` secret reference，不得内联代理值。缺少该文件时，mutation Plan会固定返回
+`UPMCTL_ENVIRONMENT_CONFIG_REQUIRED`；不一致时返回`UPMCTL_ENVIRONMENT_CONFIG_MISMATCH`。
+
 `plan vm start|stop|restart` 都先生成审计结果：
 
 - `NOOP`：VM已经满足start目标，不写Plan文件。
@@ -81,7 +90,7 @@ VM外部观察只会对`.upmctl/state.json`中绑定了Vagrantfile、config.rb�
 
 `plan get`安全读取并校验持久化Plan；`plan validate`只校验Plan工件、TTL及Environment、Config和Managed State绑定，不重新观察现场。`preflight --plan-id`会重新运行既有只读观察并比较Plan中的三个basis摘要。三个命令都不写文件。
 
-未批准或发生漂移的Plan会返回阻断结果。只有已批准的受支持Plan才可能在fresh Preflight后返回：普通Worker R1 `vm.start`，或普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`。
+未批准或发生漂移的Plan会返回阻断结果。只有已批准的受支持Plan才可能在fresh Preflight后返回READY：普通Worker R1 `vm.start`、普通Worker`k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R2 node add/remove workflow，以及满足终态失败证据约束的R2 node recovery workflow。
 
 ```text
 preflightStatus=PASSED
@@ -90,13 +99,13 @@ executionAvailable=true
 approvalStatus=APPROVED
 ```
 
-正常的`approval grant/revoke`只能由人类直接在本地控制TTY运行。grant只接受`--plan-id`，revoke只接受`APPROVAL_ID`；reason与typed challenge从控制TTY读取，UID、用户名、主机名和终端由OS观察，不接受subject/reason/actor参数。记录的OS和TTY证据用于审计，不代表独立强身份认证。可获批范围是普通Worker R1 `vm.start`，以及普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`；每个Plan最多一个Approval，有效期为10分钟且不超过Plan过期时间。
+正常的`approval grant/revoke`只能由人类直接在本地控制TTY运行。grant只接受`--plan-id`，revoke只接受`APPROVAL_ID`；reason与typed challenge从控制TTY读取，UID、用户名、主机名和终端由OS观察，不接受subject/reason/actor参数。记录的OS和TTY证据用于审计，不代表独立强身份认证。可获批范围是普通Worker R1 `vm.start`、普通Worker`k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R2 node add/remove workflow和满足终态证据约束的R2 node recovery workflow；每个Plan最多一个Approval，有效期为10分钟且不超过Plan过期时间。
 
 开发/测试流水线可使用显式隔离的自动批准路径，但不能伪造人类TTY：只有用`-tags upmctl_test`构建的测试候选制品，且同时设置`UPMCTL_TEST_AUTO_APPROVAL=1`、`UPMCTL_TEST_ENVIRONMENT_ID=<精确环境ID>`，并传入`--test-auto --log-file PATH`时才允许执行。该路径生成`test-auto-approval-v1`、`test-automation`、`non-interactive-test`和`automated-audit`标签，仍执行完整fresh Preflight、Plan绑定、单次原子发布和Approval TTL；正常发布构建或环境ID不匹配时固定拒绝。测试候选制品不得部署到生产环境。
 
 Approval保存在`.upmctl/approvals/by-plan/<planId>.json`；撤销记录或单次Plan Claim保存在`.upmctl/admissions/<planId>.json`。撤销与开始执行不能并发成功；受支持的Apply会在环境锁内持久化Claim和Operation journal。`approval get/list`只读，可供Skill使用；Skill和MCP在正常流程中禁止grant/revoke，隔离测试只能按上文`--test-auto`门槛执行。
 
-Approval状态为`APPROVED`仍不替代fresh Preflight。只有受支持普通Worker R1 `vm.start`，或普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart` 的`READY`结果才能进入Apply；Apply还会在环境锁内再次校验，并创建Operation、journal和Claim。`k8s-1`和`k8s-2` lifecycle Plan不能获批或执行。
+Approval状态为`APPROVED`仍不替代fresh Preflight。只有上述受支持VM、固定cluster、连续尾Worker node或独立node recovery Plan的`READY`结果才能进入Apply；Apply还会在环境锁内再次校验，并创建Operation、journal和Claim。`k8s-1`和`k8s-2` lifecycle Plan不能获批或执行。
 
 ## 可选运行日志
 
