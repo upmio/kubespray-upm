@@ -796,14 +796,23 @@ CLI 会要求输入撤销原因和随机 challenge。撤销成功后，原 Appro
 
 ```bash
 upmctl apply --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json \
-  | tee /tmp/upmctl-apply.json
+  > /tmp/upmctl-apply.json
+cat /tmp/upmctl-apply.json
 ```
 
-Apply 不接受 node、provider、force、provision、reason、challenge 或底层命令参数。它在锁内重新验证 Plan basis，创建不可变 Operation/Claim 后才调用固定命令。R1 `vm.start`固定使用 `vagrant up NODE --provider=libvirt --no-provision`；R2 lifecycle仅限普通Worker `k8s-3..k8s-8`，stop严格执行 `cordon -> drain -> halt`，restart严格执行 `cordon -> drain -> halt -> start -> 验证健康和新boot ID -> uncordon`。固定cluster和连续尾Worker node add/remove只进入各自封闭的Vagrant/Kubespray/kubectl工作流。`recover-add`/`recover-remove`必须来自旧终态PARTIAL/INTERRUPTED node Operation的新Plan和新Approval：前者只清理已证明的partial tail add，后者只修复VM/Node已缺失后的allowlist topology publication；两者都不是旧Operation resume。检查返回的 `data.operation.operationId` 和 `data.operation.status`；不要仅用 exit 0 判断历史 Operation 成功。
+Apply 不接受 node、provider、force、provision、reason、challenge 或底层命令参数。它在锁内重新验证 Plan basis，创建不可变 Operation/Claim 后才调用固定命令。R1 `vm.start`固定使用 `vagrant up NODE --provider=libvirt --no-provision`；R2 lifecycle仅限普通Worker `k8s-3..k8s-8`，stop严格执行 `cordon -> drain -> halt`，restart严格执行 `cordon -> drain -> halt -> start -> 验证健康和新boot ID -> uncordon`。固定cluster和连续尾Worker node add/remove只进入各自封闭的Vagrant/Kubespray/kubectl工作流。`recover-add`/`recover-remove`必须来自旧终态PARTIAL/INTERRUPTED node Operation的新Plan和新Approval：前者只清理已证明的partial tail add，后者只修复VM/Node已缺失后的allowlist topology publication；两者都不是旧Operation resume。ApplyResult 的 `data.operation` 是 OperationInspection，真实 Operation 位于下一层；因此检查 `data.operation.operation.operationId` 和 `data.operation.status`，不要仅用 exit 0 判断历史 Operation 成功。
 
 ```bash
-OPERATION_ID=$(jq -r '.data.operation.operationId' /tmp/upmctl-apply.json)
-upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json
+OPERATION_ID=$(jq -er '.data.operation.operation.operationId | select(test("^operation-[0-9a-f]{64}$"))' /tmp/upmctl-apply.json) &&
+upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json > /tmp/upmctl-operation.json &&
+cat /tmp/upmctl-operation.json &&
+jq -e '.data.operation.status == "SUCCEEDED"' /tmp/upmctl-apply.json &&
+jq -e --arg operation_id "$OPERATION_ID" '
+  .data.operation.operationId == $operation_id and
+  .data.status == "SUCCEEDED" and
+  .data.phase == "TERMINAL" and
+  .data.journal.integrity == "VALID"
+' /tmp/upmctl-operation.json
 ```
 
 `PARTIAL` 或 `INTERRUPTED` 绝不是成功。不要重复 Apply、不要直接运行 Vagrant/virsh/kubectl。普通Worker lifecycle、node和environment Operation会保留现场且不支持 `operation resume`；固定 cluster start/stop/restart 只有在 durable step receipt、fresh identity/topology observation和同一环境fencing都成立时才可通过 action-specific `operation resume`继续，未知回执、漂移或不完整观察必须停止，不得猜测、重放或自动补偿任一步骤。`operation cancel`只在第一个 `STEP_RUNNING` 前可用；Skill 不得自动调用cancel/resume。
