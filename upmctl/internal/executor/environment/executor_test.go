@@ -15,21 +15,38 @@ import (
 func TestProvisionUsesClosedVagrantCommand(t *testing.T) {
 	workspace := canonicalDir(t)
 	executable := executableFile(t, workspace, "vagrant")
+	ansibleExecutable := executableFile(t, workspace, "ansible-playbook")
 	want := runner.Command{
 		Executable: executable,
 		Args:       []string{"up", "--provider=libvirt", "--no-parallel", "--provision"},
 		Dir:        workspace,
-		Env:        []string{"HOME=/var/lib/upmctl", "LANG=C.UTF-8", "LIBVIRT_DEFAULT_URI=qemu:///system"},
+		Env:        []string{"HOME=/var/lib/upmctl", "LANG=C.UTF-8", "LIBVIRT_DEFAULT_URI=qemu:///system", "UPMCTL_ANSIBLE_PLAYBOOK=" + ansibleExecutable},
 		CleanEnv:   true, RequireAbsoluteExecutable: true,
 		MaxOutputBytes: runner.DefaultMutationMaxOutputBytes,
 	}
 	script := testkit.NewScriptedRunner(testkit.Expect(want, testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)))
 	e := mustExecutor(t, script)
-	result, err := e.Provision(context.Background(), executable, workspace, Environment(want.Env))
+	baseEnv := Environment{"HOME=/var/lib/upmctl", "LANG=C.UTF-8", "LIBVIRT_DEFAULT_URI=qemu:///system"}
+	result, err := e.Provision(context.Background(), executable, ansibleExecutable, workspace, baseEnv)
 	if err != nil || !result.SuccessfulExit() {
 		t.Fatalf("Provision() = %#v, %v; want successful exit", result, err)
 	}
 	script.AssertDone(t)
+}
+
+func TestProvisionRejectsNonCanonicalAnsibleExecutableBeforeVagrant(t *testing.T) {
+	workspace := canonicalDir(t)
+	vagrantExecutable := executableFile(t, workspace, "vagrant")
+	ansibleExecutable := executableFile(t, workspace, "ansible-playbook")
+	ansibleLink := filepath.Join(t.TempDir(), "ansible-playbook")
+	if err := os.Symlink(ansibleExecutable, ansibleLink); err != nil {
+		t.Fatal(err)
+	}
+	script := testkit.NewScriptedRunner()
+	result, err := mustExecutor(t, script).Provision(context.Background(), vagrantExecutable, ansibleLink, workspace, nil)
+	if err == nil || result.Outcome != OutcomeStartError || result.Started || script.CallCount() != 0 {
+		t.Fatalf("Provision() = %#v, %v calls=%d; invalid Ansible executable reached Vagrant", result, err, script.CallCount())
+	}
 }
 
 func TestDestroyUsesClosedVagrantCommand(t *testing.T) {
@@ -133,6 +150,7 @@ func TestCiliumScaleRejectsInvalidLoadBalancerOptionsBeforeRunner(t *testing.T) 
 func TestInvalidEnvironmentInputsNeverReachRunner(t *testing.T) {
 	workspace := canonicalDir(t)
 	executable := executableFile(t, workspace, "vagrant")
+	ansibleExecutable := executableFile(t, workspace, "ansible-playbook")
 	outside := canonicalDir(t)
 	inventory := filepath.Join(workspace, "inventory.ini")
 	if err := os.WriteFile(inventory, []byte("[all]\nk8s-1\n"), 0o600); err != nil {
@@ -157,7 +175,9 @@ func TestInvalidEnvironmentInputsNeverReachRunner(t *testing.T) {
 		{name: "invalid node remove", call: func(e *Executor) (Result, error) {
 			return e.RemoveVM(context.Background(), executable, workspace, "k8s-9", nil)
 		}, want: ErrInvalidNode},
-		{name: "symlink workspace", call: func(e *Executor) (Result, error) { return e.Provision(context.Background(), executable, link, nil) }, want: ErrInvalidWorkspace},
+		{name: "symlink workspace", call: func(e *Executor) (Result, error) {
+			return e.Provision(context.Background(), executable, ansibleExecutable, link, nil)
+		}, want: ErrInvalidWorkspace},
 		{name: "inventory outside workspace", call: func(e *Executor) (Result, error) {
 			return e.Facts(context.Background(), executable, workspace, outsideInventory, outside, nil)
 		}, want: ErrInvalidInventory},
@@ -207,10 +227,11 @@ func TestExecutionOutcomeClassificationPreservesUnknownAndFailures(t *testing.T)
 func TestContextCancellationNeverStartsCommand(t *testing.T) {
 	workspace := canonicalDir(t)
 	executable := executableFile(t, workspace, "vagrant")
+	ansibleExecutable := executableFile(t, workspace, "ansible-playbook")
 	script := testkit.NewScriptedRunner()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result, err := mustExecutor(t, script).Provision(ctx, executable, workspace, nil)
+	result, err := mustExecutor(t, script).Provision(ctx, executable, ansibleExecutable, workspace, nil)
 	if !errors.Is(err, context.Canceled) || result.Outcome != OutcomeSignaled || script.CallCount() != 0 {
 		t.Fatalf("Provision() = %#v, %v calls=%d; cancelled call reached runner", result, err, script.CallCount())
 	}

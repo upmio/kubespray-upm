@@ -7,6 +7,7 @@
 require 'fileutils'
 require 'securerandom'
 require 'ipaddr'
+require 'pathname'
 
 # Ensure minimum Vagrant version for compatibility
 Vagrant.require_version ">= 2.0.0"
@@ -578,6 +579,22 @@ end
 def configure_ansible_provisioner(node, host_vars)
   node.vm.provision "ansible" do |ansible|
     ansible.playbook = $playbook
+
+    # upmctl executes all mutations with a fixed clean PATH. The bootstrap
+    # installs Ansible in the non-root operator's pyenv, so cluster.deploy
+    # binds the already-resolved canonical executable explicitly instead of
+    # weakening the trusted mutation PATH or relying on shell initialization.
+    upmctl_ansible_playbook = ENV["UPMCTL_ANSIBLE_PLAYBOOK"]
+    unless upmctl_ansible_playbook.nil? || upmctl_ansible_playbook.empty?
+      unless Pathname.new(upmctl_ansible_playbook).absolute? &&
+             File.file?(upmctl_ansible_playbook) &&
+             File.executable?(upmctl_ansible_playbook) &&
+             !File.symlink?(upmctl_ansible_playbook) &&
+             File.realpath(upmctl_ansible_playbook) == upmctl_ansible_playbook
+        raise "UPMCTL_ANSIBLE_PLAYBOOK must be a canonical executable regular file"
+      end
+      ansible.playbook_command = upmctl_ansible_playbook
+    end
     ansible.compatibility_mode = "2.0"
     ansible.verbose = $ansible_verbosity
 

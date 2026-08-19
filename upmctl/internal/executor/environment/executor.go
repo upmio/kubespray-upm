@@ -24,6 +24,8 @@ const (
 	RiskR2   = "R2"
 	RiskR3   = "R3"
 
+	ansiblePlaybookEnvironmentKey = "UPMCTL_ANSIBLE_PLAYBOOK"
+
 	ProvisionTimeout = 60 * time.Minute
 	CommandTimeout   = 30 * time.Minute
 )
@@ -109,13 +111,17 @@ func New(commandRunner runner.Runner) (*Executor, error) {
 		return nil, ErrRunnerRequired
 	}
 	return &Executor{runner: runner.NewMutationRunner(commandRunner,
-		"HOME", "LANG", "LC_ALL", "LIBVIRT_DEFAULT_URI", "LOGNAME", "PATH", "TMPDIR", "USER", "VAGRANT_HOME",
+		"HOME", "LANG", "LC_ALL", "LIBVIRT_DEFAULT_URI", "LOGNAME", "PATH", "TMPDIR", ansiblePlaybookEnvironmentKey, "USER", "VAGRANT_HOME",
 	)}, nil
 }
 
 // Provision invokes the fixed full-cluster Vagrant provisioning boundary.
-func (e *Executor) Provision(ctx context.Context, executable, workspace string, env Environment) (Result, error) {
-	return e.run(ctx, executable, workspace, env, ProvisionTimeout, []string{"up", "--provider=libvirt", "--no-parallel", "--provision"})
+func (e *Executor) Provision(ctx context.Context, executable, ansibleExecutable, workspace string, env Environment) (Result, error) {
+	if err := validateExecutable(ansibleExecutable); err != nil {
+		return Result{Outcome: OutcomeStartError}, fmt.Errorf("%w: canonical ansible-playbook executable: %v", ErrInvalidExecutable, err)
+	}
+	provisionEnvironment := append(append(Environment(nil), env...), ansiblePlaybookEnvironmentKey+"="+ansibleExecutable)
+	return e.run(ctx, executable, workspace, provisionEnvironment, ProvisionTimeout, []string{"up", "--provider=libvirt", "--no-parallel", "--provision"})
 }
 
 // Destroy invokes the fixed full-cluster Vagrant destroy boundary.

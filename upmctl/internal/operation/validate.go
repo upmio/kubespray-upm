@@ -185,7 +185,7 @@ func validateEnvironmentOperationIntegrity(o Operation) error {
 	if !lockIDPattern.MatchString(o.Fencing.LockID) || o.Fencing.Token == 0 {
 		return fmt.Errorf("fencing is invalid")
 	}
-	if err := validateEnvironmentExecutor(o.Executor, o.Executor.EnvironmentBinding); err != nil {
+	if err := validateEnvironmentExecutor(o.Action, o.Workflow, o.Executor, o.Executor.EnvironmentBinding); err != nil {
 		return err
 	}
 	if err := validateEnvironmentWorkflow(o.Action, o.Workflow); err != nil {
@@ -205,7 +205,7 @@ func validateEnvironmentOperationIntegrity(o Operation) error {
 	return nil
 }
 
-func validateEnvironmentExecutor(value Executor, binding *EnvironmentExecutionBinding) error {
+func validateEnvironmentExecutor(action string, workflow []WorkflowStep, value Executor, binding *EnvironmentExecutionBinding) error {
 	if value.Kind != ExecutorWorkflow || len(value.Arguments) != 0 || value.LifecycleBinding != nil || value.ClusterBinding != nil || value.ExecutablePathDigest != "" || value.WorkingDirectoryDigest != "" || value.EnvironmentPolicy != "" || value.ExecutionTimeoutSeconds != 0 || value.PostconditionTimeoutSeconds != 0 || binding == nil {
 		return fmt.Errorf("environment workflow executor is invalid")
 	}
@@ -217,6 +217,16 @@ func validateEnvironmentExecutor(value Executor, binding *EnvironmentExecutionBi
 		if !digestPattern.MatchString(digestValue) {
 			return fmt.Errorf("%s is invalid", name)
 		}
+	}
+	needsAnsible := action == ActionClusterDeploy
+	for _, step := range workflow {
+		if step.CommandKind == CommandKubesprayFacts || step.CommandKind == CommandKubesprayScale || step.CommandKind == CommandKubesprayRemoveNode {
+			needsAnsible = true
+			break
+		}
+	}
+	if needsAnsible != (binding.AnsibleExecutablePathDigest != "") || (needsAnsible && !digestPattern.MatchString(binding.AnsibleExecutablePathDigest)) {
+		return fmt.Errorf("environmentBinding.ansibleExecutablePathDigest is invalid for the workflow")
 	}
 	if binding.EnvironmentPolicy != "CLEAN_ALLOWLIST_ENVIRONMENT_V1" || binding.ProvisionExecutionTimeoutSec < 1 || binding.ProvisionExecutionTimeoutSec > 3600 || binding.CommandExecutionTimeoutSec < 1 || binding.CommandExecutionTimeoutSec > 3600 || binding.PostconditionTimeoutSec < 1 || binding.PostconditionTimeoutSec > 3600 {
 		return fmt.Errorf("environment workflow executor binding is invalid")
