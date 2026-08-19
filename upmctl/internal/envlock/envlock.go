@@ -74,6 +74,24 @@ type Lease struct {
 	releaseErr  error
 }
 
+// ProbeLease holds the same exclusive flock as Lease but deliberately has no
+// fencing token. It lets callers re-read and validate mutable admission state
+// under serialization without turning a rejected precondition into a durable
+// mutation. Promote is the only way to issue a token and transfer ownership to
+// a normal Lease.
+type ProbeLease struct {
+	LockID        string
+	Workspace     string
+	EnvironmentID string
+
+	file        *os.File
+	workspaceID os.FileInfo
+	lockPath    string
+	releaseMu   sync.Mutex
+	released    bool
+	releaseErr  error
+}
+
 // New validates workspace and binds a Locker to its canonical filesystem
 // identity. Symlink workspace entries and non-local filesystems are rejected.
 func New(workspace, environmentID string) (*Locker, error) {
@@ -120,10 +138,29 @@ func (l *Locker) EnvironmentID() string {
 	return l.environment
 }
 
-// Acquire waits for an exclusive local flock. Waiting is bounded by both ctx
-// and an internal safety limit. No fencing token is issued unless the flock is
-// held and all paths have been revalidated.
+// Acquire waits for an exclusive local flock and promotes it to a fenced
+// mutation Lease. Waiting is bounded by both ctx and an internal safety limit.
+// No fencing token is issued unless the flock is held and all paths have been
+// revalidated.
 func (l *Locker) Acquire(ctx context.Context) (*Lease, error) {
+	probe, err := l.AcquireProbe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lease, promoteErr := probe.Promote()
+	if promoteErr == nil {
+		return lease, nil
+	}
+	if releaseErr := probe.Release(); releaseErr != nil {
+		return nil, errors.Join(promoteErr, releaseErr)
+	}
+	return nil, promoteErr
+}
+
+// AcquireProbe waits for the same exclusive local flock as Acquire but does
+// not issue a fencing token. Callers must either Release it after read-only
+// admission checks or Promote it immediately before an authorized mutation.
+func (l *Locker) AcquireProbe(ctx context.Context) (*ProbeLease, error) {
 	if l == nil || l.workspace == "" || l.environment == "" || l.lockID == "" || l.workspaceID == nil {
 		return nil, fmt.Errorf("%w: locker is not initialized", ErrUnsafe)
 	}
@@ -175,20 +212,78 @@ func (l *Locker) Acquire(ctx context.Context) (*Lease, error) {
 	if err := l.revalidate(environmentDir, lockPath, lockFile); err != nil {
 		return nil, err
 	}
+
+	failed = false
+	return &ProbeLease{
+		LockID:    l.lockID,
+		Workspace: l.workspace, EnvironmentID: l.environment, file: lockFile,
+		workspaceID: l.workspaceID, lockPath: lockPath,
+	}, nil
+}
+
+// Promote revalidates a held ProbeLease, durably issues the next fencing token,
+// and transfers the flock to a normal mutation Lease. A ProbeLease can be
+// promoted at most once.
+func (l *ProbeLease) Promote() (*Lease, error) {
+	if l == nil {
+		return nil, fmt.Errorf("%w: probe lease is nil", ErrUnsafe)
+	}
+	l.releaseMu.Lock()
+	defer l.releaseMu.Unlock()
+	if l.released || l.file == nil || l.workspaceID == nil || l.lockPath == "" {
+		return nil, fmt.Errorf("%w: probe lease is no longer held", ErrUnsafe)
+	}
+	locker := &Locker{workspace: l.Workspace, environment: l.EnvironmentID, lockID: l.LockID, workspaceID: l.workspaceID}
+	environmentDir := filepath.Dir(l.lockPath)
+	if deriveLockID(l.Workspace, l.EnvironmentID) != l.LockID {
+		return nil, fmt.Errorf("%w: probe lease identity changed", ErrUnsafe)
+	}
+	if err := locker.revalidate(environmentDir, l.lockPath, l.file); err != nil {
+		return nil, err
+	}
 	token, err := issueFencingToken(filepath.Join(environmentDir, fencingDirectory))
 	if err != nil {
 		return nil, err
 	}
-	if err := l.revalidate(environmentDir, lockPath, lockFile); err != nil {
+	if err := locker.revalidate(environmentDir, l.lockPath, l.file); err != nil {
 		return nil, err
 	}
+	lease := &Lease{
+		LockID: l.LockID, Token: token,
+		Workspace: l.Workspace, EnvironmentID: l.EnvironmentID, file: l.file,
+		workspaceID: l.workspaceID, lockPath: l.lockPath,
+	}
+	l.file = nil
+	l.released = true
+	return lease, nil
+}
 
-	failed = false
-	return &Lease{
-		LockID: l.lockID, Token: token,
-		Workspace: l.workspace, EnvironmentID: l.environment, file: lockFile,
-		workspaceID: l.workspaceID, lockPath: lockPath,
-	}, nil
+// Release relinquishes an unpromoted probe flock. After a successful Promote,
+// ownership belongs to the returned Lease and Release is an idempotent no-op.
+func (l *ProbeLease) Release() error {
+	if l == nil {
+		return nil
+	}
+	l.releaseMu.Lock()
+	defer l.releaseMu.Unlock()
+	if l.released {
+		return l.releaseErr
+	}
+	l.released = true
+	if l.file == nil {
+		return nil
+	}
+	unlockErr := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	closeErr := l.file.Close()
+	switch {
+	case unlockErr != nil && closeErr != nil:
+		l.releaseErr = errors.Join(fmt.Errorf("unlock environment probe: %w", unlockErr), fmt.Errorf("close probe lock file: %w", closeErr))
+	case unlockErr != nil:
+		l.releaseErr = fmt.Errorf("unlock environment probe: %w", unlockErr)
+	case closeErr != nil:
+		l.releaseErr = fmt.Errorf("close probe lock file: %w", closeErr)
+	}
+	return l.releaseErr
 }
 
 func deriveLockID(canonicalWorkspace, environmentID string) string {

@@ -490,6 +490,9 @@ func validatePayload(payload JournalPayload) error {
 		if p.Type != PayloadObservation || !oneOf(p.Phase, "PRE_EXECUTION", "POST_EXECUTION", "RECOVERY") || !digestPattern.MatchString(p.ObservedStateDigest) {
 			return fmt.Errorf("OBSERVATION_RECORDED payload is invalid")
 		}
+		if p.TopologyPublicationDigest != nil && (p.Phase != "POST_EXECUTION" || !digestPattern.MatchString(*p.TopologyPublicationDigest)) {
+			return fmt.Errorf("topologyPublicationDigest is only valid as a canonical digest on POST_EXECUTION observation")
+		}
 		if _, err := canonicalTime("payload.observedAt", p.ObservedAt); err != nil {
 			return err
 		}
@@ -499,6 +502,9 @@ func validatePayload(payload JournalPayload) error {
 			}
 		} else if p.RecoveryFencing != nil {
 			return fmt.Errorf("recoveryFencing is only valid for RECOVERY observation")
+		}
+		if p.PublicationFencing != nil && (p.Phase != "POST_EXECUTION" || p.TopologyPublicationDigest == nil || !lockIDPattern.MatchString(p.PublicationFencing.LockID) || p.PublicationFencing.Token == 0) {
+			return fmt.Errorf("publicationFencing is invalid")
 		}
 		t := p.Target
 		if (!lifecyclePattern.MatchString(t.Name) && t.Name != "cluster") || !oneOf(t.Health, "RUNNING_HEALTHY", "RUNNING_DEGRADED", "STOPPED", "MISSING", "INCONSISTENT", "UNKNOWN") || strings.TrimSpace(t.VagrantState) == "" || len(t.VagrantState) > 128 || strings.TrimSpace(t.LibvirtState) == "" || len(t.LibvirtState) > 128 || !oneOf(t.SSHState, "reachable", "unavailable", "unknown", "not-applicable") || !oneOf(t.KubernetesState, "ready", "not-ready", "missing", "unavailable", "unknown") {

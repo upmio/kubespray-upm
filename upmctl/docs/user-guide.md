@@ -2,7 +2,7 @@
 
 本文面向在测试环境中使用 `upmctl` 的平台工程师、Kubernetes 工程师和运维工程师，说明 M1 当前已交付的观察、规划、审批、执行、验证和报告能力。
 
-> **重要边界**：当前版本提供 legacy 工作区安全接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期，以及 verify/report。cluster deploy/destroy、node add/remove 和 cluster start/stop/restart 均通过固定执行器串联 Vagrant、Kubespray 和 kubectl；每一步都必须重新观察并写入 Operation journal。`vm.stop` / `vm.restart` 仍只允许受管 libvirt 普通 Worker `k8s-3..k8s-8`，`k8s-1` 和 R3 `k8s-2` 的生命周期严格拒绝。所有变更必须由人类在本机控制 TTY 完成 Approval，再由用户明确请求 Apply；固定 cluster start/stop/restart 支持按持久化 receipt 和 fresh observation 的 action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。Addon、MCP、任意参数透传和通用 VM create/destroy 仍不支持。Plan 和 Approval 本身仍是控制面工件，不代表目标环境已经发生变更。
+> **重要边界**：当前版本提供 legacy 工作区安全接管、配置初始化/校验、VM 与 Kubernetes 节点只读观察、固定拓扑集群生命周期、尾部 Worker 增减、普通 Worker 生命周期、终态失败node Operation的独立恢复Plan，以及 verify/report。cluster deploy/destroy、node add/remove/recovery 和 cluster start/stop/restart 均通过固定执行器串联 Vagrant、Kubespray 和 kubectl；每一步都必须重新观察并写入 Operation journal。`vm.stop` / `vm.restart` 仍只允许受管 libvirt 普通 Worker `k8s-3..k8s-8`，`k8s-1` 和 R3 `k8s-2` 的生命周期严格拒绝。所有变更必须由人类在本机控制 TTY 完成 Approval，再由用户明确请求 Apply；固定 cluster start/stop/restart 支持按持久化 receipt 和 fresh observation 的 action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。Addon、MCP、任意参数透传和通用 VM create/destroy 仍不支持。Plan 和 Approval 本身仍是控制面工件，不代表目标环境已经发生变更。
 
 ## 1. 开始之前
 
@@ -76,7 +76,7 @@ upmctl context discover --workspace "$WORKSPACE" --output json
 
 | Trust | 含义 | 允许的行为 |
 | --- | --- | --- |
-| `MANAGED_VALID` | Managed State 完整，路径和摘要绑定有效 | 可执行完整只读 VM 观察、Plan、Preflight 和 Approval 流程 |
+| `MANAGED_VALID` | Managed State 完整，路径和摘要绑定有效 | 可执行完整只读观察；mutation Plan 还要求已发布且与legacy见证一致的typed EnvironmentConfig |
 | `LEGACY_UNTRUSTED_READONLY` | 没有 `.upmctl/state.json` | 只允许被动 `context discover`、`config validate` 和有限 `status`；不加载 Ruby、Vagrantfile 或 kubeconfig 执行观察 |
 | `INVALID` | Managed State 存在但损坏、摘要漂移或身份不匹配 | 停止目标环境操作，按错误 remediation 修复 |
 | `UNKNOWN` | 只找到仓库或上下文不足 | 显式指定正确 workspace |
@@ -91,15 +91,18 @@ upmctl environment adopt --environment-id env-lab-01 --workspace "$WORKSPACE"
 
 Adopt只验证安全完整config和现有libvirt Vagrant metadata并原子创建Managed State；不运行Vagrant、virsh、kubectl，不修改VM或Kubernetes。TTY会显示所有绑定摘要/UUID并读取reason和typed challenge。已有任何`.upmctl`状态、非libvirt/mixed provider、缺失/未知节点、非法/重复UUID或symlink都会被拒绝。
 
-### 2.3 声明式新环境配置（Phase 3b）
+### 2.3 声明式环境配置（Phase 3b）
 
-新环境先在代码审查中准备完整的 `EnvironmentConfig` YAML 或 JSON，再生成规范化的私有
-JSON 文件。此命令不读取当前目录、不发现workspace、不检查宿主机资源或网络，也不会调用
+声明式输入或刚完成Adopt的legacy环境，都必须先在代码审查中准备完整的`EnvironmentConfig`
+YAML或JSON，再生成规范化的私有JSON文件。Adopt不会从`config.rb`静默转换typed配置；
+接管场景的目标路径必须是`$WORKSPACE/.upmctl/environment-config.json`，且内容必须与
+legacy兼容见证完全一致。仅提前准备尚未接管环境的配置时可以选择其他私有目标，但这不会
+创建workspace、VM或集群。此命令不读取当前目录、不发现workspace、不检查宿主机资源或网络，也不会调用
 Vagrant、virsh、Kubespray、kubectl、Helm 或 Shell：它不是部署命令。
 
 ```bash
 export CONFIG_SOURCE=/secure/reviewed/environment-source.yaml
-export CONFIG_FILE=/secure/upmctl/environment.json
+export CONFIG_FILE="$WORKSPACE/.upmctl/environment-config.json"
 
 upmctl config init \
   --file "$CONFIG_FILE" \
@@ -117,9 +120,21 @@ upmctl config validate --file "$CONFIG_FILE" --output json \
 得到相同摘要。CLI 只显示 secret provider、key 和引用文件名，不显示秘密值或完整引用路径。
 
 显式 `config validate --file` 的 `schema`、`semantics` 为静态结果；`capacity`、`network`、
-`secrets` 的 `NOT_CHECKED` 表示尚未检查，绝不能作为部署前置条件已通过。未实现交互向导：
-不带 `--non-interactive` 时，非本地控制TTY返回 `UPMCTL_INTERACTIVE_REQUIRED`，本地TTY
-返回 `UPMCTL_NOT_IMPLEMENTED`。不要通过管道、环境变量或stdin向该命令补值。
+`secrets` 的 `NOT_CHECKED` 表示尚未检查，绝不能作为部署前置条件已通过。管理员也可在本地
+控制 TTY 中运行 `upmctl config init --file "$CONFIG_FILE" --interactive`：向导只读取人工键入
+的非秘密配置，显示脱敏摘要，并要求准确输入随机确认 challenge 后才以相同的 `0600`、无覆盖
+边界发布文件。非 TTY 返回 `UPMCTL_INTERACTIVE_REQUIRED`；输入 `cancel` 或关闭终端返回
+`UPMCTL_INTERRUPTED`。不要通过管道、环境变量或 stdin 模拟向导输入。
+
+对接管环境，SOURCE的`metadata.environmentId`必须等于Adopt的环境ID，并显式匹配`config.rb`
+中的provider、拓扑、guest OS、时区、资源、数据盘、网络、Kubernetes版本、CNI和features；
+`subnet_split4=N`映射为`nodeAddressStart=N+1`。legacy任一代理字段非空时，typed配置必须包含
+`spec.proxy`并只使用`localFile` secret reference，代理值不得写入EnvironmentConfig。应按
+安全契约预创建由root或当前操作者拥有、权限为`0600`的秘密JSON文件；但v0.1.2只静态校验
+引用形状和legacy代理是否存在，不读取该文件，`secrets=NOT_CHECKED`不能证明值或权限有效。
+当前legacy代理值仍由受审阅的`config.rb`提供给既有脚本流程。
+缺少目标文件会使mutation Plan返回`UPMCTL_ENVIRONMENT_CONFIG_REQUIRED`，不一致则返回
+`UPMCTL_ENVIRONMENT_CONFIG_MISMATCH`。`MANAGED_VALID`只证明环境身份有效，不替代typed绑定。
 
 ### 2.4 Observation
 
@@ -144,6 +159,7 @@ vm.restart -> VirtualMachine/k8s-1 ... k8s-8 (R2 only for eligible ordinary Work
 cluster deploy|destroy -> fixed Cluster (R3)
 cluster start|stop|restart -> fixed Cluster (R3)
 node add|remove -> one contiguous tail Worker (R2)
+node recover-add|recover-remove -> one terminal partial/interrupted node Operation (R2)
 ```
 
 `plan vm start` 生成三种 disposition：
@@ -166,7 +182,9 @@ Plan 包含 Environment、Config、Managed State 和 Observed State 摘要，且
 - Managed State；
 - Observed State。
 
-对受支持的普通 Worker `vm.start`（R1）或 `vm.stop` / `vm.restart`（R2，限 `k8s-3..k8s-8`），当全部新鲜检查、Approval 和并发条件都满足时，Preflight 才可能包含：
+对受支持的普通Worker `vm.start`（R1）或`vm.stop`/`vm.restart`（R2，限
+`k8s-3..k8s-8`）、固定cluster、连续尾Worker node add/remove或满足终态证据约束的独立
+node recovery Plan，当全部新鲜检查、Approval和并发条件都满足时，Preflight才可能包含：
 
 ```text
 preflightStatus=PASSED
@@ -180,7 +198,7 @@ executionAvailable=true
 
 Approval 是对某个不可变 Plan 的本机人工意图证据。它绑定 Plan 摘要、Environment、action、target、risk、basis、reason、OS actor 观察和 typed challenge。
 
-- 可申请人工审批的范围是普通 Worker R1 `vm.start`、普通 Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`，固定 topology 的 R3 cluster deploy/destroy/start/stop/restart，以及 R2 tail-worker node add/remove；
+- 可申请人工审批的范围是普通 Worker R1 `vm.start`、普通 Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`，固定 topology 的 R3 cluster deploy/destroy/start/stop/restart、R2 tail-worker node add/remove，以及满足终态证据约束的R2 node recovery；
 - 每个 Plan 最多一个 Approval，不能覆盖、续期或重复批准；
 - Approval 有效期最长 10 分钟，且不会超过 Plan 的过期时间；
 - Revocation 不修改原 Approval，而是创建独立 Admission 工件；
@@ -197,6 +215,7 @@ upmctl capabilities
 upmctl environment adopt --environment-id ENV_ID --workspace PATH
 upmctl context discover
 upmctl config init --file FILE --from SOURCE --non-interactive
+upmctl config init --file FILE --interactive
 upmctl config validate --file FILE
 upmctl config validate
 upmctl status
@@ -209,6 +228,7 @@ upmctl node status [NODE]
 upmctl plan vm start|stop|restart --node NODE
 upmctl plan cluster deploy|destroy|start|stop|restart
 upmctl plan node add|remove [--node NODE]
+upmctl plan node recover-add|recover-remove --operation-id OPERATION_ID [--node NODE]
 upmctl plan get PLAN_ID
 upmctl plan validate PLAN_ID
 upmctl preflight --plan-id PLAN_ID
@@ -428,11 +448,25 @@ upmctl context discover --workspace "$WORKSPACE" --output json \
 ### 5.5 校验配置
 
 ```bash
+upmctl config validate \
+  --file "$WORKSPACE/.upmctl/environment-config.json" \
+  --output json \
+  | tee /tmp/upmctl-typed-config-validation.json
+
 upmctl config validate --workspace "$WORKSPACE" --output json \
   | tee /tmp/upmctl-config-validation.json
 ```
 
-应确认：
+对typed结果应确认：
+
+```text
+.data.valid == true
+.data.findings 为空
+.data.checks 中 schema/semantics 为 PASSED
+.data.checks 中 capacity/network/secrets 为 NOT_CHECKED
+```
+
+`NOT_CHECKED`是明确边界，不得写成已通过。对legacy结果应确认：
 
 ```text
 .data.validation.safe == true
@@ -441,6 +475,10 @@ upmctl config validate --workspace "$WORKSPACE" --output json \
 ```
 
 解析器只接受受限语法 allowlist，不执行 `config.rb` 中的 Ruby 代码。出现 unsupported/unsafe finding 时，应修改配置来源并重新生成受管状态，不要尝试让 CLI 执行 Ruby。
+
+显式`--file`验证typed schema/semantics，`--workspace`验证legacy兼容见证；两者都通过仍不
+等于现场capacity/network/secrets已完成检查。Plan会绑定typed摘要并再次比较legacy见证，
+fresh Preflight再检查现场事实和Approval。
 
 ### 5.6 查看总体状态
 
@@ -512,7 +550,7 @@ jq '.data | {
 | --- | --- |
 | `RUNNING_HEALTHY` | 当前观察项一致，且固定 SSH 探针成功；仍按需要验证业务层 |
 | `RUNNING_DEGRADED` | 查看 sources 和 findings；endpoint 已配置但固定 SSH 探针未成功时也属于此状态 |
-| `STOPPED` | 可以生成 `vm.start` Plan，但当前不会执行 |
+| `STOPPED` | 可以生成`vm.start` Plan；eligible普通Worker经人类Approval和fresh READY后可由Apply启动，固定角色节点仍受单节点lifecycle边界限制 |
 | `MISSING` | 核实配置、Managed State、Vagrant metadata 和 libvirt inventory |
 | `ORPHANED` | 存在非预期资源，停止计划流程 |
 | `INCONSISTENT` | 身份或多源状态矛盾，停止计划流程 |
@@ -520,7 +558,9 @@ jq '.data | {
 
 ## 6. Plan、Preflight 与 Approval 完整示例
 
-以下流程用于真实测试环境中的控制面验证。它会创建 `.upmctl/plans`、`.upmctl/approvals` 或 `.upmctl/admissions` 下的审计工件，但不会修改 VM 或 Kubernetes。
+以下流程用于真实测试环境。6.1至6.7只创建`.upmctl/plans`、`.upmctl/approvals`或
+`.upmctl/admissions`下的控制工件，不修改VM或Kubernetes；6.8只有在明确变更授权、人类
+Approval和fresh READY全部成立后才执行真实目标变更。
 
 ### 6.1 生成 VM start Plan
 
@@ -619,7 +659,10 @@ jq '.data | {
 
 ### 6.4 运行只读 Preflight
 
-Preflight 始终是只读操作。对没有 Approval 的 Plan、存在任何 drift 的 Plan，或不在执行范围内的 lifecycle Plan，它通常返回 exit 3；对已批准且完全符合执行边界的普通Worker R1 `vm.start`或R2 `vm.stop` / `vm.restart`（限 `k8s-3..k8s-8`）才可能返回 exit 0 / `READY`。脚本必须解析业务结果，不要把单一退出码误作所有情形的同义词：
+Preflight始终是只读操作。对没有Approval、存在drift或不在执行范围内的Plan，它通常返回
+exit 3；对已批准且完全符合执行边界的普通Worker R1 `vm.start`、R2 `vm.stop`/`vm.restart`
+（限`k8s-3..k8s-8`）、固定cluster、连续尾Worker node add/remove或独立node recovery Plan，
+才可能返回exit 0/`READY`。脚本必须解析业务结果，不要把单一退出码误作所有情形的同义词：
 
 ```bash
 set +e
@@ -684,7 +727,7 @@ CLI 会在控制 TTY 中显示 Plan、action、target、risk、scope 和过期�
 4. 重新运行只读 Preflight 并复核 Plan；
 5. 原子创建唯一 Approval。
 
-当前可审批范围只有普通Worker R1 `vm.start`，以及普通Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`。对lifecycle Plan，审批前应确认维护窗口、drain影响和回滚/人工恢复责任；`k8s-1`和R3 `k8s-2`不能通过审批。
+当前可审批范围包括普通 Worker R1 `vm.start`、`k8s-3..k8s-8` 的 R2 `vm.stop` / `vm.restart`、固定拓扑 cluster deploy/destroy/start/stop/restart、单个尾部 Worker node add/remove，以及符合终态证据约束的 node recovery Plan。审批前必须按 action 检查维护窗口、drain/停机影响和人工恢复责任；`k8s-1`、服务节点 `k8s-2` 的单 VM lifecycle，以及非尾部或漂移目标不能通过审批。
 
 以下做法均不支持：
 
@@ -747,7 +790,7 @@ upmctl approval revoke "$APPROVAL_ID" \
 
 CLI 会要求输入撤销原因和随机 challenge。撤销成功后，原 Approval 保持不可变，查询状态变为 `REVOKED`。
 
-### 6.8 Apply 与 Operation（受支持的普通 Worker）
+### 6.8 Apply 与 Operation（受支持的固定工作流）
 
 当且仅当用户明确要求变更、Approval 为 `APPROVED`、fresh Preflight 为 `READY` 时，才运行：
 
@@ -756,7 +799,7 @@ upmctl apply --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json \
   | tee /tmp/upmctl-apply.json
 ```
 
-Apply 不接受 node、provider、force、provision、reason、challenge 或底层命令参数。它在锁内重新验证 Plan basis，创建不可变 Operation/Claim 后才调用固定命令。R1 `vm.start`固定使用 `vagrant up NODE --provider=libvirt --no-provision`；R2 lifecycle仅限普通Worker `k8s-3..k8s-8`，stop严格执行 `cordon -> drain -> halt`，restart严格执行 `cordon -> drain -> halt -> start -> 验证健康和新boot ID -> uncordon`。检查返回的 `data.operation.operationId` 和 `data.operation.status`；不要仅用 exit 0 判断历史 Operation 成功。
+Apply 不接受 node、provider、force、provision、reason、challenge 或底层命令参数。它在锁内重新验证 Plan basis，创建不可变 Operation/Claim 后才调用固定命令。R1 `vm.start`固定使用 `vagrant up NODE --provider=libvirt --no-provision`；R2 lifecycle仅限普通Worker `k8s-3..k8s-8`，stop严格执行 `cordon -> drain -> halt`，restart严格执行 `cordon -> drain -> halt -> start -> 验证健康和新boot ID -> uncordon`。固定cluster和连续尾Worker node add/remove只进入各自封闭的Vagrant/Kubespray/kubectl工作流。`recover-add`/`recover-remove`必须来自旧终态PARTIAL/INTERRUPTED node Operation的新Plan和新Approval：前者只清理已证明的partial tail add，后者只修复VM/Node已缺失后的allowlist topology publication；两者都不是旧Operation resume。检查返回的 `data.operation.operationId` 和 `data.operation.status`；不要仅用 exit 0 判断历史 Operation 成功。
 
 ```bash
 OPERATION_ID=$(jq -r '.data.operation.operationId' /tmp/upmctl-apply.json)
@@ -764,6 +807,30 @@ upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json
 ```
 
 `PARTIAL` 或 `INTERRUPTED` 绝不是成功。不要重复 Apply、不要直接运行 Vagrant/virsh/kubectl。普通Worker lifecycle、node和environment Operation会保留现场且不支持 `operation resume`；固定 cluster start/stop/restart 只有在 durable step receipt、fresh identity/topology observation和同一环境fencing都成立时才可通过 action-specific `operation resume`继续，未知回执、漂移或不完整观察必须停止，不得猜测、重放或自动补偿任一步骤。`operation cancel`只在第一个 `STEP_RUNNING` 前可用；Skill 不得自动调用cancel/resume。
+
+#### 普通 node.remove publication 崩溃后的唯一例外
+
+若同一普通`node.remove`已经保存成功的VM destroy receipt，且进程仅在
+inventory、`config.rb`、typed EnvironmentConfig、`state.json`四文件的本地
+publication期间退出，管理员可以再次执行**同一个**已Claim的Apply：
+
+```bash
+upmctl apply --plan-id "$PLAN_ID" --workspace "$WORKSPACE" --output json \
+  --request-id node-remove-publication-continuation-001 \
+  --log-file "$LOG_FILE"
+```
+
+这不是 `operation resume`，也不能用于任意`RUNNING`、`PARTIAL`或
+`INTERRUPTED` Operation。CLI会自行验证同一Plan、Approval、Claim、Operation、
+target、fencing、manifest和四份文件摘要；只有精确匹配时才进行本地收敛、fresh只读
+三源缺失验证和缺失journal suffix。它不会创建新Plan/Approval/Claim/Operation，
+也不会重放Vagrant、Kubespray、Ansible或kubectl mutation。不要再次grant、不生成新
+Plan、不手工编辑`.upmctl/publications`或journal。
+
+若返回`UPMCTL_PENDING_NODE_REMOVE_PUBLICATION_INVALID`、
+`UPMCTL_RECOVERY_PUBLICATION_POSTCONDITION_FAILED`或`UPMCTL_ENVIRONMENT_DRIFT`，
+立即停止重试，保存错误envelope、Operation ID、requestId和文件元数据后按故障排除
+手册升级；这些错误不是允许直接执行VM destroy的提示。
 
 ### 6.9 Lifecycle 执行证据与终态边界
 
@@ -791,7 +858,7 @@ capabilities -> context discover -> config validate/status
 -> capability-gated apply -> verify -> report
 ```
 
-Skill不把自己作为lifecycle执行授权者。Skill不得自动grant/revoke、cancel/resume或模拟TTY；人类必须先在本机控制TTY中完成Approval。之后只有用户明确请求执行、fresh Preflight为`READY`且目标属于受支持普通Worker、固定cluster或尾部node workflow时，Skill才可通过`upmctl apply --plan-id`调用已开放的受控工作流，并立即读取Operation证据。对`k8s-1`/R3 `k8s-2`单节点、范围外、漂移或不安全Plan，Skill只解释拒绝/Plan-only边界并报告没有发生目标环境变更；真实破坏性E2E仍须由维护窗口和人类工程师负责。
+Skill不把自己作为lifecycle执行授权者。Skill不得自动grant/revoke、cancel/resume或模拟TTY；人类必须先在本机控制TTY中完成Approval。之后只有用户明确请求执行、fresh Preflight为`READY`且目标属于受支持普通Worker、固定cluster、尾部node或显式请求的独立node recovery workflow时，Skill才可通过`upmctl apply --plan-id`调用已开放的受控工作流，并立即读取Operation证据。对`k8s-1`/R3 `k8s-2`单节点、范围外、漂移或不安全Plan，Skill只解释拒绝/Plan-only边界并报告没有发生目标环境变更；真实破坏性E2E仍须由维护窗口和人类工程师负责。
 
 在明确授权的隔离开发/测试窗口内，Skill可以使用带`-tags upmctl_test`的候选制品执行上述`approval grant --test-auto`例外；必须保存JSON输出、runtime日志和不可变Approval工件，且不能把该例外带入生产或普通构建。
 
@@ -799,7 +866,8 @@ Agent 可以执行：
 
 - `version`、`capabilities`；
 - context、config、status 和 VM 只读观察；
-- `plan vm start|stop|restart`、`plan get`、`plan validate`；
+- `plan vm start|stop|restart`、`plan cluster deploy|destroy|start|stop|restart`、
+  `plan node add|remove`、显式请求的`plan node recover-add|recover-remove`，以及`plan get/validate`；
 - `preflight`；
 - `approval get/list`、`operation get`；
 - 在上述人类Approval、fresh `READY`和用户明确执行请求均满足时，调用严格的`apply --plan-id`；

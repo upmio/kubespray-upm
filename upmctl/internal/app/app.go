@@ -29,6 +29,7 @@ import (
 	upminventory "github.com/upmio/kubespray-upm/upmctl/internal/inventory"
 	"github.com/upmio/kubespray-upm/upmctl/internal/managedenv"
 	"github.com/upmio/kubespray-upm/upmctl/internal/nodehealth"
+	"github.com/upmio/kubespray-upm/upmctl/internal/noderecovery"
 	"github.com/upmio/kubespray-upm/upmctl/internal/operation"
 	upmplan "github.com/upmio/kubespray-upm/upmctl/internal/plan"
 	"github.com/upmio/kubespray-upm/upmctl/internal/readiness"
@@ -461,6 +462,9 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 		current.ObservedStateDigest = recoveryRuntime.Digest
 		current.ObservedStateStatus = readiness.StateValid
 		current.ObservedStateSafe = nodeRemoveRecoveryObservationSafe(recoveryRuntime, candidate)
+		if proofErr := verifyNodeRemoveRecoveryDestroyProof(recoveryRuntime.Deployment.Workspace, candidate.EnvironmentID, candidate.Target.Name, candidate.RecoveryOfOperationID, recoveryRuntime.Observed, recoveryRuntime.Digest, clock().UTC()); proofErr != nil {
+			return readiness.PreflightResult{}, proofErr
+		}
 		clusterState = clusterPreflightState(recoveryRuntime.Deployment.Workspace, recoveryRuntime.Config, candidate, recoveryRuntime.Observed)
 	} else if deployment.Managed && deployment.Trust == upmcontext.TrustManagedValid && validation.Safe && validation.Valid && validation.Complete {
 		// Use the Application Service observation seam. Production initializes it
@@ -480,6 +484,11 @@ func (s *Service) PreflightPlan(ctx context.Context, cwd, workspace, planID stri
 		current.ObservedStateDigest = observedDigest
 		current.ObservedStateStatus = readiness.StateValid
 		current.ObservedStateSafe = observedStateSafe(observed)
+		if candidate.Action == upmplan.ActionNodeAddRecovery && nodeAddRecoveryPlanNeedsKubespray(candidate) {
+			if recoveryErr := s.verifyNodeAddRecoveryDisruptionDigest(ctx, environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed, Digest: observedDigest}, candidate.Target.Name, candidate.Basis.DisruptionDigest); recoveryErr != nil {
+				return readiness.PreflightResult{}, recoveryErr
+			}
+		}
 		if candidate.Action == upmplan.ActionClusterDestroy && failedDeployResidualDestroySafe(environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed}) {
 			// See failedDeployResidualDestroySafe: a complete live
 			// Vagrant/libvirt identity proof is sufficient for the one fixed
@@ -1138,7 +1147,24 @@ func (s *Service) PlanNodeAddRecovery(ctx context.Context, cwd, workspace, node,
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_MANAGED_STATE_INVALID", Message: err.Error(), Remediation: "repair the bound Managed Environment identity", ExitCode: 3}
 	}
-	input := upmplan.EnvironmentMutationInput{EnvironmentID: deployment.EnvironmentID, ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest, ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: observed, NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Node: node, Now: now, TTL: upmplan.DefaultTTL, RecoveryNeedsKubespray: recoveryNeedsKubespray}
+	binding, bindErr := upmtopology.Bind(inventoryResult)
+	if bindErr != nil {
+		return upmplan.Plan{}, &Error{Code: "UPMCTL_CLUSTER_TOPOLOGY_INVALID", Message: bindErr.Error(), Remediation: "restore the fixed Kubespray inventory before planning recovery", ExitCode: 3}
+	}
+	runtime := environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed, Digest: observedDigest, Inventory: inventoryResult, Topology: binding}
+	var recoveryMaintenance *upmplan.MaintenanceEvidence
+	if recoveryNeedsKubespray {
+		safety, disruptionErr := s.observeNodeAddRecoveryDisruption(ctx, runtime, node)
+		if disruptionErr != nil {
+			return upmplan.Plan{}, disruptionErr
+		}
+		evidence, evidenceErr := upmplan.NewMaintenanceEvidence(binding, safety)
+		if evidenceErr != nil {
+			return upmplan.Plan{}, &Error{Code: "UPMCTL_RECOVERY_DISRUPTION_UNSAFE", Message: evidenceErr.Error(), Remediation: "resolve workload, PDB, storage, attachment, or capacity blockers before planning recovery", ExitCode: 3}
+		}
+		recoveryMaintenance = &evidence
+	}
+	input := upmplan.EnvironmentMutationInput{EnvironmentID: deployment.EnvironmentID, ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest, ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: observed, NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Node: node, Now: now, TTL: upmplan.DefaultTTL, RecoveryNeedsKubespray: recoveryNeedsKubespray, RecoveryMaintenance: recoveryMaintenance}
 	created, err := upmplan.NewNodeAddRecovery(input, operationID)
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_FAILED", Message: err.Error(), Remediation: "use the exact interrupted node.add Operation ID and current tail worker", ExitCode: 70}
@@ -1146,11 +1172,7 @@ func (s *Service) PlanNodeAddRecovery(ctx context.Context, cwd, workspace, node,
 	if appErr := bindPlanEnvironmentConfig(deployment, &created); appErr != nil {
 		return upmplan.Plan{}, appErr
 	}
-	binding, bindErr := upmtopology.Bind(inventoryResult)
-	if bindErr != nil {
-		return upmplan.Plan{}, &Error{Code: "UPMCTL_CLUSTER_TOPOLOGY_INVALID", Message: bindErr.Error(), Remediation: "restore the fixed Kubespray inventory before planning recovery", ExitCode: 3}
-	}
-	if err := s.verifyNodeAddRecoveryAdmission(deployment, created, environmentRuntime{Deployment: deployment, Config: validation.Config, Observed: observed, Digest: observedDigest, Inventory: inventoryResult, Topology: binding}); err != nil {
+	if err := s.verifyNodeAddRecoveryAdmission(deployment, created, runtime); err != nil {
 		return upmplan.Plan{}, err
 	}
 	if _, err := upmplan.NewStore(deployment.Workspace).Save(created); err != nil {
@@ -1204,13 +1226,8 @@ func (s *Service) PlanNodeRemoveRecovery(ctx context.Context, cwd, workspace, no
 	if err != nil {
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_MANAGED_STATE_INVALID", Message: err.Error(), Remediation: "inspect the Managed State file before recovery", ExitCode: 3}
 	}
-	old, err := operation.NewStore(raw.Workspace).Inspect(operationID, now.UTC())
-	if err != nil || old.Operation.Action != upmplan.ActionNodeRemove || old.Operation.EnvironmentBinding.EnvironmentID != state.EnvironmentID || old.Operation.Target.Name != node || (old.Status != "PARTIAL" && old.Status != "INTERRUPTED") {
-		message := "recovery must reference a terminal partial/interrupted node.remove Operation for the same target and environment"
-		if err != nil {
-			message = err.Error()
-		}
-		return upmplan.Plan{}, &Error{Code: "UPMCTL_RECOVERY_OPERATION_INVALID", Message: message, Remediation: "use the exact interrupted node.remove Operation ID", ExitCode: 3}
+	if proofErr := verifyNodeRemoveRecoveryDestroyProof(raw.Workspace, state.EnvironmentID, node, operationID, observed, observedDigest, now.UTC()); proofErr != nil {
+		return upmplan.Plan{}, proofErr
 	}
 	input := upmplan.EnvironmentMutationInput{EnvironmentID: state.EnvironmentID, ConfigDigest: validation.Digest, ManagedStateDigest: managedDigest, ObservedStateDigest: observedDigest, InventoryDigest: inventoryResult.SemanticDigest, Observed: observed, NodeCount: validation.Config.NodeCount, Prefix: validation.Config.Prefix, Node: node, Now: now, TTL: upmplan.DefaultTTL}
 	created, err := upmplan.NewNodeRemoveRecovery(input, operationID)
@@ -1228,6 +1245,50 @@ func (s *Service) PlanNodeRemoveRecovery(ctx context.Context, cwd, workspace, no
 		return upmplan.Plan{}, &Error{Code: "UPMCTL_PLAN_STORE_FAILED", Message: err.Error(), Remediation: "inspect the private .upmctl/plans control-state directory", ExitCode: 4}
 	}
 	return created, nil
+}
+
+func verifyNodeRemoveRecoveryDestroyProof(workspace, environmentID, node, operationID string, observed vm.List, observedDigest string, checkedAt time.Time) *Error {
+	old, err := operation.NewStore(workspace).Inspect(operationID, checkedAt.UTC())
+	if err != nil {
+		return &Error{Code: "UPMCTL_RECOVERY_OPERATION_INVALID", Message: err.Error(), Remediation: "use the exact interrupted node.remove Operation ID", ExitCode: 3}
+	}
+	artifact, err := admission.NewStore(workspace).Read(old.Operation.PlanBinding.PlanID)
+	if err != nil || artifact.Claim == nil {
+		return &Error{Code: "UPMCTL_RECOVERY_DESTROY_PROOF_INVALID", Message: "the old Operation has no readable integrity-valid PlanClaim artifact", Details: map[string]any{"proofCode": noderecovery.ProofCodeClaimInvalid}, Remediation: "restore the exact immutable admissions/<planId>.json Claim artifact; do not reconstruct or bypass it", ExitCode: 3}
+	}
+	absenceTarget := operation.TargetObservation{Name: node, Health: "MISSING", VagrantState: "not_created", LibvirtState: "not_created", SSHState: "not-applicable", KubernetesState: "missing"}
+	if machine, found := findMachine(observed, node); found {
+		payload := observationPayload("RECOVERY_PROOF", machine, observedDigest, true, nil, nil, checkedAt.UTC())
+		absenceTarget = payload.Target
+		if machine.Identity.LibvirtUUID == "" {
+			absenceTarget.LibvirtUUID = nil
+		}
+		if machine.Identity.KubernetesNodeUID == "" {
+			absenceTarget.KubernetesNodeUID = nil
+		}
+		if machine.Network.InternalIP == "" {
+			absenceTarget.InternalIP = nil
+		}
+		if !machine.Kubernetes.Present {
+			absenceTarget.NodeReady = nil
+		}
+	}
+	_, proofErr := noderecovery.ProveNodeRemoveDestroy(noderecovery.DestroyProofInput{
+		Operation: old.Operation, Journal: old.Journal.Entries, Claim: *artifact.Claim, EnvironmentID: environmentID, Target: node,
+		FreshAbsence: noderecovery.FreshAbsence{
+			ObservedAt: checkedAt.UTC(), ObservationComplete: observed.Sources.Vagrant == "observed" && observed.Sources.Libvirt == "observed" && observed.Sources.KubernetesAPI == "reachable", Target: absenceTarget,
+		},
+		CheckedAt: checkedAt.UTC(),
+	})
+	if proofErr == nil {
+		return nil
+	}
+	details := map[string]any{}
+	var typed *noderecovery.ProofError
+	if errors.As(proofErr, &typed) {
+		details["proofCode"] = typed.Code
+	}
+	return &Error{Code: "UPMCTL_RECOVERY_DESTROY_PROOF_INVALID", Message: proofErr.Error(), Details: details, Remediation: "use only the exact node.remove Operation whose journal proves a successful VM destroy receipt and fresh three-source absence", ExitCode: 3}
 }
 
 // nodeAddRecoveryNeedsKubespray derives the cleanup shape from immutable

@@ -19,6 +19,56 @@ type Store struct {
 
 func NewStore(workspace string) *Store { return &Store{workspace: workspace} }
 
+// PreparedReplacement is a read-only, exact rendering of a Managed State
+// transition. It is consumed by the node-recovery publication transaction so
+// state.json can remain the final artifact in a crash-safe roll-forward.
+type PreparedReplacement struct {
+	Path   string
+	Mode   os.FileMode
+	Before []byte
+	After  []byte
+}
+
+// PrepareReplace performs the same identity, semantic-CAS and validation
+// checks as Replace, but does not publish anything.
+func (s *Store) PrepareReplace(expected, next State) (PreparedReplacement, error) {
+	root, err := realWorkspace(s.workspace)
+	if err != nil {
+		return PreparedReplacement{}, failure(FailureStoreUnsafe, "%v", err)
+	}
+	if expected.Workspace != root || next.Workspace != root {
+		return PreparedReplacement{}, failure(FailureStoreUnsafe, "managed state workspace does not match canonical workspace")
+	}
+	if err := expected.Validate(); err != nil {
+		return PreparedReplacement{}, failure(FailureStoreUnsafe, "expected managed state is invalid: %v", err)
+	}
+	if err := next.Validate(); err != nil {
+		return PreparedReplacement{}, failure(FailureStoreUnsafe, "next managed state is invalid: %v", err)
+	}
+	expectedContents, err := canonicalState(expected)
+	if err != nil {
+		return PreparedReplacement{}, err
+	}
+	after, err := encodeState(next)
+	if err != nil {
+		return PreparedReplacement{}, err
+	}
+	path := filepath.Join(root, ".upmctl", "state.json")
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return PreparedReplacement{}, failure(FailureStoreUnsafe, "managed state destination is unsafe")
+	}
+	before, err := readStateFile(path)
+	if err != nil {
+		return PreparedReplacement{}, failure(FailureStateExists, "managed state changed since admission")
+	}
+	currentContents, err := canonicalStateBytes(before, root)
+	if err != nil || !bytes.Equal(currentContents, expectedContents) {
+		return PreparedReplacement{}, failure(FailureStateExists, "managed state changed since admission")
+	}
+	return PreparedReplacement{Path: path, Mode: info.Mode().Perm(), Before: before, After: after}, nil
+}
+
 // Save atomically publishes .upmctl/state.json without replacing any existing
 // state. The only persistent write is the managed identity itself.
 func (s *Store) Save(state State) (string, error) {

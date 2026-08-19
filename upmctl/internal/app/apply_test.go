@@ -261,7 +261,10 @@ func TestApplyPlanSamePlanThirtyTwoConcurrentCallsMutateOnce(t *testing.T) {
 			ApplyRequest{RequestID: "req-concurrent-00", CLIVersion: "0.1.0-test"}, fixedClock(now))
 		outcomes <- outcome{result: result, err: appErr}
 	}()
-	waitContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The race detector serializes substantially more filesystem and journal
+	// work than an ordinary run. Keep the assertion bounded without turning a
+	// loaded full-suite run into a false concurrency failure.
+	waitContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := blocker.WaitStarted(waitContext); err != nil {
 		t.Fatal(err)

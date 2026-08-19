@@ -12,7 +12,8 @@
 - 由本机控制 TTY 上的人类创建或撤销受支持普通Worker R1 `vm.start`及R2 `vm.stop`/`vm.restart`的Approval，及只读查询Approval；
 - 对受支持普通Worker `k8s-3..k8s-8`执行固定的R1 `vm.start`或R2 lifecycle Apply：stop为`cordon -> drain -> halt`，restart在此前三步后执行`start -> health/new boot ID verification -> uncordon`；
 - 对固定拓扑执行 R3 `cluster.deploy/destroy/start/stop/restart`，以及对连续尾部普通 Worker 执行 R2 `node.add/remove`；这些动作均必须经过 Plan、fresh Preflight、Approval、Claim 和 Operation；
-- 读取Operation；cancel只阻止未开始步骤，观察式resume适用于`vm.start`和固定cluster start/stop/restart的receipt-bound恢复；普通Worker vm.stop/vm.restart、node及environment Operation不支持resume。
+- 对终态`PARTIAL`/`INTERRUPTED` node Operation，仅可使用显式R2 `plan node recover-add|recover-remove --operation-id`生成独立恢复Plan；它仍需新的人工Approval、fresh READY、Claim和Operation，绝不是旧Operation resume或底层命令重放；
+- 读取Operation；cancel只阻止未开始步骤，观察式resume适用于`vm.start`和固定cluster start/stop/restart的receipt-bound恢复；普通Worker vm.stop/vm.restart、node及environment Operation不支持resume。唯一内部例外是已Claim普通`node.remove`成功destroy receipt后的四文件publication崩溃续接：管理员只能重复同一Apply，CLI只收敛allowlist本地文件和缺失journal/只读verify，不重放外部mutation、不创建新授权工件。
 
 当前版本明确不支持 Addon 安装/升级/卸载、MCP 写操作、通用 VM create/destroy、直接 `vm start/stop/restart/ssh` 和任意 provider/命令参数透传。可执行 lifecycle 范围严格限定为受管 libvirt 普通 Worker `k8s-3..k8s-8`、固定拓扑 cluster workflow 和连续尾 Worker node workflow：`k8s-1` 单节点 lifecycle 始终拒绝，R3 `k8s-2`、范围外、漂移或不安全 Plan 保持 `BLOCKED` / `UPMCTL_PLAN_ONLY_CAPABILITY`，且不产生目标环境副作用。
 
@@ -88,6 +89,9 @@ tarball 解包后必须在唯一顶层目录中包含`upmctl`、`install.sh`、`
 bootstrap companion 必须包含`libvirt_kubespray_setup.sh`、`upm_setup.sh`、
 `Vagrantfile`、NAT/Bridge模板、README、随包回归入口、独立`release-manifest.json`和内部
 `SHA256SUMS`。两个Linux amd64 archive必须绑定同一版本和Git commit。
+运行随包 `libvirt_kubespray_setup.sh` 时，clone/update 的工作区只提供 Kubespray 基础
+代码；生成配置所用的网络模板、工作区 `Vagrantfile` 和工作区 `upm_setup.sh` 必须来自
+已经校验的 companion 解包目录，不能从远端分支中的同名文件取代它们。
 
 先把 tarball 和 `SHA256SUMS` 放在一个空目录中，并验证下载结果：
 
@@ -101,6 +105,28 @@ grep "  ${BOOTSTRAP_ARCHIVE}$" SHA256SUMS | sha256sum -c -
 tar -tzf "${ARCHIVE}"
 tar -tzf "${BOOTSTRAP_ARCHIVE}"
 ```
+
+bootstrap companion 的完整脚本必须由将来拥有工作区的非 root 运维用户从控制 TTY
+运行。脚本会对包安装、SELinux、系统服务和 libvirt 网络使用 `sudo`，但不会把用户级
+Vagrant、pyenv、Kubeconfig 或工作区切换到 root。不要运行 `sudo
+./libvirt_kubespray_setup.sh`，也不要配置永久 `NOPASSWD: ALL`。`-y` 只处理配置确认，
+不表示 sudo 可以脱离 TTY：
+
+```bash
+BOOTSTRAP_STAGE="$(mktemp -d)"
+tar -xzf "${BOOTSTRAP_ARCHIVE}" -C "${BOOTSTRAP_STAGE}"
+BOOTSTRAP_ROOT="${BOOTSTRAP_STAGE}/kubespray-upm-bootstrap_${VERSION}_linux_amd64"
+(cd "${BOOTSTRAP_ROOT}" && sha256sum -c SHA256SUMS)
+test "$(id -u)" -ne 0
+sudo -v
+cd "${BOOTSTRAP_ROOT}"
+./libvirt_kubespray_setup.sh -y -n nat -p calico
+```
+
+远程执行时应直接 SSH 到该运维用户并显式分配 TTY。若组织要求无人值守，只能使用经过
+审核且限定主机 bootstrap 命令的 sudo 策略；companion 会在无 TTY 且无法 `sudo -n`
+时于任何宿主机变更前明确失败。bootstrap 完成后，日常 `upmctl` 必须继续由同一非 root
+用户运行。
 
 以下任一情况必须停止安装：
 
@@ -238,6 +264,37 @@ CLI会在TTY展示canonical workspace、文件摘要和全部libvirt UUID，并�
 
 该文件以`0700/0600`权限绑定工作区绝对身份、`Vagrantfile`、`vagrant/config.rb`、存在的受支持kubeconfig摘要、VM UUID及actor/reason/typed-challenge审计证据。**不要手工创建、复制或编辑该文件。** 若Adopt拒绝，先按稳定错误码修复legacy身份问题，再由人类重新运行。
 
+Adopt只建立环境身份，不会从legacy `config.rb`猜测或生成typed配置。接管成功后，管理员必须
+评审并发布与`config.rb`兼容见证完全一致的`EnvironmentConfig`，mutation Plan才可用：
+
+```bash
+CONFIG_SOURCE=/secure/reviewed/environment-source.yaml
+TYPED_CONFIG="${WORKSPACE}/.upmctl/environment-config.json"
+
+upmctl config validate --file "${CONFIG_SOURCE}" --output json \
+  --request-id deploy-typed-config-validate-001
+
+test ! -e "${TYPED_CONFIG}"
+upmctl config init \
+  --file "${TYPED_CONFIG}" \
+  --from "${CONFIG_SOURCE}" \
+  --non-interactive \
+  --output json \
+  --request-id deploy-typed-config-init-001
+
+test "$(stat -c '%a' "${TYPED_CONFIG}")" = 600
+```
+
+SOURCE的`metadata.environmentId`必须等于Adopt的环境ID，并显式包含与`config.rb`一致的
+provider、拓扑、guest OS、时区、资源、数据盘、网络、Kubernetes版本、CNI和features；
+`subnet_split4=N`对应`nodeAddressStart=N+1`。若legacy配置的任一代理字段非空，`spec.proxy`
+必须存在且只能使用`localFile`引用，不能内联代理URL。应按安全契约预创建由root或当前操作者
+拥有、权限为`0600`的本地JSON secret文件；但v0.1.2只静态校验引用形状和legacy代理是否存在，
+不会读取该文件，`secrets=NOT_CHECKED`也不能证明值或权限有效。当前legacy代理值仍由受审阅的
+`config.rb`提供给既有脚本流程。`config init`从不覆盖已有目标；缺少typed配置时Plan返回
+`UPMCTL_ENVIRONMENT_CONFIG_REQUIRED`，与legacy不一致时返回
+`UPMCTL_ENVIRONMENT_CONFIG_MISMATCH`。不要通过手工编辑目标文件绕过评审和规范化发布。
+
 ### 5.2 二进制和上下文冒烟
 
 ```bash
@@ -261,7 +318,8 @@ tail -n 2 "${LOG_FILE}"
 - `capabilities.data.phase` 与 Release 说明一致；
 - 上下文返回的 `workspace` 是预期绝对路径，没有指向其他 checkout；
 - 完整测试要求 `trust=MANAGED_VALID`、`managed=true` 且 `environmentId` 非空；
-- 配置验证为安全、完整、有效。Legacy 只读结果不是完整验收通过。
+- legacy配置验证为安全、完整、有效，并且`${WORKSPACE}/.upmctl/environment-config.json`
+  已按5.1发布、权限为`0600`。Legacy只读结果或`MANAGED_VALID`本身都不代表mutation Plan已就绪。
 - 可选日志文件只有允许的生命周期字段，包含 `deploy-version-001` 的 `start/complete`，不包含工作区、参数值或环境数据。
 
 ### 5.3 真实环境只读验证
@@ -483,3 +541,8 @@ sudo rm /usr/local/bin/upmctl
 - 验收证据可按 `requestId` 追踪；host-safe验收必须证明未修改目标VM/Kubernetes，任何授权lifecycle E2E则必须另存Plan、Approval、Operation及前后身份/健康证据。
 
 如果测试环境只有 legacy 工作区、Release 构建信息仍为 `unknown`、真实依赖未连接、控制 TTY 未由人类验证，或只运行了 fixture/单元测试，则只能标记为“开发验证通过”，不能标记为“测试环境交付验收通过”。
+
+普通`node.remove` publication续接的单元/故障注入通过也只能证明本地协议；它不替代维护窗口内的
+真实VM/Kubernetes破坏性验证。生产或测试环境发生该窗口时，使用发布版本按用户手册重复同一已Claim
+Apply，并把Operation、requestId、manifest/marker元数据和三源只读观察作为审计证据；不要用旧脚本
+或直接Vagrant/Kubespray命令“补齐”状态。

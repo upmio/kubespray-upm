@@ -24,6 +24,88 @@ run_test() {
     tests_run=$((tests_run + 1))
 }
 
+test_rocky_libvirt_packages_use_distribution_package_names() (
+    local package
+    for package in $LIBVIRT_PACKAGES; do
+        [[ $package != "libvirt-python3" ]] || return 1
+    done
+    [[ " $LIBVIRT_PACKAGES " == *" python3-libvirt "* ]]
+)
+
+test_sudo_preflight_rejects_root_operator() (
+    local temp_root output
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    : >"$temp_root/sudo-calls"
+    export SUDO_CALLS="$temp_root/sudo-calls"
+    current_effective_uid() { printf '%s\n' 0; }
+    has_controlling_tty() { return 0; }
+    sudo() {
+        printf '%s\n' "$*" >>"$SUDO_CALLS"
+        return 0
+    }
+    error_exit() {
+        printf '%s\n' "$1"
+        exit 1
+    }
+
+    if output=$(check_sudo_privileges 2>&1); then
+        return 1
+    fi
+    [[ $output == *"non-root operator"* ]]
+    [[ ! -s $SUDO_CALLS ]]
+)
+
+test_sudo_preflight_fails_clearly_without_tty() (
+    local temp_root output
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    : >"$temp_root/sudo-calls"
+    export SUDO_CALLS="$temp_root/sudo-calls"
+    current_effective_uid() { printf '%s\n' 1000; }
+    has_controlling_tty() { return 1; }
+    sudo() {
+        printf '%s\n' "$*" >>"$SUDO_CALLS"
+        return 1
+    }
+    error_exit() {
+        printf '%s\n' "$1"
+        exit 1
+    }
+
+    if output=$(check_sudo_privileges 2>&1); then
+        return 1
+    fi
+    [[ $output == *"controlling TTY"* ]]
+    [[ $(paste -sd, "$SUDO_CALLS") == "-n true" ]]
+)
+
+test_sudo_preflight_uses_tty_credential_validation() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    : >"$temp_root/sudo-calls"
+    export SUDO_CALLS="$temp_root/sudo-calls"
+    current_effective_uid() { printf '%s\n' 1000; }
+    has_controlling_tty() { return 0; }
+    sudo() {
+        printf '%s\n' "$*" >>"$SUDO_CALLS"
+        [[ ${1:-} == "-v" ]]
+    }
+
+    check_sudo_privileges >/dev/null
+    [[ $(paste -sd, "$SUDO_CALLS") == "-n true,-v" ]]
+)
+
+test_main_runs_sudo_preflight_before_privileged_system_checks() (
+    local body before_preflight
+    body=$(declare -f main)
+    [[ $body == *"check_sudo_privileges"* ]]
+    before_preflight=${body%%check_sudo_privileges*}
+    [[ $before_preflight != *"check_system_requirements"* ]]
+    [[ $before_preflight != *"check_ntp_synchronization"* ]]
+)
+
 test_interactive_vm_network_defaults_to_nat() (
     NETWORK_TYPE=""
     NETWORK_TYPE_EXPLICIT=false
@@ -503,10 +585,10 @@ test_generated_resource_profile_round_trip() (
     local temp_root
     temp_root=$(mktemp -d)
     trap 'rm -rf "$temp_root"' EXIT
-    local nested="$temp_root/vagrant_setup_scripts/kubespray-upm/vagrant_setup_scripts/vagrant-config"
-    mkdir -p "$nested"
+    local companion_templates="$temp_root/vagrant_setup_scripts/vagrant-config"
+    mkdir -p "$companion_templates"
     cp "$SETUP_SCRIPT" "$temp_root/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
-    cp "$TEST_DIR/../vagrant-config/nat_network-config.rb" "$nested/"
+    cp "$TEST_DIR/../vagrant-config/nat_network-config.rb" "$companion_templates/"
 
     TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null
 set -euo pipefail
@@ -525,6 +607,307 @@ extract_vagrant_config_variables
 [[ $G_VM_CPUS == 6 ]]
 [[ $G_VM_MEMORY == 8192 ]]
 EOF
+)
+
+test_vagrant_config_refuses_symlink_directory_without_outside_write() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local outside="$temp_root/outside"
+    mkdir -p "$companion/vagrant-config" "$companion/kubespray-upm" "$outside"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    cp "$TEST_DIR/../vagrant-config/nat_network-config.rb" "$companion/vagrant-config/"
+    printf '%s\n' 'must survive' >"$outside/config.rb"
+    ln -s "$outside" "$companion/kubespray-upm/vagrant"
+
+    if TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+NETWORK_TYPE="nat"
+DNS_SERVER="192.168.21.2"
+HTTP_PROXY=""
+HTTPS_PROXY=""
+configure_vagrant_config
+EOF
+    then
+        return 1
+    fi
+    [[ $(<"$outside/config.rb") == "must survive" ]]
+)
+
+test_vagrant_config_refuses_symlink_companion_template() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    mkdir -p "$companion/vagrant-config" "$companion/kubespray-upm"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    ln -s "$TEST_DIR/../vagrant-config/nat_network-config.rb" "$companion/vagrant-config/nat_network-config.rb"
+
+    if TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+NETWORK_TYPE="nat"
+DNS_SERVER="192.168.21.2"
+HTTP_PROXY=""
+HTTPS_PROXY=""
+configure_vagrant_config
+EOF
+    then
+        return 1
+    fi
+    [[ ! -e $companion/kubespray-upm/vagrant/config.rb ]]
+)
+
+test_vagrant_config_refuses_symlink_target_without_outside_write() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local checkout_config="$companion/kubespray-upm/vagrant"
+    local outside="$temp_root/outside-config.rb"
+    mkdir -p "$companion/vagrant-config" "$checkout_config"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    cp "$TEST_DIR/../vagrant-config/nat_network-config.rb" "$companion/vagrant-config/"
+    printf '%s\n' 'must survive' >"$outside"
+    ln -s "$outside" "$checkout_config/config.rb"
+
+    if TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+NETWORK_TYPE="nat"
+DNS_SERVER="192.168.21.2"
+HTTP_PROXY=""
+HTTPS_PROXY=""
+configure_vagrant_config
+EOF
+    then
+        return 1
+    fi
+    [[ $(<"$outside") == "must survive" ]]
+    [[ -L $checkout_config/config.rb ]]
+)
+
+test_vagrant_config_refuses_symlink_temporary_target_without_outside_write() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local checkout_config="$companion/kubespray-upm/vagrant"
+    local outside="$temp_root/outside-temp"
+    mkdir -p "$companion/vagrant-config" "$checkout_config"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    cp "$TEST_DIR/../vagrant-config/nat_network-config.rb" "$companion/vagrant-config/"
+    printf '%s\n' 'must survive' >"$outside"
+    ln -s "$outside" "$checkout_config/config.rb.tmp"
+
+    if TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+NETWORK_TYPE="nat"
+DNS_SERVER="192.168.21.2"
+HTTP_PROXY=""
+HTTPS_PROXY=""
+configure_vagrant_config
+EOF
+    then
+        return 1
+    fi
+    [[ $(<"$outside") == "must survive" ]]
+    [[ -L $checkout_config/config.rb.tmp ]]
+)
+
+test_project_setup_installs_companion_deployment_assets() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local checkout="$companion/kubespray-upm"
+    mkdir -p "$checkout/vagrant_setup_scripts"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    printf '%s\n' 'packaged Vagrantfile' >"$companion/Vagrantfile"
+    printf '%s\n' 'packaged upm setup' >"$companion/upm_setup.sh"
+    printf '%s\n' 'remote Vagrantfile' >"$checkout/vagrant_setup_scripts/Vagrantfile"
+    printf '%s\n' 'remote upm setup' >"$checkout/vagrant_setup_scripts/upm_setup.sh"
+
+    TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+git() { return 0; }
+pyenv() { return 0; }
+setup_virtual_environment() { return 0; }
+configure_vagrant_config() { return 0; }
+setup_kubespray_project
+cmp "$SCRIPT_DIR/Vagrantfile" "$KUBESPRAY_DIR/Vagrantfile"
+cmp "$SCRIPT_DIR/upm_setup.sh" "$KUBESPRAY_DIR/vagrant_setup_scripts/upm_setup.sh"
+EOF
+)
+
+test_project_setup_fails_closed_on_asset_content_readback_mismatch() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local checkout="$companion/kubespray-upm"
+    mkdir -p "$checkout/vagrant_setup_scripts"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    printf '%s\n' 'packaged Vagrantfile' >"$companion/Vagrantfile"
+    printf '%s\n' 'packaged upm setup' >"$companion/upm_setup.sh"
+
+    if TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+git() { return 0; }
+pyenv() { return 0; }
+setup_virtual_environment() { return 0; }
+configure_vagrant_config() { return 0; }
+cp() {
+    command cp "$@"
+    if [[ ${2:-} == "$VAGRANTFILE_PATH" ]]; then
+        printf '%s\n' 'corrupted after copy' >"$VAGRANTFILE_PATH"
+    fi
+    return 0
+}
+setup_kubespray_project
+EOF
+    then
+        return 1
+    fi
+)
+
+test_project_setup_fails_closed_on_asset_mode_readback_mismatch() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local checkout="$companion/kubespray-upm"
+    mkdir -p "$checkout/vagrant_setup_scripts"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    printf '%s\n' 'packaged Vagrantfile' >"$companion/Vagrantfile"
+    printf '%s\n' 'packaged upm setup' >"$companion/upm_setup.sh"
+
+    if TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+git() { return 0; }
+pyenv() { return 0; }
+setup_virtual_environment() { return 0; }
+configure_vagrant_config() { return 0; }
+chmod() { return 0; }
+setup_kubespray_project
+EOF
+    then
+        return 1
+    fi
+)
+
+test_project_setup_refuses_symlink_checkout_without_outside_write() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local outside="$temp_root/outside-checkout"
+    mkdir -p "$companion" "$outside/vagrant_setup_scripts"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    printf '%s\n' 'packaged Vagrantfile' >"$companion/Vagrantfile"
+    printf '%s\n' 'packaged upm setup' >"$companion/upm_setup.sh"
+    printf '%s\n' 'must survive Vagrantfile' >"$outside/Vagrantfile"
+    printf '%s\n' 'must survive upm setup' >"$outside/vagrant_setup_scripts/upm_setup.sh"
+    ln -s "$outside" "$companion/kubespray-upm"
+
+    if TEST_ROOT="$temp_root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+git() { return 0; }
+pyenv() { return 0; }
+setup_virtual_environment() { return 0; }
+configure_vagrant_config() { return 0; }
+setup_kubespray_project
+EOF
+    then
+        return 1
+    fi
+    [[ $(<"$outside/Vagrantfile") == "must survive Vagrantfile" ]]
+    [[ $(<"$outside/vagrant_setup_scripts/upm_setup.sh") == "must survive upm setup" ]]
+)
+
+test_project_setup_revalidates_first_clone_workspace() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    local companion="$temp_root/vagrant_setup_scripts"
+    local outside="$temp_root/outside-checkout"
+    mkdir -p "$companion" "$outside/vagrant_setup_scripts"
+    cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+    printf '%s\n' 'packaged Vagrantfile' >"$companion/Vagrantfile"
+    printf '%s\n' 'packaged upm setup' >"$companion/upm_setup.sh"
+    printf '%s\n' 'must survive Vagrantfile' >"$outside/Vagrantfile"
+    printf '%s\n' 'must survive upm setup' >"$outside/vagrant_setup_scripts/upm_setup.sh"
+
+    if TEST_ROOT="$temp_root" OUTSIDE="$outside" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+git() {
+    if [[ ${1:-} == clone ]]; then
+        ln -s "$OUTSIDE" "$KUBESPRAY_DIR"
+    fi
+    return 0
+}
+pyenv() { return 0; }
+setup_virtual_environment() { return 0; }
+configure_vagrant_config() { return 0; }
+setup_kubespray_project
+EOF
+    then
+        return 1
+    fi
+    [[ $(<"$outside/Vagrantfile") == "must survive Vagrantfile" ]]
+    [[ $(<"$outside/vagrant_setup_scripts/upm_setup.sh") == "must survive upm setup" ]]
+)
+
+test_project_setup_refuses_non_regular_deployment_targets() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'chmod -R u+rwx "$temp_root" 2>/dev/null || true; rm -rf "$temp_root"' EXIT
+    local scenario
+    for scenario in Vagrantfile upm_setup; do
+        local root="$temp_root/$scenario"
+        local companion="$root/vagrant_setup_scripts"
+        local checkout="$companion/kubespray-upm"
+        mkdir -p "$checkout/vagrant_setup_scripts"
+        cp "$SETUP_SCRIPT" "$companion/libvirt_kubespray_setup.sh"
+        printf '%s\n' 'packaged Vagrantfile' >"$companion/Vagrantfile"
+        printf '%s\n' 'packaged upm setup' >"$companion/upm_setup.sh"
+        if [[ $scenario == Vagrantfile ]]; then
+            mkdir "$checkout/Vagrantfile"
+        else
+            mkdir "$checkout/vagrant_setup_scripts/upm_setup.sh"
+        fi
+
+        if TEST_ROOT="$root" bash <<'EOF' >/dev/null 2>&1
+set -euo pipefail
+source "$TEST_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+git() { return 0; }
+pyenv() { return 0; }
+setup_virtual_environment() { return 0; }
+configure_vagrant_config() { return 0; }
+setup_kubespray_project
+EOF
+        then
+            return 1
+        fi
+    done
 )
 
 test_existing_cluster_resource_config_is_preserved() (
@@ -982,6 +1365,11 @@ test_python_environment_stops_after_python_install_retry_limit() (
     [[ $(paste -sd, "$temp_root/sleeps") == 5,10 ]]
 )
 
+run_test "Rocky libvirt dependencies use valid distribution package names" test_rocky_libvirt_packages_use_distribution_package_names
+run_test "bootstrap refuses a root operator before sudo use" test_sudo_preflight_rejects_root_operator
+run_test "bootstrap explains passworded sudo needs a controlling TTY" test_sudo_preflight_fails_clearly_without_tty
+run_test "bootstrap validates sudo credentials through the controlling TTY" test_sudo_preflight_uses_tty_credential_validation
+run_test "bootstrap checks sudo before privileged system checks" test_main_runs_sudo_preflight_before_privileged_system_checks
 run_test "interactive VM network defaults to NAT" test_interactive_vm_network_defaults_to_nat
 run_test "interactive VM network can select Bridge" test_interactive_vm_network_can_select_bridge
 run_test "-y uses safe NAT default" test_auto_confirm_uses_safe_vm_network_default
@@ -1009,6 +1397,16 @@ run_test "insufficient memory fails before VM creation" test_resource_plan_rejec
 run_test "excessive CPU overcommit fails before VM creation" test_resource_plan_rejects_excessive_cpu
 run_test "NAT and Bridge templates use the same worker resources" test_resource_templates_are_consistent
 run_test "generated worker resources round-trip through config.rb" test_generated_resource_profile_round_trip
+run_test "Vagrant config refuses symlink directory without outside write" test_vagrant_config_refuses_symlink_directory_without_outside_write
+run_test "Vagrant config refuses symlink companion template" test_vagrant_config_refuses_symlink_companion_template
+run_test "Vagrant config refuses symlink target without outside write" test_vagrant_config_refuses_symlink_target_without_outside_write
+run_test "Vagrant config refuses symlink temporary target without outside write" test_vagrant_config_refuses_symlink_temporary_target_without_outside_write
+run_test "project setup installs companion deployment assets" test_project_setup_installs_companion_deployment_assets
+run_test "project setup fails closed on asset content readback mismatch" test_project_setup_fails_closed_on_asset_content_readback_mismatch
+run_test "project setup fails closed on asset mode readback mismatch" test_project_setup_fails_closed_on_asset_mode_readback_mismatch
+run_test "project setup refuses symlink checkout without outside write" test_project_setup_refuses_symlink_checkout_without_outside_write
+run_test "project setup revalidates first clone workspace" test_project_setup_revalidates_first_clone_workspace
+run_test "project setup refuses non-regular deployment targets" test_project_setup_refuses_non_regular_deployment_targets
 run_test "existing cluster resources are preserved" test_existing_cluster_resource_config_is_preserved
 run_test "legacy Bridge host interface is persisted" test_legacy_bridge_host_interface_is_persisted
 run_test "vagrant-libvirt install retries a transient failure" test_vagrant_plugin_install_retries_transient_failure

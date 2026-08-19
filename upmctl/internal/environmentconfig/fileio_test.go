@@ -164,6 +164,35 @@ func TestPublishCanonicalWritesPrivateCanonicalJSONAndReadback(t *testing.T) {
 	assertNoPublicationTemporaryFiles(t, directory)
 }
 
+func TestPrepareCanonicalReplacementDoesNotPublish(t *testing.T) {
+	directory := realTempDir(t)
+	target := filepath.Join(directory, "environment.json")
+	config, err := DecodeYAML([]byte(validConfigYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublishCanonical(target, config); err != nil {
+		t.Fatal(err)
+	}
+	expectedDigest, err := config.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := config
+	next.Spec.Topology.NodeCount++
+	prepared, err := PrepareCanonicalReplacement(target, expectedDigest, next)
+	if err != nil {
+		t.Fatalf("PrepareCanonicalReplacement() error = %v", err)
+	}
+	current, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(current, prepared.Before) || bytes.Equal(prepared.Before, prepared.After) || prepared.Path != target || prepared.Mode.Perm() != CanonicalFileMode {
+		t.Fatalf("prepared replacement = %#v", prepared)
+	}
+}
+
 func TestPublishWritesExactOpaqueBytes(t *testing.T) {
 	directory := realTempDir(t)
 	target := filepath.Join(directory, "rendered.json")

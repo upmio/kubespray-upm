@@ -154,6 +154,54 @@ func PublishCanonical(target string, value EnvironmentConfig) (string, error) {
 	return Publish(target, canonical)
 }
 
+// PreparedReplacement is an exact, read-only canonical transition used by
+// the node-recovery multi-file publication protocol.
+type PreparedReplacement struct {
+	Path   string
+	Mode   os.FileMode
+	Before []byte
+	After  []byte
+	Digest string
+}
+
+// PrepareCanonicalReplacement validates the same semantic and filesystem CAS
+// basis as ReplaceCanonical but performs no write.
+func PrepareCanonicalReplacement(target, expectedDigest string, value EnvironmentConfig) (PreparedReplacement, error) {
+	canonical, err := CanonicalJSON(value)
+	if err != nil {
+		return PreparedReplacement{}, err
+	}
+	actualDigest, err := value.Digest()
+	if err != nil {
+		return PreparedReplacement{}, err
+	}
+	targetPath, err := absoluteFilePath(target)
+	if err != nil {
+		return PreparedReplacement{}, targetFailure("target path is not an explicit file path")
+	}
+	parents, err := inspectParentChain(targetPath)
+	if err != nil {
+		return PreparedReplacement{}, targetFailure("target parent path must be a stable real directory")
+	}
+	info, err := os.Lstat(targetPath)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != CanonicalFileMode {
+		return PreparedReplacement{}, targetFailure("target must be an existing private regular file")
+	}
+	old, _, err := readStableRegularFile(targetPath, DefaultMaxSourceSize, parents, CanonicalFileMode)
+	if err != nil {
+		return PreparedReplacement{}, targetFailure("target changed or is not a stable private regular file")
+	}
+	oldValue, err := Decode(old)
+	if err != nil {
+		return PreparedReplacement{}, targetFailure("target does not contain a valid EnvironmentConfig")
+	}
+	oldDigest, err := oldValue.Digest()
+	if err != nil || oldDigest != expectedDigest {
+		return PreparedReplacement{}, targetFailure("target digest changed since the audited Plan boundary")
+	}
+	return PreparedReplacement{Path: targetPath, Mode: info.Mode().Perm(), Before: old, After: canonical, Digest: actualDigest}, nil
+}
+
 // ReplaceCanonical atomically replaces an existing private canonical
 // EnvironmentConfig after proving that the caller's expected digest still
 // names the bytes on disk. It is intentionally narrower than a general file

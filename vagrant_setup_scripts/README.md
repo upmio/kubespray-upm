@@ -23,16 +23,22 @@
 vagrant_setup_scripts/
 ├── libvirt_kubespray_setup.sh
 ├── containerd.yml                 # 可选，由用户创建
-└── kubespray-upm/                 # 脚本 clone/update 的部署工作区
-    ├── Vagrantfile                # 被本目录的 Vagrantfile 覆盖
+└── kubespray-upm/                 # 脚本 clone/update 的 Kubespray 基础代码和部署工作区
+    ├── Vagrantfile                # 被当前 companion 中的 Vagrantfile 覆盖
     ├── vagrant/config.rb          # 由 nat/bridge 模板生成
     ├── inventory/sample/artifacts/
     │   ├── admin.conf
     │   └── kubectl
-    └── vagrant_setup_scripts/upm_setup.sh
+    └── vagrant_setup_scripts/upm_setup.sh # 被当前 companion 中的脚本覆盖
 ```
 
 因此部署完成后，`vagrant status`、`vagrant ssh`、`vagrant halt` 等命令必须在生成的 `vagrant_setup_scripts/kubespray-upm` 目录中执行。扩展组件也应使用该工作区内的 `upm_setup.sh`，这样它才能读取同一工作区的 `vagrant/config.rb`。
+
+`libvirt_kubespray_setup.sh` 只把 clone/update 的仓库用作 Kubespray 基础代码。生成
+`vagrant/config.rb` 的 NAT/Bridge 模板、工作区 `Vagrantfile` 和工作区
+`vagrant_setup_scripts/upm_setup.sh` 必须来自脚本所在的、已校验的 companion 目录；脚本
+会覆盖 clone 中的同名文件，并拒绝符号链接目标。这样 GitHub 分支中的同名交付资产发生
+漂移时，不会静默替换已经通过 `SHA256SUMS` 验证的 companion 资产。
 
 ## 宿主机要求
 
@@ -44,6 +50,24 @@ vagrant_setup_scripts/
 - 默认 5 VM 资源计划需要 32 GiB guest 内存；新建集群还必须通过 20% 宿主内存预留检查，因此至少需要 40 GiB `MemAvailable`，建议 64 GiB 以上。
 - CPU 必须暴露 `vmx` 或 `svm` 虚拟化标志。
 - 当前用户具有 sudo 权限，并可访问系统软件仓库、GitHub、PyPI、Vagrant Cloud 和容器镜像仓库。
+
+### 运行身份与提权边界
+
+完整 bootstrap 必须由最终负责该环境的非 root 运维用户运行。脚本只在安装系统包、配置
+SELinux/服务和系统 libvirt 网络时通过 `sudo` 提权；pyenv、Vagrant home、Kubeconfig、
+部署工作区和后续 `.upmctl` 状态始终保留为该运维用户所有。不要使用 `sudo
+./libvirt_kubespray_setup.sh`，否则会把这些用户状态写入 `/root` 或产生 root 所有文件。
+
+密码型 sudo 必须从控制 TTY 运行。`-y` 只自动接受普通配置确认，不会也不应绕过 sudo
+认证；通过 SSH 执行时应直接以运维用户登录并分配 TTY，例如：
+
+```bash
+ssh -tt upmops@HOST 'cd /absolute/bootstrap/package && ./libvirt_kubespray_setup.sh -y -n nat -p calico'
+```
+
+无 TTY 时，仅支持组织预先审核的、限定主机 bootstrap 命令的非交互 sudo 策略；不得为此
+设置永久 `NOPASSWD: ALL`。bootstrap 完成后，日常 `upmctl`、Vagrant 和 Kubespray 工作区
+操作继续使用同一非 root 用户且不应执行 `sudo upmctl`。
 
 运行脚本会对宿主机产生以下改动：
 

@@ -8,10 +8,11 @@ import (
 	"github.com/upmio/kubespray-upm/upmctl/internal/topology"
 )
 
-// MaintenanceEvidence is the immutable, structured safety proof required by
-// an actionable M1 vm.stop or vm.restart Plan. It contains no executable
-// command, kubeconfig, raw kubectl output, or credential. Fresh Apply
-// preflight must obtain a new equivalent evidence digest before mutation.
+// MaintenanceEvidence is the immutable, structured workload/storage safety
+// proof required by actionable M1 vm.stop/vm.restart Plans and by the
+// recover-add variant that will invoke remove-node. It contains no executable
+// command, kubeconfig, raw kubectl output, or credential. Fresh admission must
+// obtain an equivalent evidence digest before mutation.
 type MaintenanceEvidence struct {
 	Topology     topology.Binding  `json:"topology"`
 	Disruption   disruption.Result `json:"disruption"`

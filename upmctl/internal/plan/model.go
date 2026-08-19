@@ -315,17 +315,34 @@ func validateMaintenance(p Plan) error {
 			return fmt.Errorf("cluster lifecycle riskLevel or approvalScope is invalid")
 		}
 	case ActionClusterDeploy, ActionClusterDestroy, ActionNodeAdd, ActionNodeRemove, ActionNodeAddRecovery, ActionNodeRemoveRecovery:
-		if p.Maintenance != nil || p.Basis.DisruptionDigest != "" {
-			return fmt.Errorf("environment mutation Plan must not carry VM maintenance evidence")
-		}
 		if p.Disposition != DispositionActionRequired {
-			if p.Basis.InventoryDigest != "" {
-				return fmt.Errorf("non-actionable environment mutation Plan must not carry stale inventory evidence")
+			if p.Basis.InventoryDigest != "" || p.Basis.DisruptionDigest != "" || p.Maintenance != nil {
+				return fmt.Errorf("non-actionable environment mutation Plan must not carry stale safety evidence")
 			}
 			return nil
 		}
 		if !digestPattern.MatchString(p.Basis.InventoryDigest) {
 			return fmt.Errorf("actionable environment mutation Plan requires immutable inventory evidence")
+		}
+		needsDisruption := nodeAddRecoveryNeedsDisruptionEvidence(p)
+		if needsDisruption {
+			if p.Maintenance == nil || !digestPattern.MatchString(p.Basis.DisruptionDigest) {
+				return fmt.Errorf("recover-add remove-node requires immutable disruption evidence")
+			}
+			if err := p.Maintenance.Validate(ActionNodeAddRecovery); err != nil {
+				return fmt.Errorf("recover-add disruption evidence is invalid: %w", err)
+			}
+			if p.Basis.InventoryDigest != p.Maintenance.Topology.InventoryDigest || p.Basis.DisruptionDigest != p.Maintenance.Disruption.Digest {
+				return fmt.Errorf("recover-add basis digests do not match embedded disruption evidence")
+			}
+			if p.Maintenance.Disruption.Snapshot.TargetNode.Name != p.Target.Name {
+				return fmt.Errorf("recover-add disruption evidence does not match Plan target")
+			}
+			if role, found := p.Maintenance.Role(p.Target.Name); !found || role != topologyRoleWorker {
+				return fmt.Errorf("recover-add disruption target is not an ordinary Worker")
+			}
+		} else if p.Maintenance != nil || p.Basis.DisruptionDigest != "" {
+			return fmt.Errorf("environment mutation without recover-add remove-node must not carry disruption evidence")
 		}
 		if (p.Action == ActionClusterDeploy || p.Action == ActionClusterDestroy) && (p.Target.Kind != "Cluster" || p.Target.Name != "cluster" || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster") {
 			return fmt.Errorf("cluster mutation riskLevel or approvalScope is invalid")
@@ -337,6 +354,18 @@ func validateMaintenance(p Plan) error {
 		return fmt.Errorf("unsupported Plan action")
 	}
 	return nil
+}
+
+func nodeAddRecoveryNeedsDisruptionEvidence(p Plan) bool {
+	if p.Action != ActionNodeAddRecovery {
+		return false
+	}
+	for _, step := range p.Steps {
+		if step.Code == "KUBESPRAY_REMOVE_NODE" {
+			return true
+		}
+	}
+	return false
 }
 
 const (

@@ -177,6 +177,66 @@ func TestPhase2PlanConformsToSchema(t *testing.T) {
 	validateDocument(t, "plan.schema.json", representativePlan())
 }
 
+func TestM1EnvironmentPlansConformToSchema(t *testing.T) {
+	digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name       string
+		action     string
+		targetKind string
+		targetName string
+		recovery   bool
+	}{
+		{name: "cluster deploy", action: upmplan.ActionClusterDeploy, targetKind: "Cluster", targetName: "cluster"},
+		{name: "cluster destroy", action: upmplan.ActionClusterDestroy, targetKind: "Cluster", targetName: "cluster"},
+		{name: "node add", action: upmplan.ActionNodeAdd, targetKind: "Node", targetName: "k8s-4"},
+		{name: "node remove", action: upmplan.ActionNodeRemove, targetKind: "Node", targetName: "k8s-4"},
+		{name: "node add recovery", action: upmplan.ActionNodeAddRecovery, targetKind: "Node", targetName: "k8s-4", recovery: true},
+		{name: "node remove recovery", action: upmplan.ActionNodeRemoveRecovery, targetKind: "Node", targetName: "k8s-4", recovery: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := representativePlan()
+			candidate.Action = test.action
+			candidate.RiskLevel = "R2"
+			if test.targetKind == "Cluster" {
+				candidate.RiskLevel = "R3"
+			}
+			candidate.Basis.InventoryDigest = digest
+			candidate.Target = upmplan.Target{Kind: test.targetKind, Name: test.targetName}
+			candidate.ApprovalScope = test.action + ":" + test.targetName
+			candidate.AcceptanceRefs = []string{"AC-M1-ENV-001"}
+			candidate.Steps = []upmplan.Step{{ID: "environment-01", Code: "FIXED_STEP", Resource: test.targetName, Postconditions: []string{"fixed postcondition"}, AcceptanceRefs: []string{"AC-M1-ENV-001"}}}
+			if test.recovery {
+				candidate.RecoveryOfOperationID = "operation-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			}
+			validateDocument(t, "plan.schema.json", candidate)
+		})
+	}
+
+	t.Run("recovery requires operation binding", func(t *testing.T) {
+		candidate := representativePlan()
+		candidate.Action = upmplan.ActionNodeAddRecovery
+		candidate.RiskLevel = "R2"
+		candidate.Basis.InventoryDigest = digest
+		candidate.Target = upmplan.Target{Kind: "Node", Name: "k8s-4"}
+		candidate.ApprovalScope = candidate.Action + ":" + candidate.Target.Name
+		candidate.AcceptanceRefs = []string{"AC-M1-ENV-001"}
+		candidate.Steps = []upmplan.Step{{ID: "environment-01", Code: "FIXED_STEP", Resource: "k8s-4", Postconditions: []string{"fixed postcondition"}, AcceptanceRefs: []string{"AC-M1-ENV-001"}}}
+		if err := validateSchemaDocument(t, "plan.schema.json", asJSONDocument(t, candidate)); err == nil {
+			t.Fatal("plan schema accepted recovery without recoveryOfOperationId")
+		}
+	})
+
+	t.Run("ordinary plan rejects operation binding", func(t *testing.T) {
+		candidate := representativePlan()
+		candidate.RecoveryOfOperationID = "operation-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		if err := validateSchemaDocument(t, "plan.schema.json", asJSONDocument(t, candidate)); err == nil {
+			t.Fatal("plan schema accepted recoveryOfOperationId for a non-recovery action")
+		}
+	})
+}
+
 func TestPhase2bReadinessArtifactsConformToSchemas(t *testing.T) {
 	candidate := validRepresentativePlan(t)
 	now := time.Date(2026, 7, 17, 0, 10, 0, 0, time.UTC)
@@ -299,6 +359,22 @@ func TestPhase2b2b1OperationArtifactsConformToSchemas(t *testing.T) {
 	missingRecoveryFencing := asJSONDocument(t, recoveryEntry).(map[string]any)
 	delete(missingRecoveryFencing["payload"].(map[string]any), "recoveryFencing")
 	assertSchemaRejects(t, "operation-journal-entry.schema.json", missingRecoveryFencing)
+
+	publicationDigest := contractDigest("a")
+	publicationEntry, err := upmoperation.NewJournalEntry(value, 1, 2, &entry.EntryDigest, operationContractTime.Add(2*time.Second), upmoperation.ObservationRecorded{
+		Type: upmoperation.PayloadObservation, Phase: "POST_EXECUTION", ObservedAt: operationContractTime.Add(2 * time.Second).Format(time.RFC3339Nano), ObservedStateDigest: contractDigest("e"), ObservationComplete: true,
+		Target: upmoperation.TargetObservation{Name: "k8s-3", Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "ready", NodeReady: &ready, CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, LibvirtUUID: &libvirtUUID, KubernetesNodeUID: &nodeUID, InternalIP: &internalIP}, TopologyPublicationDigest: &publicationDigest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation-journal-entry.schema.json", publicationEntry)
+	invalidPublicationDigest := asJSONDocument(t, publicationEntry).(map[string]any)
+	invalidPublicationDigest["payload"].(map[string]any)["topologyPublicationDigest"] = "sha256:not-a-digest"
+	assertSchemaRejects(t, "operation-journal-entry.schema.json", invalidPublicationDigest)
+	wrongPublicationPhase := asJSONDocument(t, publicationEntry).(map[string]any)
+	wrongPublicationPhase["payload"].(map[string]any)["phase"] = "PRE_EXECUTION"
+	assertSchemaRejects(t, "operation-journal-entry.schema.json", wrongPublicationPhase)
 
 	inspection, err := upmoperation.BuildInspection(value, nil, operationContractTime.Add(2*time.Second))
 	if err != nil {

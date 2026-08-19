@@ -75,7 +75,7 @@ readonly BRIDGE_NAME="br0"
 
 # Package lists
 readonly SYSTEM_PACKAGES="curl git rsync yum-utils"
-readonly LIBVIRT_PACKAGES="qemu-kvm libvirt libvirt-python3 libvirt-client virt-install virt-viewer virt-manager"
+readonly LIBVIRT_PACKAGES="qemu-kvm libvirt python3-libvirt libvirt-client virt-install virt-viewer virt-manager"
 readonly PLUGIN_DEPENDENCIES="pkgconf-pkg-config libvirt-libs libvirt-devel libxml2-devel libxslt-devel ruby-devel gcc gcc-c++ make krb5-devel zlib-devel bridge-utils"
 readonly PYENV_DEPENDENCIES="gcc make patch zlib-devel bzip2 bzip2-devel readline-devel sqlite sqlite-devel openssl-devel tk-devel libffi-devel xz-devel"
 
@@ -243,11 +243,28 @@ command_exists() {
     }
 }
 
+read_file_mode() {
+    local path="$1"
+    if stat -c '%a' "$path" >/dev/null 2>&1; then
+        stat -c '%a' "$path"
+    else
+        stat -f '%Lp' "$path"
+    fi
+}
+
 # Safe sudo execution function
 # Usage: safe_sudo command [args...]
 # Returns: exit code of the command
+current_effective_uid() {
+    printf '%s\n' "$EUID"
+}
+
+has_controlling_tty() {
+    [[ -t 0 && -t 1 ]]
+}
+
 safe_sudo() {
-    if [ "$EUID" -eq 0 ]; then
+    if [[ $(current_effective_uid) -eq 0 ]]; then
         "$@"
     else
         sudo "$@"
@@ -1984,11 +2001,22 @@ validate_network_and_proxy() {
 
 check_sudo_privileges() {
     log_info "Checking sudo privileges..."
-    if [ "$EUID" -ne 0 ] && ! sudo -n true 2>/dev/null; then
-        log_info "This script requires sudo privileges. Please enter your password when prompted."
-        if ! sudo true; then
-            error_exit "Failed to obtain sudo privileges"
-        fi
+    if [[ $(current_effective_uid) -eq 0 ]]; then
+        error_exit "Run this script as the intended non-root operator with sudo access; running the complete bootstrap as root would create root-owned Vagrant, pyenv, kubeconfig, and workspace state"
+    fi
+    if ! command -v sudo >/dev/null 2>&1; then
+        error_exit "sudo is required for the host-bootstrap steps; install sudo and grant the operator an approved scoped policy"
+    fi
+    if sudo -n true 2>/dev/null; then
+        log_info "Sudo privileges confirmed"
+        return 0
+    fi
+    if ! has_controlling_tty; then
+        error_exit "Passworded sudo requires a controlling TTY; rerun this bootstrap interactively as the non-root operator or provide an approved scoped non-interactive sudo policy"
+    fi
+    log_info "This script requires sudo privileges. Please enter your password when prompted."
+    if ! sudo -v; then
+        error_exit "Failed to obtain sudo privileges"
     fi
     log_info "Sudo privileges confirmed"
 }
@@ -2629,6 +2657,11 @@ validate_cluster_resource_capacity() {
 configure_vagrant_config() {
     log_info "Configuring Vagrant config.rb ..."
 
+    [[ ! -L $VAGRANT_CONF_DIR ]] || error_exit "Refusing symlink Vagrant config directory: $VAGRANT_CONF_DIR"
+    [[ ! -e $VAGRANT_CONF_DIR || -d $VAGRANT_CONF_DIR ]] || error_exit "Vagrant config path is not a directory: $VAGRANT_CONF_DIR"
+    [[ ! -L $VAGRANT_CONF_FILE ]] || error_exit "Refusing symlink Vagrant config target: $VAGRANT_CONF_FILE"
+    [[ ! -e $VAGRANT_CONF_FILE || -f $VAGRANT_CONF_FILE ]] || error_exit "Vagrant config target is not a regular file: $VAGRANT_CONF_FILE"
+
     if [[ $EXISTING_CLUSTER_CONFIGURATION_LOCKED == "true" ]]; then
         [[ -f $VAGRANT_CONF_FILE ]] || error_exit "Existing cluster config file not found: $VAGRANT_CONF_FILE"
         log_info "Preserving existing cluster config.rb, including installation-time VM resources"
@@ -2644,11 +2677,12 @@ configure_vagrant_config() {
     # Declare local variables
     local temp_file="${VAGRANT_CONF_FILE}.tmp"
     local template_file
-    template_file="$KUBESPRAY_DIR/vagrant_setup_scripts/vagrant-config/${NETWORK_TYPE}_network-config.rb"
+    [[ ! -e $temp_file && ! -L $temp_file ]] || error_exit "Refusing existing Vagrant config temporary target: $temp_file"
+    template_file="$SCRIPT_DIR/vagrant-config/${NETWORK_TYPE}_network-config.rb"
 
     # Copy template to config.rb
     log_info "Copying template to $VAGRANT_CONF_FILE"
-    [[ -f $template_file ]] || {
+    [[ -f $template_file && ! -L $template_file ]] || {
         log_error "Template file not found: $template_file"
         error_exit "Template file not found"
     }
@@ -2855,6 +2889,8 @@ configure_vagrant_config() {
 
 setup_kubespray_project() {
     log_info "Setting up Kubespray project..."
+    [[ ! -L $KUBESPRAY_DIR ]] || error_exit "Refusing symlink Kubespray workspace: $KUBESPRAY_DIR"
+    [[ ! -e $KUBESPRAY_DIR || -d $KUBESPRAY_DIR ]] || error_exit "Kubespray workspace path is not a directory: $KUBESPRAY_DIR"
 
     # Check if KUBESPRAY_DIR already exists
     if [ -d "$KUBESPRAY_DIR" ]; then
@@ -2875,6 +2911,8 @@ setup_kubespray_project() {
         fi
     fi
 
+    [[ -d $KUBESPRAY_DIR && ! -L $KUBESPRAY_DIR ]] || error_exit "Kubespray clone did not produce a real workspace directory: $KUBESPRAY_DIR"
+
     # Set up Python environment for project
     cd "$KUBESPRAY_DIR"
     pyenv local "$PYTHON_VERSION"
@@ -2885,21 +2923,30 @@ setup_kubespray_project() {
     # Configure Vagrant config.rb
     configure_vagrant_config
 
-    # Replace project Vagrantfile with vagrant_setup_scripts version
-    log_info "Replacing project Vagrantfile with vagrant_setup_scripts version..."
-    local source_vagrantfile="$KUBESPRAY_DIR/vagrant_setup_scripts/Vagrantfile"
-
-    if [[ -f $source_vagrantfile ]]; then
-        if cp "$source_vagrantfile" "$VAGRANTFILE_PATH"; then
-            log_info "Successfully replaced Vagrantfile"
-        else
-            log_error "Failed to replace Vagrantfile"
-            error_exit "Vagrantfile replacement failed"
-        fi
-    else
-        log_error "Source Vagrantfile not found: $source_vagrantfile"
-        error_exit "Source Vagrantfile not found"
-    fi
+    # Install the deployment assets from the verified companion, never from the
+    # mutable repository checkout that supplies the Kubespray base code.
+    log_info "Installing packaged deployment assets..."
+    local source_vagrantfile="$SCRIPT_DIR/Vagrantfile"
+    local source_upm_setup="$SCRIPT_DIR/upm_setup.sh"
+    local target_upm_setup="$KUBESPRAY_DIR/vagrant_setup_scripts/upm_setup.sh"
+    [[ -f $source_vagrantfile && ! -L $source_vagrantfile ]] || error_exit "Packaged Vagrantfile not found: $source_vagrantfile"
+    [[ -f $source_upm_setup && ! -L $source_upm_setup ]] || error_exit "Packaged upm_setup.sh not found: $source_upm_setup"
+    [[ ! -L $VAGRANTFILE_PATH ]] || error_exit "Refusing symlink Vagrantfile target: $VAGRANTFILE_PATH"
+    [[ ! -e $VAGRANTFILE_PATH || -f $VAGRANTFILE_PATH ]] || error_exit "Vagrantfile target is not a regular file: $VAGRANTFILE_PATH"
+    [[ ! -L $KUBESPRAY_DIR/vagrant_setup_scripts ]] || error_exit "Refusing symlink deployment asset directory: $KUBESPRAY_DIR/vagrant_setup_scripts"
+    [[ ! -e $KUBESPRAY_DIR/vagrant_setup_scripts || -d $KUBESPRAY_DIR/vagrant_setup_scripts ]] || error_exit "Deployment asset path is not a directory: $KUBESPRAY_DIR/vagrant_setup_scripts"
+    mkdir -p "$KUBESPRAY_DIR/vagrant_setup_scripts"
+    [[ ! -L $target_upm_setup ]] || error_exit "Refusing symlink upm_setup.sh target: $target_upm_setup"
+    [[ ! -e $target_upm_setup || -f $target_upm_setup ]] || error_exit "upm_setup.sh target is not a regular file: $target_upm_setup"
+    cp "$source_vagrantfile" "$VAGRANTFILE_PATH" || error_exit "Vagrantfile replacement failed"
+    chmod 0644 "$VAGRANTFILE_PATH" || error_exit "Vagrantfile mode update failed"
+    cmp -s "$source_vagrantfile" "$VAGRANTFILE_PATH" || error_exit "Vagrantfile content readback failed"
+    [[ $(read_file_mode "$VAGRANTFILE_PATH") == "644" ]] || error_exit "Vagrantfile mode readback failed"
+    cp "$source_upm_setup" "$target_upm_setup" || error_exit "upm_setup.sh replacement failed"
+    chmod 0755 "$target_upm_setup" || error_exit "upm_setup.sh mode update failed"
+    cmp -s "$source_upm_setup" "$target_upm_setup" || error_exit "upm_setup.sh content readback failed"
+    [[ $(read_file_mode "$target_upm_setup") == "755" ]] || error_exit "upm_setup.sh mode readback failed"
+    log_info "Packaged Vagrantfile and upm_setup.sh installed successfully"
 
     log_info "Kubespray project setup completed"
 }
@@ -3943,6 +3990,11 @@ main() {
 
     # Select and validate the Kubernetes CNI independently from the VM network mode.
     configure_kubernetes_networking_interactive
+
+    # Validate the privilege boundary before any system check that may enable a
+    # repository, install a package, or start a service. The complete bootstrap
+    # must retain the non-root operator's HOME and Vagrant context.
+    check_sudo_privileges
 
     # System validation
     check_system_requirements

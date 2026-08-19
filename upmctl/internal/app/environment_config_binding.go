@@ -139,23 +139,41 @@ func validatePlanEnvironmentConfig(deployment upmcontext.Deployment, plan upmpla
 // Plan's pre-mutation digest. The replacement is guarded by the old digest and
 // is published before the workflow's next observation boundary.
 func syncEnvironmentConfigNodeCount(deployment upmcontext.Deployment, candidate upmplan.Plan, nextCount int) (string, error) {
+	prepared, err := prepareEnvironmentConfigNodeCount(deployment, candidate, nextCount)
+	if err != nil {
+		return "", err
+	}
+	return environmentconfig.ReplaceCanonical(prepared.Path, candidate.Basis.EnvironmentConfigDigest, prepared.Config)
+}
+
+type preparedEnvironmentConfigNodeCount struct {
+	Path   string
+	Config environmentconfig.EnvironmentConfig
+	File   environmentconfig.PreparedReplacement
+}
+
+func prepareEnvironmentConfigNodeCount(deployment upmcontext.Deployment, candidate upmplan.Plan, nextCount int) (preparedEnvironmentConfigNodeCount, error) {
 	if nextCount < 3 || nextCount > 8 {
-		return "", fmt.Errorf("typed topology nodeCount %d is outside the supported range", nextCount)
+		return preparedEnvironmentConfigNodeCount{}, fmt.Errorf("typed topology nodeCount %d is outside the supported range", nextCount)
 	}
 	binding, appErr := loadTypedEnvironmentConfigBinding(deployment)
 	if appErr != nil {
-		return "", errors.New(appErr.Message)
+		return preparedEnvironmentConfigNodeCount{}, errors.New(appErr.Message)
 	}
 	if candidate.Basis.EnvironmentConfigDigest == "" || binding.Digest != candidate.Basis.EnvironmentConfigDigest {
-		return "", fmt.Errorf("typed EnvironmentConfig changed since Plan admission")
+		return preparedEnvironmentConfigNodeCount{}, fmt.Errorf("typed EnvironmentConfig changed since Plan admission")
 	}
 	updated := binding.Config
 	updated.Spec.Topology.NodeCount = nextCount
 	normalized, err := environmentconfig.Normalize(updated)
 	if err != nil {
-		return "", fmt.Errorf("updated typed topology is invalid: %w", err)
+		return preparedEnvironmentConfigNodeCount{}, fmt.Errorf("updated typed topology is invalid: %w", err)
 	}
-	return environmentconfig.ReplaceCanonical(binding.Path, binding.Digest, normalized)
+	file, err := environmentconfig.PrepareCanonicalReplacement(binding.Path, binding.Digest, normalized)
+	if err != nil {
+		return preparedEnvironmentConfigNodeCount{}, err
+	}
+	return preparedEnvironmentConfigNodeCount{Path: binding.Path, Config: normalized, File: file}, nil
 }
 
 // environmentConfigFromLegacy is used by tests and migration tooling to

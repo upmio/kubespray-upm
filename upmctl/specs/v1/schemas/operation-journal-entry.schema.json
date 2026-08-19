@@ -204,13 +204,26 @@
         "observedStateDigest": { "$ref": "#/$defs/digest" },
         "observationComplete": { "type": "boolean" },
         "target": { "$ref": "#/$defs/targetObservation" },
-        "recoveryFencing": { "$ref": "#/$defs/fencing" }
+        "recoveryFencing": { "$ref": "#/$defs/fencing" },
+        "publicationFencing": { "$ref": "#/$defs/fencing" },
+        "topologyPublicationDigest": { "$ref": "#/$defs/digest" }
       },
       "allOf": [
         {
           "if": { "required": ["phase"], "properties": { "phase": { "const": "RECOVERY" } } },
           "then": { "required": ["recoveryFencing"] },
           "else": { "properties": { "recoveryFencing": false } }
+        },
+        {
+          "if": { "required": ["topologyPublicationDigest"] },
+          "then": { "properties": { "phase": { "const": "POST_EXECUTION" } } }
+        },
+        {
+          "if": { "required": ["publicationFencing"] },
+          "then": {
+            "required": ["topologyPublicationDigest"],
+            "properties": { "phase": { "const": "POST_EXECUTION" } }
+          }
         }
       ],
       "additionalProperties": false

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://upm.io/schemas/upmctl/v1alpha1/maintenance-evidence.schema.json",
-  "title": "upmctl M1 VM maintenance evidence",
+  "title": "upmctl M1 workload and storage disruption evidence",
   "type": "object",
   "required": ["topology", "disruption"],
   "properties": {

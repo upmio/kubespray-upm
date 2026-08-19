@@ -59,12 +59,14 @@ test-cd-scripts:
 test-ci-release-gate:
 	./scripts/tests/test_gitlab_release_gate.sh
 	./scripts/tests/test_release_artifact_pipeline.sh
+	./scripts/tests/test_release_evidence_commit.sh
 
 test-release-gate-docs:
 	./scripts/tests/test-release-gate-docs.sh
 
 test-release-packaging:
 	./scripts/tests/test_build_metadata.sh
+	./scripts/tests/test_test_candidate_partition.sh
 	./scripts/tests/test_bootstrap_release.sh
 	./scripts/tests/test_release_smoke_companion.sh
 

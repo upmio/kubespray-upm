@@ -96,6 +96,16 @@ func (s *Service) ApplyPlan(ctx context.Context, cwd, workspace, planID string, 
 	// boundary. It revalidates the snapshot and exact prior Operation before
 	// publishing any allowlisted topology file.
 	if initial.Trust != upmcontext.TrustManagedValid {
+		// A node.remove publication can intentionally leave config.rb at its
+		// reduced image while state.json still contains the old binding if the
+		// process crashes between canonical file replacements. This is the one
+		// narrow exception to the ordinary trust gate: it is reachable only for
+		// an already-claimed RUNNING node.remove Operation with a matching active
+		// publication manifest, and can only roll local files forward before the
+		// normal read-only verification path runs.
+		if result, handled, resumeErr := s.resumePendingUntrustedNodeRemovePublication(ctx, initial, planID, request, requestedAt, clock); handled {
+			return result, resumeErr
+		}
 		if candidate, readErr := readStoredPlan(initial.Workspace, planID); readErr == nil && candidate.Action == upmplan.ActionNodeRemoveRecovery {
 			return s.applyNodeRemoveRecoveryPlan(ctx, cwd, workspace, planID, request, clock)
 		}
@@ -110,6 +120,14 @@ func (s *Service) ApplyPlan(ctx context.Context, cwd, workspace, planID string, 
 	initialPlan, appErr := readStoredPlan(initial.Workspace, planID)
 	if appErr != nil {
 		return ApplyResult{}, appErr
+	}
+	// An ordinary node.remove may have already committed its four canonical
+	// topology files. That intentionally changes the typed-config digest from
+	// the immutable pre-remove Plan, so route only this action to its narrow
+	// existing-Operation probe before applying the normal digest gate. Every
+	// other action retains the established ordering and behavior.
+	if initialPlan.Action == upmplan.ActionNodeRemove && environmentMutationCandidate(initialPlan) {
+		return s.applyEnvironmentMutationPlan(ctx, cwd, workspace, planID, request, clock)
 	}
 	if appErr := validatePlanEnvironmentConfig(initial, initialPlan); appErr != nil {
 		return ApplyResult{}, appErr
@@ -620,6 +638,27 @@ func existingAfterJournalFailure(request ApplyRequest, requestedAt time.Time, st
 		return ApplyResult{}, applyError("UPMCTL_OPERATION_INVALID", err.Error(), "do not replay; inspect Operation and Claim bindings", 70)
 	}
 	return newApplyResult(request, requestedAt, applyCreated, inspection), &Error{Code: "UPMCTL_OPERATION_JOURNAL_FAILED", Message: journalErr.Error(), Details: map[string]any{"operationId": claim.OperationID}, Remediation: "do not replay Apply; inspect the existing Operation", ExitCode: 70}
+}
+
+// publicationPendingAfterIntent intentionally leaves the recovery Operation
+// non-terminal. The external command receipt is already durable and the
+// active publication manifest makes the only permitted retry a local
+// roll-forward; terminalizing here would make that safe continuation
+// unreachable and tempt an unsafe command replay.
+func publicationPendingAfterIntent(request ApplyRequest, requestedAt time.Time, store *operation.Store, claim admission.PlanClaim, checkedAt time.Time, publicationErr error) (ApplyResult, *Error) {
+	inspection, err := store.Inspect(claim.OperationID, checkedAt)
+	if err != nil {
+		return ApplyResult{}, applyError("UPMCTL_OPERATION_INVALID", err.Error(), "inspect the durable recovery Operation and publication manifest", 70)
+	}
+	inspection, err = operation.AttachClaim(inspection, claim)
+	if err != nil {
+		return ApplyResult{}, applyError("UPMCTL_OPERATION_INVALID", err.Error(), "inspect exact Claim and recovery Operation bindings", 70)
+	}
+	result := newApplyResult(request, requestedAt, applyCreated, inspection)
+	if inspection.Terminal != nil || inspection.Status != "RUNNING" {
+		return result, applyError("UPMCTL_RECOVERY_PUBLICATION_INVALID", publicationErr.Error(), "do not replay any external command; inspect the publication manifest", 70)
+	}
+	return result, nil
 }
 
 func observationPayload(phase string, machine vm.Machine, observedDigest string, complete bool, cni, daemons *bool, observedAt time.Time) operation.ObservationRecorded {

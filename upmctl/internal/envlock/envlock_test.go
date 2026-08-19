@@ -66,6 +66,44 @@ func TestAcquireIssuesPositiveMonotonicFencingTokens(t *testing.T) {
 	assertMode(t, filepath.Join(environmentDir, fencingDirectory, "00000000000000000002.token"), fileMode)
 }
 
+func TestProbeLeaseSerializesWithoutFencingUntilPromotion(t *testing.T) {
+	workspace := t.TempDir()
+	locker, err := New(workspace, "env-probe-promote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := locker.AcquireProbe(context.Background())
+	if err != nil {
+		t.Fatalf("AcquireProbe() error = %v", err)
+	}
+	defer probe.Release()
+
+	if got := tokenNames(t, workspace, "env-probe-promote"); len(got) != 0 {
+		t.Fatalf("AcquireProbe() issued fencing tokens: %v", got)
+	}
+
+	waitContext, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if _, err := locker.AcquireProbe(waitContext); !errors.Is(err, ErrBusy) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("contended AcquireProbe() error = %v, want busy deadline", err)
+	}
+
+	lease, err := probe.Promote()
+	if err != nil {
+		t.Fatalf("Promote() error = %v", err)
+	}
+	defer lease.Release()
+	if lease.Token != 1 || lease.LockID != probe.LockID || lease.Workspace != probe.Workspace || lease.EnvironmentID != probe.EnvironmentID {
+		t.Fatalf("promoted lease = %#v, probe = %#v", lease, probe)
+	}
+	if err := lease.Validate(); err != nil {
+		t.Fatalf("promoted lease Validate() error = %v", err)
+	}
+	if got := tokenNames(t, workspace, "env-probe-promote"); len(got) != 1 || got[0] != "00000000000000000001.token" {
+		t.Fatalf("Promote() fencing tokens = %v", got)
+	}
+}
+
 func TestLeaseValidateDetectsReleasedOrReplacedIdentity(t *testing.T) {
 	workspace := t.TempDir()
 	lease, err := Acquire(context.Background(), workspace, "env-validate")
