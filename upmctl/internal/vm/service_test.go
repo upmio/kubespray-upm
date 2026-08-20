@@ -49,6 +49,20 @@ func TestRunSSHObservationHasFixedTimeout(t *testing.T) {
 	}
 }
 
+func TestRunKubernetesObservationHasFixedTimeout(t *testing.T) {
+	started := time.Now()
+	_, err, timedOut := (&Service{runner: contextBlockingRunner{}, kubernetesObservationTimeout: 5 * time.Millisecond}).runKubernetesObservation(context.Background(), runner.Command{Executable: "kubectl"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("runKubernetesObservation() error = %v, want deadline exceeded", err)
+	}
+	if !timedOut {
+		t.Fatal("runKubernetesObservation() timedOut = false, want true")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("runKubernetesObservation() took %s, fixed deadline was not enforced", elapsed)
+	}
+}
+
 func TestVirshCommandPinsStableLocale(t *testing.T) {
 	command := NewService(&fakeRunner{}).virshCommand("domstate", "fixture-uuid")
 	want := []string{"LANG=C", "LC_ALL=C"}
@@ -510,6 +524,28 @@ func TestKubernetesAPIReachableWithZeroNodes(t *testing.T) {
 	states, finding, available, err := NewService(fake).readKubernetesNodes(context.Background(), upmcontext.Deployment{Kubeconfig: "/tmp/admin.conf"})
 	if err != nil || !available || finding != nil || len(states) != 0 {
 		t.Fatalf("states=%#v finding=%#v available=%t err=%v", states, finding, available, err)
+	}
+}
+
+func TestKubernetesObservationTimeoutIsUnavailableNotParentCancellation(t *testing.T) {
+	service := &Service{
+		runner:                       contextBlockingRunner{},
+		kubectlExecutable:            "kubectl",
+		kubernetesObservationTimeout: 5 * time.Millisecond,
+	}
+	states, finding, available, err := service.readKubernetesNodes(context.Background(), upmcontext.Deployment{Kubeconfig: "/tmp/admin.conf"})
+	if err != nil {
+		t.Fatalf("readKubernetesNodes() error = %v, want ordinary unavailable observation", err)
+	}
+	if available || len(states) != 0 || finding == nil || finding.Code != "KUBERNETES_API_TIMEOUT" {
+		t.Fatalf("states=%#v finding=%#v available=%t", states, finding, available)
+	}
+
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, _, err = service.readKubernetesNodes(parent, upmcontext.Deployment{Kubeconfig: "/tmp/admin.conf"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("parent-cancelled readKubernetesNodes() error = %v, want context canceled", err)
 	}
 }
 

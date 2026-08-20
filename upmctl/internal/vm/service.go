@@ -98,6 +98,19 @@ type Finding struct {
 	Message  string `json:"message"`
 }
 
+const (
+	FindingCodeKubernetesAPIUnavailable = "KUBERNETES_API_UNAVAILABLE"
+	FindingCodeKubernetesAPITimeout     = "KUBERNETES_API_TIMEOUT"
+)
+
+// IndicatesKubernetesAPIUnavailable classifies both an immediate client
+// failure and the fixed child-deadline expiry as the same unavailable
+// observation. Callers that need the more precise operator diagnosis can
+// still inspect Code.
+func (f Finding) IndicatesKubernetesAPIUnavailable() bool {
+	return f.Code == FindingCodeKubernetesAPIUnavailable || f.Code == FindingCodeKubernetesAPITimeout
+}
+
 type List struct {
 	Workspace string      `json:"workspace"`
 	Machines  []Machine   `json:"machines"`
@@ -118,11 +131,12 @@ type domainObservation struct {
 }
 
 type Service struct {
-	runner                runner.Runner
-	vagrantExecutable     string
-	virshExecutable       string
-	kubectlExecutable     string
-	sshObservationTimeout time.Duration
+	runner                       runner.Runner
+	vagrantExecutable            string
+	virshExecutable              string
+	kubectlExecutable            string
+	sshObservationTimeout        time.Duration
+	kubernetesObservationTimeout time.Duration
 }
 
 type sshProbeExpectation uint8
@@ -139,6 +153,14 @@ const (
 // the entire lifecycle Operation forever, even though the caller's bounded
 // postcondition window has expired.
 const sshObservationTimeout = 30 * time.Second
+
+// kubernetesObservationTimeout bounds the read-only Node inventory query used
+// by every VM/environment observation.  The Kubernetes client can otherwise
+// wait for its own network retry budget when a destroyed or failed cluster's
+// API endpoint is a black hole.  Environment Apply deliberately performs
+// several fresh observations to close drift races, so each individual query
+// needs the same kind of child deadline as the SSH probes above.
+const kubernetesObservationTimeout = 30 * time.Second
 
 // libvirtSystemURI is the same connection used by the fixed Vagrant mutation
 // environment. Explicitly bind every read-only virsh observation because a
@@ -550,6 +572,22 @@ func (s *Service) runSSHObservation(ctx context.Context, command runner.Command)
 	if timeout <= 0 {
 		timeout = sshObservationTimeout
 	}
+	return s.runChildDeadlineObservation(ctx, timeout, command)
+}
+
+// runKubernetesObservation keeps an unavailable Kubernetes API from
+// monopolizing the caller's much wider operation timeout. A child deadline is
+// reported as an ordinary unavailable observation; parent cancellation remains
+// fatal and is handled by readKubernetesNodes.
+func (s *Service) runKubernetesObservation(ctx context.Context, command runner.Command) (runner.Result, error, bool) {
+	timeout := s.kubernetesObservationTimeout
+	if timeout <= 0 {
+		timeout = kubernetesObservationTimeout
+	}
+	return s.runChildDeadlineObservation(ctx, timeout, command)
+}
+
+func (s *Service) runChildDeadlineObservation(ctx context.Context, timeout time.Duration, command runner.Command) (runner.Result, error, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	result, err := s.runner.Run(probeCtx, command)
@@ -563,7 +601,7 @@ func (s *Service) readKubernetesNodes(ctx context.Context, deployment upmcontext
 		finding := newFinding("KUBECONFIG_NOT_FOUND", "kubernetes", "", "kubeconfig was not found; Kubernetes state is unknown")
 		return states, &finding, false, nil
 	}
-	result, err := s.runner.Run(ctx, runner.Command{
+	result, err, timedOut := s.runKubernetesObservation(ctx, runner.Command{
 		Executable: s.kubectlExecutable,
 		Args:       []string{"--kubeconfig", deployment.Kubeconfig, "get", "nodes", "-o", "json"},
 	})
@@ -571,7 +609,11 @@ func (s *Service) readKubernetesNodes(ctx context.Context, deployment upmcontext
 		if ctx.Err() != nil {
 			return states, nil, false, ctx.Err()
 		}
-		finding := newFinding("KUBERNETES_API_UNAVAILABLE", "kubernetes", "", "Kubernetes API state is unavailable")
+		if timedOut {
+			finding := newFinding(FindingCodeKubernetesAPITimeout, "kubernetes", "", "fixed read-only Kubernetes Node observation exceeded its bounded timeout")
+			return states, &finding, false, nil
+		}
+		finding := newFinding(FindingCodeKubernetesAPIUnavailable, "kubernetes", "", "Kubernetes API state is unavailable")
 		return states, &finding, false, nil
 	}
 
