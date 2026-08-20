@@ -325,6 +325,28 @@ kubectl --kubeconfig "$KUBECONFIG" get nodes -o json
 
 ## 5. 超时、中断和时钟
 
+固定 cluster stop/restart 同时存在三层有界窗口：kubelet graceful node shutdown 为 60 秒，
+bootstrap Vagrantfile 的 guest graceful halt 为 180 秒，upmctl 对单台 halt 的外层执行边界为
+300 秒。三者必须保持严格递增。若本地 Vagrantfile缺少 180 秒配置，或运维人员使用
+`virsh destroy`/强制断电，停止继续测试并重新部署与候选 commit 匹配的 bootstrap companion。
+
+libvirt domain 使用 UTC RTC；guest 应显示 `Timezone=Asia/Shanghai` 且 `LocalRTC=no`。如果
+`LocalRTC=yes`，开机时 chronyd 可能产生约 8 小时时钟修正，Operation、kubelet和containerd
+日志会难以关联。排查时必须先确认 kubelet真实启动参数，再读取其 `--config` 指向的文件：
+
+```bash
+vagrant ssh k8s-1 -c 'timedatectl show -p Timezone -p LocalRTC'
+vagrant ssh k8s-1 -c 'sudo systemctl show kubelet -p ExecStart'
+vagrant ssh k8s-1 -c \
+  "sudo awk '/^shutdownGracePeriod(CriticalPods)?:/' /etc/kubernetes/kubelet-config.yaml"
+```
+
+若 cluster start/restart 的 Vagrant receipt 为 exit 0，但 Operation 因 Pod
+`CreateContainerError` 或 `failed to reserve container name` 进入 `PARTIAL`，不要重复 Apply。
+保存 Operation journal、Pod events 以及目标节点 kubelet/containerd日志；只在受控测试环境和
+单独维护授权下处理精确 CRI ID，恢复健康后对原 Operation执行 `operation resume`，并验证
+journal 中 Vagrant `COMMAND_COMPLETED` 数量没有增加。
+
 `--timeout` 接受 Go duration，且必须大于 0，例如 `30s`、`2m`。它主要限制 `status`、VM 观察、Plan 生成和 Preflight 中的外部只读命令。
 Kubernetes Node inventory 另有每次 30 秒的内部子上限，避免失败或已销毁集群的不可达 API
 在一次 Apply 的多个 fresh observation 边界重复消耗整个父超时。

@@ -18,6 +18,7 @@ import (
 
 	"github.com/upmio/kubespray-upm/upmctl/internal/admission"
 	"github.com/upmio/kubespray-upm/upmctl/internal/approval"
+	"github.com/upmio/kubespray-upm/upmctl/internal/clusterhealth"
 	upmconfig "github.com/upmio/kubespray-upm/upmctl/internal/config"
 	upmcontext "github.com/upmio/kubespray-upm/upmctl/internal/context"
 	"github.com/upmio/kubespray-upm/upmctl/internal/environmentconfig"
@@ -32,6 +33,68 @@ import (
 
 type countingRunner struct {
 	calls int
+}
+
+type clusterNodeCompositionRunner struct {
+	commands []runner.Command
+}
+
+func (r *clusterNodeCompositionRunner) Run(_ context.Context, command runner.Command) (runner.Result, error) {
+	r.commands = append(r.commands, command)
+	selector := ""
+	for _, arg := range command.Args {
+		if strings.HasPrefix(arg, "spec.nodeName=") {
+			selector = arg
+			break
+		}
+	}
+	node := strings.TrimPrefix(selector, "spec.nodeName=")
+	if node != "k8s-1" && node != "k8s-2" {
+		return runner.Result{}, fmt.Errorf("unexpected node selector %q", selector)
+	}
+	pods := fmt.Sprintf(`{"apiVersion":"v1","kind":"PodList","items":[
+{"metadata":{"name":"cilium-%[1]s","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"%[1]s"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"kube-proxy-%[1]s","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"%[1]s"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}
+]}`, node)
+	return runner.Result{Started: true, ExitCode: 0, Stdout: pods}, nil
+}
+
+func TestNewComposesPrimaryStaticMirrorRequirementsOnlyForK8s1(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubectl := filepath.Join(dir, "kubectl")
+	kubeconfig := filepath.Join(dir, "admin.conf")
+	if err := os.WriteFile(kubectl, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kubeconfig, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	commandRunner := &clusterNodeCompositionRunner{}
+	service := New(commandRunner)
+	deployment := upmcontext.Deployment{Kubeconfig: kubeconfig}
+	config := upmconfig.Config{NetworkPlugin: "cilium"}
+
+	primary := service.clusterNodeHealth(context.Background(), deployment, config, "k8s-1")
+	if primary.Complete || !containsString(primary.Codes, clusterhealth.StaticPodMissing) {
+		t.Fatalf("k8s-1 health = %#v, want required static mirror Pod failure", primary)
+	}
+	worker := service.clusterNodeHealth(context.Background(), deployment, config, "k8s-2")
+	if !worker.Complete || containsString(worker.Codes, clusterhealth.StaticPodMissing) {
+		t.Fatalf("k8s-2 health = %#v, want no control-plane static Pod requirement", worker)
+	}
+	if len(commandRunner.commands) != 2 {
+		t.Fatalf("node health commands = %#v, want two targeted queries", commandRunner.commands)
+	}
+	for _, command := range commandRunner.commands {
+		joined := strings.Join(command.Args, " ")
+		if !strings.Contains(joined, "--field-selector spec.nodeName=k8s-") || strings.Contains(joined, "get pods -A -o json") {
+			t.Fatalf("node health query lost target field selector: %#v", command.Args)
+		}
+	}
 }
 
 func TestStatusMapsVagrantWorkspaceContentionToStableError(t *testing.T) {

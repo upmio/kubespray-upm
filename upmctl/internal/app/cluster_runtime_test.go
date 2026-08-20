@@ -449,7 +449,7 @@ func TestClusterStartExecutesControlPlaneFirstAndRequiresHealthEvidence(t *testi
 	}
 	started12 := clusterRunningList(pre, "k8s-1", "k8s-2")
 	started123 := clusterRunningList(pre, "k8s-1", "k8s-2", "k8s-3")
-	service.observe = sequenceObserver(t, pre, pre, pre, started1Converging, started1, started1, started12, started12, started123, started123)
+	service.observe = sequenceObserver(t, pre, pre, pre, started1Converging, started1, started1, started1, started12, started12, started123, started123)
 
 	result, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID, ApplyRequest{RequestID: "req-cluster-start", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
 	if appErr != nil {
@@ -458,8 +458,269 @@ func TestClusterStartExecutesControlPlaneFirstAndRequiresHealthEvidence(t *testi
 	if result.Operation.Status != "SUCCEEDED" || result.Operation.LastCompletedStep != "cluster-03-start" {
 		t.Fatalf("cluster start result = %#v", result.Operation)
 	}
-	if healthCalls != 4 {
-		t.Fatalf("cluster node health calls = %d, want one initial convergence retry plus one per remaining start step", healthCalls)
+	if healthCalls != 5 {
+		t.Fatalf("cluster node health calls = %d, want two k8s-1 convergence retries plus one check per remaining start step", healthCalls)
+	}
+	commandRunner.AssertDone(t)
+}
+
+func TestClusterStartDoesNotStartNextNodeBeforeCurrentNodeHealthIsProven(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectl := lifecycleKubectlExecutable(t)
+	planner := New(stoppedClusterPlanFixture(kubeconfig, kubectl))
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	pre, appErr := planner.ListVMs(context.Background(), workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	candidate, appErr := planner.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStart, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	grantTestApproval(t, workspace, candidate, "req-cluster-start-node-health-gate-approval")
+
+	vagrant := lifecycleVagrantExecutable(t)
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandRunner := testkit.NewScriptedRunner(
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "up", "k8s-1"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+	)
+	service := New(commandRunner)
+	service.vagrantExecutable = vagrant
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	service.clusterNodeHealth = func(context.Context, upmcontext.Deployment, upmconfig.Config, string) postconditionEvidence {
+		healthy := false
+		return postconditionEvidence{CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, Complete: false, Codes: []string{"CLUSTER_HEALTH_CNI_POD_NOT_READY"}}
+	}
+	service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+		return clusterVerifyEvidence{Complete: false}
+	}
+	service.postconditionTimeout = 0
+	started1 := clusterRunningList(pre, "k8s-1")
+	service.observe = sequenceObserver(t, pre, pre, pre, started1, started1, started1)
+
+	result, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-cluster-start-node-health-gate", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if commandRunner.CallCount() != 1 {
+		t.Fatalf("cluster start crossed the unhealthy k8s-1 boundary: Vagrant command count=%d, want 1", commandRunner.CallCount())
+	}
+	if result.Operation.LastCompletedStep != "" || result.Operation.Terminal == nil {
+		t.Fatalf("unhealthy first-node boundary = %#v, want no completed start step", result.Operation)
+	}
+	if result.Operation.Status != "PARTIAL" || result.Operation.SideEffectState != "MAY_HAVE_STARTED" || result.Operation.Terminal.ReasonCode != "CLUSTER_POSTCONDITION_NOT_PROVEN" {
+		t.Fatalf("successful first-node command with unproven health = %#v, want PARTIAL/MAY_HAVE_STARTED/CLUSTER_POSTCONDITION_NOT_PROVEN", result.Operation)
+	}
+	for _, entry := range result.Operation.Journal.Entries {
+		if payload, ok := entry.Payload.(operation.StepRunning); ok && payload.StepID == "cluster-02-start" {
+			t.Fatalf("k8s-2 started before k8s-1 CNI/critical DaemonSets were healthy: %#v", result.Operation.Journal.Entries)
+		}
+	}
+}
+
+func TestClusterStartResumeDoesNotBypassIntermediateNodeHealthGate(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectl := lifecycleKubectlExecutable(t)
+	planner := New(stoppedClusterPlanFixture(kubeconfig, kubectl))
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	pre, appErr := planner.ListVMs(context.Background(), workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	candidate, appErr := planner.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStart, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	grantTestApproval(t, workspace, candidate, "req-cluster-start-resume-node-health-gate-approval")
+
+	vagrant := lifecycleVagrantExecutable(t)
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandRunner := testkit.NewScriptedRunner(
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "up", "k8s-1"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "up", "k8s-2"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "up", "k8s-3"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+	)
+	service := New(commandRunner)
+	service.vagrantExecutable = vagrant
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	k8s2Recovered := false
+	service.clusterNodeHealth = func(_ context.Context, _ upmcontext.Deployment, _ upmconfig.Config, node string) postconditionEvidence {
+		healthy := node != "k8s-2" || k8s2Recovered
+		codes := []string{}
+		if !healthy {
+			codes = append(codes, "CLUSTER_HEALTH_CNI_POD_NOT_READY")
+		}
+		return postconditionEvidence{CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, Complete: healthy, Codes: codes}
+	}
+	service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+		return clusterVerifyEvidence{Complete: k8s2Recovered}
+	}
+	service.postconditionTimeout = 0
+	started1 := clusterRunningList(pre, "k8s-1")
+	started12 := clusterRunningList(pre, "k8s-1", "k8s-2")
+	started12Converging := cloneVMList(started12)
+	for index := range started12Converging.Machines {
+		if started12Converging.Machines[index].Name != "k8s-2" {
+			continue
+		}
+		started12Converging.Machines[index].Health = "RUNNING_DEGRADED"
+		started12Converging.Machines[index].Kubernetes.Present = false
+		started12Converging.Machines[index].Kubernetes.Ready = false
+		started12Converging.Machines[index].Kubernetes.State = "missing"
+	}
+	started123 := clusterRunningList(pre, "k8s-1", "k8s-2", "k8s-3")
+	service.observe = sequenceObserver(t,
+		pre, pre, pre,
+		started1, started1, started12Converging,
+		started12,
+		started12, started12, started123,
+	)
+
+	first, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-cluster-start-resume-node-health-gate", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if first.Operation.Status != "PARTIAL" || first.Operation.LastCompletedStep != "cluster-01-start" || !first.Operation.Recovery.ResumeAvailable {
+		t.Fatalf("intermediate node boundary = %#v", first.Operation)
+	}
+	if commandRunner.CallCount() != 2 {
+		t.Fatalf("initial operation Vagrant command count=%d, want k8s-1 and k8s-2 only", commandRunner.CallCount())
+	}
+
+	stillBlocked, appErr := service.ResumeOperation(context.Background(), workspace, workspace,
+		first.Operation.Operation.OperationID, fixedClock(now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("blocked ResumeOperation() error = %#v", appErr)
+	}
+	if stillBlocked.Status != "PARTIAL" || stillBlocked.LastCompletedStep != "cluster-01-start" || !stillBlocked.Recovery.ResumeAvailable {
+		t.Fatalf("resume bypassed unhealthy k8s-2 boundary = %#v", stillBlocked)
+	}
+	if commandRunner.CallCount() != 2 {
+		t.Fatalf("resume started k8s-3 while k8s-2 was unhealthy: Vagrant command count=%d, want 2", commandRunner.CallCount())
+	}
+
+	k8s2Recovered = true
+	resumed, appErr := service.ResumeOperation(context.Background(), workspace, workspace,
+		first.Operation.Operation.OperationID, fixedClock(now.Add(4*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("recovered ResumeOperation() error = %#v", appErr)
+	}
+	if resumed.Status != "SUCCEEDED" || resumed.LastCompletedStep != "cluster-03-start" || resumed.Terminal == nil || resumed.Terminal.ReasonCode != "CLUSTER_WORKFLOW_SUCCEEDED" {
+		t.Fatalf("recovered cluster operation = %#v", resumed)
+	}
+	if commandRunner.CallCount() != 3 {
+		t.Fatalf("recovery replayed k8s-2 or omitted k8s-3: Vagrant command count=%d, want 3", commandRunner.CallCount())
+	}
+	commandRunner.AssertDone(t)
+}
+
+func TestClusterStartResumeProvesRecoveredHealthWithoutReplayingVagrantReceipts(t *testing.T) {
+	workspace, kubeconfig := managedLifecyclePlanWorkspace(t)
+	kubectl := lifecycleKubectlExecutable(t)
+	planner := New(stoppedClusterPlanFixture(kubeconfig, kubectl))
+	now := time.Date(2026, 7, 17, 8, 0, 0, 0, time.UTC)
+	pre, appErr := planner.ListVMs(context.Background(), workspace, workspace)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	candidate, appErr := planner.PlanClusterLifecycle(context.Background(), workspace, workspace, upmplan.ActionClusterStart, now)
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	grantTestApproval(t, workspace, candidate, "req-cluster-start-resume-health-approval")
+
+	vagrant := lifecycleVagrantExecutable(t)
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandRunner := testkit.NewScriptedRunner(
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "up", "k8s-1"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "up", "k8s-2"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(clusterVagrantCommand(vagrant, canonicalWorkspace, "up", "k8s-3"), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+	)
+	service := New(commandRunner)
+	service.vagrantExecutable = vagrant
+	service.mutationEnv = func() (vmstart.Environment, error) { return nil, nil }
+	externallyRecovered := false
+	service.clusterNodeHealth = func(_ context.Context, _ upmcontext.Deployment, _ upmconfig.Config, node string) postconditionEvidence {
+		healthy := node != "k8s-3" || externallyRecovered
+		return postconditionEvidence{CNIHealthy: &healthy, CriticalDaemonSetsHealthy: &healthy, Complete: healthy}
+	}
+	service.clusterVerify = func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence {
+		return clusterVerifyEvidence{Complete: externallyRecovered}
+	}
+	// Make the first health gate deterministic: all three Vagrant commands
+	// succeed and all VMs are running, but the final Kubernetes health proof
+	// expires immediately. Resume must consume only the durable receipts and a
+	// fresh read-only observation after the external recovery.
+	service.postconditionTimeout = 0
+	started1 := clusterRunningList(pre, "k8s-1")
+	started12 := clusterRunningList(pre, "k8s-1", "k8s-2")
+	started123 := clusterRunningList(pre, "k8s-1", "k8s-2", "k8s-3")
+	service.observe = sequenceObserver(t, pre, pre, pre, started1, started1, started12, started12, started123, started123)
+
+	first, appErr := service.ApplyPlan(context.Background(), workspace, workspace, candidate.PlanID,
+		ApplyRequest{RequestID: "req-cluster-start-resume-health", CLIVersion: "test"}, fixedClock(now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("initial ApplyPlan() error = %#v", appErr)
+	}
+	if first.Operation.Status != "PARTIAL" || first.Operation.Terminal == nil || first.Operation.Terminal.ReasonCode != "CLUSTER_POSTCONDITION_NOT_PROVEN" {
+		t.Fatalf("initial health-timeout cluster operation = %#v", first.Operation)
+	}
+	if first.Operation.LastCompletedStep != "cluster-02-start" || !first.Operation.Recovery.ResumeAvailable {
+		t.Fatalf("initial recovery boundary = %#v", first.Operation)
+	}
+	if commandRunner.CallCount() != 3 {
+		t.Fatalf("initial Vagrant command count = %d, want 3", commandRunner.CallCount())
+	}
+
+	externallyRecovered = true
+	resumed, appErr := service.ResumeOperation(context.Background(), workspace, workspace,
+		first.Operation.Operation.OperationID, fixedClock(now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ResumeOperation() error = %#v", appErr)
+	}
+	if resumed.Status != "SUCCEEDED" || resumed.Terminal == nil || resumed.Terminal.ReasonCode != "CLUSTER_WORKFLOW_RECOVERED" {
+		t.Fatalf("resumed cluster operation = %#v", resumed)
+	}
+	if resumed.LastCompletedStep != "cluster-03-start" || resumed.Recovery.ResumeRequired || resumed.Recovery.ResumeAvailable {
+		t.Fatalf("resumed recovery boundary = %#v", resumed)
+	}
+	if commandRunner.CallCount() != 3 {
+		t.Fatalf("resume replayed a successful Vagrant receipt: command count=%d, want 3", commandRunner.CallCount())
+	}
+
+	stepRuns := map[string]int{}
+	receipts := map[string]int{}
+	recoveryObservations := 0
+	for _, entry := range resumed.Journal.Entries {
+		switch payload := entry.Payload.(type) {
+		case operation.StepRunning:
+			stepRuns[payload.StepID]++
+		case operation.CommandCompleted:
+			receipts[payload.StepID]++
+		case operation.ObservationRecorded:
+			if payload.Phase == "RECOVERY" {
+				recoveryObservations++
+			}
+		}
+	}
+	for _, stepID := range []string{"cluster-01-start", "cluster-02-start", "cluster-03-start"} {
+		if stepRuns[stepID] != 1 || receipts[stepID] != 1 {
+			t.Fatalf("resume did not preserve exactly-once Vagrant evidence for %s: runs=%d receipts=%d", stepID, stepRuns[stepID], receipts[stepID])
+		}
+	}
+	if recoveryObservations != 1 {
+		t.Fatalf("recovery observation count = %d, want 1", recoveryObservations)
 	}
 	commandRunner.AssertDone(t)
 }

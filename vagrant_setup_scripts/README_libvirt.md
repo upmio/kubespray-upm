@@ -536,6 +536,7 @@ cd "$REPO_ROOT/vagrant_setup_scripts"
 | cert-manager | True |
 | local-path-provisioner | False |
 | 时区 | Asia/Shanghai |
+| guest RTC | UTC（`RTC in local TZ: no`） |
 
 ### 9.3 附加磁盘
 
@@ -615,6 +616,24 @@ vagrant up --provider=libvirt --no-parallel --provision
 vagrant provision --provision-with ansible
 vagrant destroy -f
 ```
+
+bootstrap companion 的 Vagrantfile 将 `config.vm.graceful_halt_timeout` 固定为 180 秒；该值
+大于 kubelet 默认的 60 秒 graceful node shutdown，并小于 upmctl 对单台 `vagrant halt`
+设置的 300 秒外层边界。正常停机应使用 `vagrant halt`，或通过 upmctl 的
+Plan/Approval/Apply 工作流执行 cluster stop/restart；不要用 `virsh destroy` 模拟成功停机。
+
+guest provisioning 会保持系统时区为 `Asia/Shanghai`，但将硬件时钟明确设为 UTC，以匹配
+libvirt domain 的 UTC clock。部署或故障恢复后可逐台核验：
+
+```bash
+vagrant ssh k8s-1 -c 'timedatectl'
+vagrant ssh k8s-1 -c \
+  "sudo awk '/^shutdownGracePeriod(CriticalPods)?:/' /etc/kubernetes/kubelet-config.yaml"
+```
+
+期望 `RTC in local TZ: no`，且实际 kubelet 启动参数指向的配置文件显示
+`shutdownGracePeriod: 60s`、`shutdownGracePeriodCriticalPods: 20s`。不要读取未被 kubelet
+`--config` 参数引用的同名文件来判定生效值。
 
 virsh 中的 domain 名带有 `kubespray` 前缀，先以实际输出为准：
 

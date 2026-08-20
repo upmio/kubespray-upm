@@ -1,3 +1,4 @@
+---
 apiVersion: upmctl.test/v1
 kind: ReleaseTestCatalog
 metadata:
@@ -460,6 +461,16 @@ groups:
         evidence: [ordered-journal, domain-states, node-bootIDs, verify]
         status: VERIFIED_REAL_E2E
         evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+      - id: G5-004
+        story: "bootstrap UTC RTC and graceful cluster shutdown contract"
+        level: DESTRUCTIVE_E2E
+        command: "fresh bootstrap → inspect every guest clock/kubelet config → cluster stop/start/restart"
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        expected: "every guest LocalRTC=no and Timezone=Asia/Shanghai; kubelet shutdown grace is 60s; Vagrant graceful halt is 180s; no force poweroff, boot-time 8h clock step, CreateContainerError, or reserved container name"
+        evidence: [bootstrap-archive, guest-clock-state, kubelet-config, ordered-journal, vagrant-debug, libvirt-events, current-boot-journal, pod-events, verify, report]
+        status: PENDING_AUTHORIZED_E2E
 
   - id: G6
     name: node-scale

@@ -35,6 +35,8 @@ const (
 	CNIPodNotReady            = "CLUSTER_HEALTH_CNI_POD_NOT_READY"
 	DaemonSetMissing          = "CLUSTER_HEALTH_DAEMONSET_POD_MISSING"
 	DaemonSetNotReady         = "CLUSTER_HEALTH_DAEMONSET_POD_NOT_READY"
+	StaticPodMissing          = "CLUSTER_HEALTH_STATIC_POD_MISSING"
+	StaticPodNotReady         = "CLUSTER_HEALTH_STATIC_POD_NOT_READY"
 	PodNotHealthy             = "CLUSTER_HEALTH_POD_NOT_HEALTHY"
 	DNSUnavailable            = "CLUSTER_HEALTH_DNS_ENDPOINT_UNAVAILABLE"
 	UnexpectedPod             = "CLUSTER_HEALTH_UNEXPECTED_POD_NODE"
@@ -81,6 +83,7 @@ type NodeRequest struct {
 	Kubeconfig         string
 	Node               string
 	CriticalDaemonSets []string
+	RequiredStaticPods []string
 	Timeout            time.Duration
 }
 
@@ -115,6 +118,9 @@ func (c *Checker) CheckNode(ctx context.Context, request NodeRequest) (Result, e
 	if err := validateDaemonSets(request.CriticalDaemonSets); err != nil {
 		return result, err
 	}
+	if err := validateStaticPods(request.RequiredStaticPods); err != nil {
+		return result, err
+	}
 	run, err := c.query(ctx, request.KubectlExecutable, request.Kubeconfig, []string{"get", "pods", "-A", "--field-selector", "spec.nodeName=" + request.Node, "-o", "json"}, request.Timeout)
 	if err != nil {
 		result.Findings = append(result.Findings, Finding{Code: NodeQueryFailed, Severity: "error", Resource: request.Node, Message: "Kubernetes pod query failed"})
@@ -125,7 +131,7 @@ func (c *Checker) CheckNode(ctx context.Context, request NodeRequest) (Result, e
 		result.Findings = append(result.Findings, Finding{Code: InvalidResponse, Severity: "error", Resource: request.Node, Message: "Kubernetes pod response could not be parsed"})
 		return result, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
-	result = evaluateNode(request.Node, request.CriticalDaemonSets, pods)
+	result = evaluateNode(request.Node, request.CriticalDaemonSets, request.RequiredStaticPods, pods)
 	return result, nil
 }
 
@@ -254,6 +260,31 @@ func validateDaemonSets(values []string) error {
 	return nil
 }
 
+func validateStaticPods(values []string) error {
+	if len(values) > 4 {
+		return errors.New("clusterhealth: at most four static Pods are supported")
+	}
+	allowed := map[string]bool{"etcd": true, "kube-apiserver": true, "kube-controller-manager": true, "kube-scheduler": true}
+	seen := map[string]bool{}
+	for _, value := range values {
+		if !allowed[value] {
+			return fmt.Errorf("clusterhealth: unsupported static Pod %q", value)
+		}
+		if seen[value] {
+			return fmt.Errorf("clusterhealth: duplicate static Pod %q", value)
+		}
+		seen[value] = true
+	}
+	return nil
+}
+
+func requiredStaticPodsForNode(node string) []string {
+	if node != "k8s-1" {
+		return nil
+	}
+	return []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}
+}
+
 type podList struct {
 	Items json.RawMessage `json:"items"`
 }
@@ -318,10 +349,11 @@ func decodeEndpoints(value string) (bool, error) {
 	return false, nil
 }
 
-func evaluateNode(node string, required []string, pods []pod) Result {
+func evaluateNode(node string, required, requiredStatic []string, pods []pod) Result {
 	result := Result{Complete: true, CNIHealthy: true, CriticalDaemonSetsHealthy: true, NodesHealthy: true, Findings: []Finding{}}
 	foundCNI := false
 	found := map[string]bool{}
+	foundStatic := map[string]bool{}
 	requiredSet := map[string]bool{}
 	for _, name := range required {
 		requiredSet[name] = true
@@ -335,6 +367,19 @@ func evaluateNode(node string, required []string, pods []pod) Result {
 		}
 		if item.Metadata.DeletionTimestamp != nil {
 			continue
+		}
+		if podUnhealthy(item) {
+			result.NodesHealthy = false
+			result.Findings = append(result.Findings, Finding{Code: PodNotHealthy, Severity: "error", Resource: item.Metadata.Namespace + "/" + item.Metadata.Name, Message: "node Pod is not in a healthy phase"})
+		}
+		for _, name := range requiredStatic {
+			if isStaticMirrorPod(item, node, name) {
+				foundStatic[name] = true
+				if !clusterPodHealthy(item) {
+					result.NodesHealthy = false
+					result.Findings = append(result.Findings, Finding{Code: StaticPodNotReady, Severity: "error", Resource: name, Message: "required static mirror Pod is not healthy"})
+				}
+			}
 		}
 		owner := daemonSetOwner(item)
 		ready := podReady(item)
@@ -365,7 +410,13 @@ func evaluateNode(node string, required []string, pods []pod) Result {
 			result.Findings = append(result.Findings, Finding{Code: DaemonSetMissing, Severity: "error", Resource: name, Message: "critical DaemonSet Pod was not found on the node"})
 		}
 	}
-	result.Complete = result.CNIHealthy && result.CriticalDaemonSetsHealthy
+	for _, name := range requiredStatic {
+		if !foundStatic[name] {
+			result.NodesHealthy = false
+			result.Findings = append(result.Findings, Finding{Code: StaticPodMissing, Severity: "error", Resource: name, Message: "required static mirror Pod was not found on the node"})
+		}
+	}
+	result.Complete = result.CNIHealthy && result.CriticalDaemonSetsHealthy && result.NodesHealthy
 	sort.Slice(result.Findings, func(i, j int) bool {
 		if result.Findings[i].Code != result.Findings[j].Code {
 			return result.Findings[i].Code < result.Findings[j].Code
@@ -394,7 +445,7 @@ func evaluateCluster(nodes, required []string, pods []pod, dns bool, dnsService 
 				nodePods = append(nodePods, item)
 			}
 		}
-		nodeResult := evaluateNode(node, required, nodePods)
+		nodeResult := evaluateNode(node, required, requiredStaticPodsForNode(node), nodePods)
 		result.CNIHealthy = result.CNIHealthy && nodeResult.CNIHealthy
 		result.CriticalDaemonSetsHealthy = result.CriticalDaemonSetsHealthy && nodeResult.CriticalDaemonSetsHealthy
 		result.NodesHealthy = result.NodesHealthy && nodeResult.NodesHealthy
@@ -404,13 +455,14 @@ func evaluateCluster(nodes, required []string, pods []pod, dns bool, dnsService 
 		if item.Metadata.DeletionTimestamp != nil {
 			continue
 		}
+		_, known := knownNodes[item.Spec.NodeName]
 		if item.Spec.NodeName != "" {
-			if _, known := knownNodes[item.Spec.NodeName]; !known {
+			if !known {
 				result.NodesHealthy = false
 				result.Findings = append(result.Findings, Finding{Code: UnexpectedPod, Severity: "error", Resource: item.Metadata.Name, Message: "cluster Pod is assigned to a node outside the managed topology"})
 			}
 		}
-		if item.Status.Phase == "Failed" || item.Status.Phase == "Unknown" || item.Status.Phase == "Pending" || (item.Status.Phase == "Running" && !clusterPodHealthy(item)) {
+		if !known && podUnhealthy(item) {
 			result.NodesHealthy = false
 			result.Findings = append(result.Findings, Finding{Code: PodNotHealthy, Severity: "error", Resource: item.Metadata.Namespace + "/" + item.Metadata.Name, Message: "cluster Pod is not in a healthy phase"})
 		}
@@ -429,6 +481,25 @@ func evaluateCluster(nodes, required []string, pods []pod, dns bool, dnsService 
 		return result.Findings[i].Resource < result.Findings[j].Resource
 	})
 	return result
+}
+
+func podUnhealthy(item pod) bool {
+	switch item.Status.Phase {
+	case "Succeeded":
+		return false
+	case "Running":
+		return !clusterPodHealthy(item)
+	default:
+		return true
+	}
+}
+
+func isStaticMirrorPod(item pod, node, name string) bool {
+	if item.Metadata.Namespace != "kube-system" || item.Metadata.Name != name+"-"+node {
+		return false
+	}
+	_, mirror := item.Metadata.Annotations["kubernetes.io/config.mirror"]
+	return mirror
 }
 
 func daemonSetOwner(item pod) string {

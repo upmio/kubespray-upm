@@ -49,6 +49,10 @@ func podListJSON() string {
 	return `{"apiVersion":"v1","kind":"PodList","items":[
 {"metadata":{"name":"cilium-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
 {"metadata":{"name":"kube-proxy-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"etcd-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-etcd"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-apiserver-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-apiserver"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-controller-manager-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-controller"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-scheduler-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-scheduler"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
 {"metadata":{"name":"cilium-k8s-2","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-2"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
 {"metadata":{"name":"kube-proxy-k8s-2","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-2"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
 {"metadata":{"name":"cilium-k8s-3","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-3"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
@@ -79,6 +83,165 @@ func TestCheckNodeRequiresOnlyBoundReadOnlyKubectlAndReportsHealthy(t *testing.T
 	}
 	if len(checkerRun.seen) != 1 || checkerRun.seen[0].Executable != kubectl || !checkerRun.seen[0].CleanEnv || len(checkerRun.seen[0].Env) != 0 {
 		t.Fatalf("command boundary = %#v", checkerRun.seen)
+	}
+}
+
+func TestCheckNodeReportsNonTerminatingUnhealthyPod(t *testing.T) {
+	tests := []struct {
+		name       string
+		metadata   string
+		status     string
+		wantHealth bool
+	}{
+		{name: "failed", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Failed"}`},
+		{name: "unknown", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Unknown"}`},
+		{name: "pending", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Pending"}`},
+		{name: "empty phase", metadata: `{"name":"workload","namespace":"default"}`, status: `{}`},
+		{name: "running without ready", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Running"}`},
+		{name: "running ready false", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Running","conditions":[{"type":"Ready","status":"False"}]}`},
+		{name: "succeeded is healthy", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Succeeded"}`, wantHealth: true},
+		{name: "terminating pending is ignored", metadata: `{"name":"workload","namespace":"default","deletionTimestamp":"2026-08-21T00:00:00Z"}`, status: `{"phase":"Pending"}`, wantHealth: true},
+		{name: "running static mirror without ready is healthy", metadata: `{"name":"workload","namespace":"default","annotations":{"kubernetes.io/config.mirror":"mirror-workload"}}`, status: `{"phase":"Running"}`, wantHealth: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			kubectl, kubeconfig := checkerFixture(t)
+			nodePods := fmt.Sprintf(`{"apiVersion":"v1","kind":"PodList","items":[
+{"metadata":{"name":"cilium-k8s-2","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-2"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"kube-proxy-k8s-2","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-2"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":%s,"spec":{"nodeName":"k8s-2"},"status":%s}
+]}`, test.metadata, test.status)
+			checkerRun := &checkerRunner{results: map[string]runner.Result{
+				kubectl + " [--kubeconfig " + kubeconfig + " get pods -A --field-selector spec.nodeName=k8s-2 -o json]": {Started: true, ExitCode: 0, Stdout: nodePods},
+			}}
+			checker, err := New(checkerRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, checkErr := checker.CheckNode(context.Background(), NodeRequest{
+				KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-2",
+				CriticalDaemonSets: []string{"cilium", "kube-proxy"}, Timeout: time.Second,
+			})
+			if checkErr != nil {
+				t.Fatalf("CheckNode() error = %v", checkErr)
+			}
+			found := false
+			for _, finding := range result.Findings {
+				if finding.Code == PodNotHealthy && finding.Resource == "default/workload" {
+					found = true
+					break
+				}
+			}
+			if test.wantHealth {
+				if !result.Complete || !result.NodesHealthy || found {
+					t.Fatalf("CheckNode() = %#v, want healthy ignored/special Pod", result)
+				}
+				return
+			}
+			if result.Complete || result.NodesHealthy || !found {
+				t.Fatalf("CheckNode() = %#v, want PodNotHealthy", result)
+			}
+		})
+	}
+}
+
+func TestCheckNodeRequiresConfiguredStaticMirrorPods(t *testing.T) {
+	kubectl, kubeconfig := checkerFixture(t)
+	nodePods := `{"apiVersion":"v1","kind":"PodList","items":[
+{"metadata":{"name":"cilium-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"kube-proxy-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}
+]}`
+	checkerRun := &checkerRunner{results: map[string]runner.Result{
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A --field-selector spec.nodeName=k8s-1 -o json]": {Started: true, ExitCode: 0, Stdout: nodePods},
+	}}
+	checker, err := New(checkerRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, checkErr := checker.CheckNode(context.Background(), NodeRequest{
+		KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-1",
+		CriticalDaemonSets: []string{"cilium", "kube-proxy"},
+		RequiredStaticPods: []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"},
+		Timeout:            time.Second,
+	})
+	if checkErr != nil {
+		t.Fatalf("CheckNode() error = %v", checkErr)
+	}
+	if result.Complete || result.NodesHealthy {
+		t.Fatalf("CheckNode() = %#v, want missing static Pods to block", result)
+	}
+	missing := map[string]bool{}
+	for _, finding := range result.Findings {
+		if finding.Code == StaticPodMissing {
+			missing[finding.Resource] = true
+		}
+	}
+	for _, name := range []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
+		if !missing[name] {
+			t.Fatalf("missing %s finding: %#v", name, result.Findings)
+		}
+	}
+}
+
+func TestCheckNodeReportsUnhealthyRequiredStaticMirrorPod(t *testing.T) {
+	kubectl, kubeconfig := checkerFixture(t)
+	nodePods := `{"apiVersion":"v1","kind":"PodList","items":[
+{"metadata":{"name":"cilium-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"kube-proxy-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"etcd-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-etcd"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-apiserver-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-apiserver"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Pending"}},
+{"metadata":{"name":"kube-controller-manager-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-controller"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-scheduler-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-scheduler"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}}
+]}`
+	checkerRun := &checkerRunner{results: map[string]runner.Result{
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A --field-selector spec.nodeName=k8s-1 -o json]": {Started: true, ExitCode: 0, Stdout: nodePods},
+	}}
+	checker, err := New(checkerRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, checkErr := checker.CheckNode(context.Background(), NodeRequest{
+		KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-1",
+		CriticalDaemonSets: []string{"cilium", "kube-proxy"},
+		RequiredStaticPods: []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"},
+		Timeout:            time.Second,
+	})
+	if checkErr != nil {
+		t.Fatalf("CheckNode() error = %v", checkErr)
+	}
+	for _, finding := range result.Findings {
+		if finding.Code == StaticPodNotReady && finding.Resource == "kube-apiserver" {
+			return
+		}
+	}
+	t.Fatalf("StaticPodNotReady finding missing: %#v", result.Findings)
+}
+
+func TestCheckNodeAcceptsHealthyRequiredStaticMirrorPodsWithoutReadyCondition(t *testing.T) {
+	kubectl, kubeconfig := checkerFixture(t)
+	nodePods := `{"apiVersion":"v1","kind":"PodList","items":[
+{"metadata":{"name":"cilium-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"kube-proxy-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"etcd-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-etcd"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-apiserver-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-apiserver"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-controller-manager-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-controller"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-scheduler-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-scheduler"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}}
+]}`
+	checkerRun := &checkerRunner{results: map[string]runner.Result{
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A --field-selector spec.nodeName=k8s-1 -o json]": {Started: true, ExitCode: 0, Stdout: nodePods},
+	}}
+	checker, err := New(checkerRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, checkErr := checker.CheckNode(context.Background(), NodeRequest{
+		KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-1",
+		CriticalDaemonSets: []string{"cilium", "kube-proxy"},
+		RequiredStaticPods: []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"},
+		Timeout:            time.Second,
+	})
+	if checkErr != nil || !result.Complete || !result.NodesHealthy {
+		t.Fatalf("healthy static mirror Pods = %#v err=%v", result, checkErr)
 	}
 }
 
@@ -135,9 +298,6 @@ func TestCheckClusterFallsBackToCorednsServiceName(t *testing.T) {
 func TestCheckClusterAcceptsRunningStaticMirrorPodsWithoutReadyCondition(t *testing.T) {
 	kubectl, kubeconfig := checkerFixture(t)
 	pods := strings.TrimSuffix(podListJSON(), "]}") + `,
-{"metadata":{"name":"kube-apiserver-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-api"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
-{"metadata":{"name":"kube-controller-manager-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-controller"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
-{"metadata":{"name":"kube-scheduler-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-scheduler"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
 {"metadata":{"name":"nginx-proxy-k8s-2","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-nginx-2"}},"spec":{"nodeName":"k8s-2"},"status":{"phase":"Running"}},
 {"metadata":{"name":"nginx-proxy-k8s-3","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-nginx-3"}},"spec":{"nodeName":"k8s-3"},"status":{"phase":"Running"}}
 ]}`
@@ -161,6 +321,37 @@ func TestCheckClusterAcceptsRunningStaticMirrorPodsWithoutReadyCondition(t *test
 			t.Fatalf("static mirror pod was reported unhealthy: %#v", result.Findings)
 		}
 	}
+}
+
+func TestCheckClusterRequiresControlPlaneStaticMirrorPods(t *testing.T) {
+	kubectl, kubeconfig := checkerFixture(t)
+	missingEtcd := `{"metadata":{"name":"etcd-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-etcd"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+`
+	pods := strings.Replace(podListJSON(), missingEtcd, "", 1)
+	runnerFixture := &checkerRunner{results: map[string]runner.Result{
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: pods},
+		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 0, Stdout: endpointJSON()},
+	}}
+	checker, err := New(runnerFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, checkErr := checker.CheckCluster(context.Background(), ClusterRequest{
+		KubectlExecutable: kubectl, Kubeconfig: kubeconfig,
+		Nodes: []string{"k8s-1", "k8s-2", "k8s-3"}, CriticalDaemonSets: []string{"cilium", "kube-proxy"}, Timeout: time.Second,
+	})
+	if checkErr != nil {
+		t.Fatalf("CheckCluster() error = %v", checkErr)
+	}
+	if result.Complete || result.NodesHealthy {
+		t.Fatalf("CheckCluster() = %#v, want missing etcd mirror Pod to block", result)
+	}
+	for _, finding := range result.Findings {
+		if finding.Code == StaticPodMissing && finding.Resource == "etcd" {
+			return
+		}
+	}
+	t.Fatalf("missing etcd finding: %#v", result.Findings)
 }
 
 func TestCheckClusterRejectsOrdinaryRunningPodWithoutReadyCondition(t *testing.T) {
@@ -223,5 +414,11 @@ func TestCheckerRejectsUnsafeArguments(t *testing.T) {
 	}
 	if _, err := checker.CheckNode(context.Background(), NodeRequest{KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-1", CriticalDaemonSets: []string{"cilium"}, Timeout: 0}); !errors.Is(err, ErrInvalidTimeout) {
 		t.Fatalf("invalid timeout err=%v", err)
+	}
+	if _, err := checker.CheckNode(context.Background(), NodeRequest{KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-1", CriticalDaemonSets: []string{"cilium"}, RequiredStaticPods: []string{"coredns"}, Timeout: time.Second}); err == nil || !strings.Contains(err.Error(), "unsupported static Pod") {
+		t.Fatalf("unsupported static Pod err=%v", err)
+	}
+	if _, err := checker.CheckNode(context.Background(), NodeRequest{KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-1", CriticalDaemonSets: []string{"cilium"}, RequiredStaticPods: []string{"etcd", "etcd"}, Timeout: time.Second}); err == nil || !strings.Contains(err.Error(), "duplicate static Pod") {
+		t.Fatalf("duplicate static Pod err=%v", err)
 	}
 }

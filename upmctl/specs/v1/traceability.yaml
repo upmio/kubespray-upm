@@ -1,3 +1,4 @@
+---
 requirements:
   UPMCTL-SCOPE-001:
     status: specified
@@ -197,8 +198,8 @@ requirements:
     remaining_scope: future action-specific recovery for faults not covered by receipt-bound observation; no blind replay or automatic compensation is supported
     specifications: [vm-lifecycle.md, phase-3c-cluster-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-CLUSTER-001, AC-M1-CLUSTER-002, AC-M1-CLUSTER-003]
-    implementation: [upmctl/internal/topology/cluster.go, upmctl/internal/clusterlifecycle/workflow.go, upmctl/internal/plan/planner_cluster_lifecycle.go, upmctl/internal/plan/contract.go, upmctl/internal/operation/model.go, upmctl/internal/operation/validate.go, upmctl/internal/readiness/readiness.go, upmctl/internal/app/approval.go, upmctl/internal/app/app.go, upmctl/internal/app/apply.go, upmctl/internal/app/environment_apply.go, upmctl/internal/executor/environment, upmctl/internal/clusterhealth]
-    tests: [upmctl/internal/topology/cluster_test.go, upmctl/internal/clusterlifecycle/workflow_test.go, upmctl/internal/plan/planner_cluster_lifecycle_test.go, upmctl/internal/plan/contract_test.go, upmctl/internal/operation/operation_test.go, upmctl/internal/app/approval_test.go, upmctl/internal/app/app_test.go, upmctl/internal/app/apply_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/clusterhealth/checker_test.go, upmctl/scripts/tests/overall-readonly-integration.sh]
+    implementation: [upmctl/internal/topology/cluster.go, upmctl/internal/clusterlifecycle/workflow.go, upmctl/internal/plan/planner_cluster_lifecycle.go, upmctl/internal/plan/contract.go, upmctl/internal/operation/model.go, upmctl/internal/operation/validate.go, upmctl/internal/readiness/readiness.go, upmctl/internal/app/approval.go, upmctl/internal/app/app.go, upmctl/internal/app/apply.go, upmctl/internal/app/cluster_operation.go, upmctl/internal/app/cluster_runtime.go, upmctl/internal/app/recovery.go, upmctl/internal/app/environment_apply.go, upmctl/internal/executor/clustervagrant, upmctl/internal/executor/environment, upmctl/internal/clusterhealth, vagrant_setup_scripts/Vagrantfile]
+    tests: [upmctl/internal/topology/cluster_test.go, upmctl/internal/clusterlifecycle/workflow_test.go, upmctl/internal/plan/planner_cluster_lifecycle_test.go, upmctl/internal/plan/contract_test.go, upmctl/internal/operation/operation_test.go, upmctl/internal/app/approval_test.go, upmctl/internal/app/app_test.go, upmctl/internal/app/apply_test.go, upmctl/internal/app/cluster_runtime_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/clusterhealth/checker_test.go, upmctl/internal/executor/clustervagrant/executor_test.go, upmctl/scripts/tests/test_bootstrap_release.sh, upmctl/scripts/tests/overall-readonly-integration.sh]
 
   UPMCTL-VAGR-006:
     status: specified
@@ -233,6 +234,8 @@ requirements:
     real_evidence: [upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md, upmctl/doc/test-run-192.168.21.95-20260730-m1-final.md]
     specifications: [vm-lifecycle.md, phase-3c-cluster-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-CLUSTER-001, AC-M1-CLUSTER-002, AC-M1-CLUSTER-003]
+    implementation: [upmctl/internal/app/cluster_runtime.go, upmctl/internal/app/recovery.go, upmctl/internal/executor/clustervagrant, upmctl/internal/clusterhealth, vagrant_setup_scripts/Vagrantfile]
+    tests: [upmctl/internal/app/cluster_runtime_test.go, upmctl/internal/executor/clustervagrant/executor_test.go, upmctl/internal/clusterhealth/checker_test.go, upmctl/scripts/tests/test_bootstrap_release.sh]
 
   UPMCTL-VAGR-011:
     status: in_progress

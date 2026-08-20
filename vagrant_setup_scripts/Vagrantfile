@@ -638,6 +638,7 @@ Vagrant.configure("2") do |config|
   # Base VM configuration
   config.vm.box = $box
   config.vm.box_url = SUPPORTED_OS[$os][:box_url] if SUPPORTED_OS[$os].has_key?(:box_url)
+  config.vm.graceful_halt_timeout = 180
   config.ssh.username = SUPPORTED_OS[$os][:user]
 
   # Disable VirtualBox Guest Additions auto-update to avoid conflicts
@@ -854,6 +855,10 @@ Vagrant.configure("2") do |config|
       SHELL
       # OS-specific configurations
       configure_os_specific_settings(node, config)
+
+      # Keep the guest RTC in UTC so it matches the libvirt domain clock contract.
+      node.vm.provision "shell", inline: "timedatectl set-local-rtc 0",
+                        name: "Set hardware clock to UTC"
 
       # Set system timezone
       node.vm.provision "shell", inline: "timedatectl set-timezone #{$time_zone}",

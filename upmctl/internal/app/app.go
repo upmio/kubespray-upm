@@ -153,7 +153,7 @@ func newService(commandRunner runner.Runner, production bool) *Service {
 	service.postcondition = unavailablePostconditionEvidence
 	if checker, err := clusterhealth.New(commandRunner); err == nil && kubectlExecutable != "" {
 		service.clusterNodeHealth = func(ctx context.Context, deployment upmcontext.Deployment, config upmconfig.Config, node string) postconditionEvidence {
-			result, checkErr := checker.CheckNode(ctx, clusterhealth.NodeRequest{KubectlExecutable: kubectlExecutable, Kubeconfig: deployment.Kubeconfig, Node: node, CriticalDaemonSets: requiredCriticalDaemonSets(config), Timeout: 30 * time.Second})
+			result, checkErr := checker.CheckNode(ctx, clusterhealth.NodeRequest{KubectlExecutable: kubectlExecutable, Kubeconfig: deployment.Kubeconfig, Node: node, CriticalDaemonSets: requiredCriticalDaemonSets(config), RequiredStaticPods: requiredClusterStaticPods(node), Timeout: 30 * time.Second})
 			codes := make([]string, 0, len(result.Findings)+1)
 			for _, finding := range result.Findings {
 				codes = append(codes, finding.Code)
@@ -240,6 +240,13 @@ func requiredCriticalDaemonSets(config upmconfig.Config) []string {
 		result = append(result, "kube-proxy")
 	}
 	return result
+}
+
+func requiredClusterStaticPods(node string) []string {
+	if node != "k8s-1" {
+		return nil
+	}
+	return []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}
 }
 
 func resolveExecutable(name string) (string, error) {
