@@ -319,12 +319,15 @@ kubectl --kubeconfig "$KUBECONFIG" get nodes -o json
 - `LIBVIRT_INVENTORY_UNAVAILABLE`：检查 `virsh --connect qemu:///system uri` 和 `virsh --connect qemu:///system list --all --name`；M1 不会回退到当前非 root 用户默认的 `qemu:///session`，也不支持远程 URI。
 - `LIBVIRT_DOMAIN_UUID_UNAVAILABLE`：针对具体 domain 运行 `virsh --connect qemu:///system domuuid DOMAIN`。
 - `KUBECONFIG_NOT_FOUND`：当前只发现 `inventory/sample/artifacts/admin.conf` 或 `artifacts/admin.conf`；确认文件存在且已进入 Managed State 绑定。
+- `KUBERNETES_API_TIMEOUT`：单次只读 Node 观察已达到固定 30 秒上限。它不会取消父 Operation，而是把该次 Kubernetes 来源标记为不可用；检查 API 地址、路由、防火墙和证书后重新观察。
 - `KUBERNETES_API_UNAVAILABLE`：使用发现到的 kubeconfig 直接运行上述 `kubectl` 命令，检查 API 可达性、证书和认证。
 - `KUBERNETES_NODE_OUTPUT_INVALID`：保存原始 JSON，确认命令没有被 wrapper/alias 改写且输出是 Kubernetes NodeList。
 
 ## 5. 超时、中断和时钟
 
 `--timeout` 接受 Go duration，且必须大于 0，例如 `30s`、`2m`。它主要限制 `status`、VM 观察、Plan 生成和 Preflight 中的外部只读命令。
+Kubernetes Node inventory 另有每次 30 秒的内部子上限，避免失败或已销毁集群的不可达 API
+在一次 Apply 的多个 fresh observation 边界重复消耗整个父超时。
 
 ```bash
 upmctl --workspace "$WORKSPACE" --timeout 2m --output json vm list

@@ -18,6 +18,9 @@
   Ansible。upmctl 会解析并校验 canonical `ansible-playbook`，把其摘要写入不可变
   Operation execution binding，再通过专用 allowlist 环境字段显式交给 Vagrant host
   provisioner；固定命令、受信 `PATH` 和 legacy 直接 Vagrant 行为保持不变。
+- 每次只读 Kubernetes Node inventory 观察增加固定 30 秒子超时。Apply 保留 admission、
+  Claim 及每个 workflow step 前后的全部 fresh observation，不缓存或删减安全边界；失败或
+  已销毁集群的 API 不可达时不再让每次查询消耗整个父 Operation 超时。
 - bootstrap 在任何可能修改宿主机的检查前验证运行身份和 sudo：完整流程拒绝 root
   操作者，密码型 sudo 缺少控制 TTY 时给出明确错误；普通用户的 Vagrant、pyenv、
   Kubeconfig 和工作区所有权不会被 root 上下文污染。

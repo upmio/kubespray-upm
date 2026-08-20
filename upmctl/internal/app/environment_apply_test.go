@@ -373,6 +373,27 @@ func TestPreflightPlanAllowsFixedFailedDeployResidualCleanup(t *testing.T) {
 	}
 }
 
+func TestPreflightPlanAllowsTimedOutKubernetesObservationForFixedFailedDeployResidualCleanup(t *testing.T) {
+	fixture := newFailedDeployResidualDestroyFixture(t, func(list *vm.List) {
+		list.Findings = []vm.Finding{{
+			Code:     "KUBERNETES_API_TIMEOUT",
+			Severity: "warning",
+			Source:   "kubernetes",
+			Message:  "fixed read-only Kubernetes Node observation exceeded its bounded timeout",
+		}}
+	})
+	preflight, appErr := fixture.service.PreflightPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID, fixedClock(fixture.now.Add(2*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("PreflightPlan() error = %#v", appErr)
+	}
+	if preflight.PreflightStatus != "PASSED" || preflight.ApplyDecision != "READY" || !preflight.ExecutionAvailable {
+		t.Fatalf("timed-out Kubernetes residual cleanup preflight = %#v", preflight)
+	}
+	if len(fixture.runner.calls) != 0 {
+		t.Fatalf("preflight invoked mutation calls: %#v", fixture.runner.calls)
+	}
+}
+
 func TestApplyPlanClusterDestroyRefusesUnsafeFailedDeployResidual(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -905,7 +905,7 @@ func emptyDeployBaselineSafe(observed vm.List) bool {
 	}
 	for _, finding := range observed.Findings {
 		switch finding.Code {
-		case "VAGRANT_METADATA_ID_MISSING", "KUBERNETES_API_UNAVAILABLE", "KUBECONFIG_NOT_FOUND":
+		case "VAGRANT_METADATA_ID_MISSING", vm.FindingCodeKubernetesAPIUnavailable, vm.FindingCodeKubernetesAPITimeout, "KUBECONFIG_NOT_FOUND":
 			continue
 		default:
 			if strings.Contains(finding.Code, "UNEXPECTED") || strings.Contains(finding.Code, "DUPLICATE") || strings.Contains(finding.Code, "INVALID") || strings.Contains(finding.Code, "UNAVAILABLE") {

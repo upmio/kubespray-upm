@@ -567,7 +567,7 @@ func failedDeployResidualDestroySafe(runtime environmentRuntime) bool {
 		return false
 	}
 	for _, finding := range observed.Findings {
-		if finding.Code != "KUBERNETES_API_UNAVAILABLE" {
+		if !finding.IndicatesKubernetesAPIUnavailable() {
 			return false
 		}
 	}
