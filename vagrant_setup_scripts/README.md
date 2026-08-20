@@ -259,6 +259,11 @@ vagrant provision --provision-with ansible
 vagrant destroy -f
 ```
 
+随 bootstrap companion 交付的 Vagrantfile 将优雅关机等待固定为 180 秒。不要用
+`virsh destroy`、宿主机强制断电或更短的本地 Vagrant 超时替代正常 `vagrant halt`；这些操作
+可能中断 kubelet/containerd 的关机收尾。新建 guest 的 RTC 固定使用 UTC，系统时区仍为
+`Asia/Shanghai`。可在 guest 内用 `timedatectl` 确认 `RTC in local TZ: no`。
+
 成功部署后，脚本会备份已有的 `$HOME/bin/kubectl` 和 `$HOME/.kube/config`，再建立到部署工作区 `inventory/sample/artifacts/` 中对应文件的符号链接。
 
 ```bash

@@ -143,7 +143,7 @@ func (s *Service) executeClusterWorkflowFrom(ctx context.Context, cwd string, de
 			// registration and the node health gates are converging. Wait on fresh
 			// observations under the same lease instead of treating that normal
 			// convergence window as a failed step. No Vagrant command is replayed.
-			post, health, postErr = s.waitForClusterUpPostcondition(ctx, cwd, deployment, candidate, intent, step, lease, post, health, index == len(intent.Workflow)-1)
+			post, health, postErr = s.waitForClusterUpPostcondition(ctx, cwd, deployment, candidate, intent, step, lease, post, health)
 			if postErr != nil {
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "CLUSTER_POSTCONDITION_UNKNOWN", postErr.Message, []string{"the command receipt is durable but cluster health verification did not finish"}, clock)
 			}
@@ -153,17 +153,12 @@ func (s *Service) executeClusterWorkflowFrom(ctx context.Context, cwd string, de
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "CLUSTER_TARGET_MISSING", "the cluster step target disappeared during postcondition verification", []string{"do not replay the Vagrant command"}, clock)
 			}
 		}
-		// Starting a fixed cluster is deliberately sequential: the control
-		// plane must come up before the service and worker VMs.  During those
-		// intermediate boundaries the Kubernetes API may report the target
-		// Node as Ready while CNI and cluster DaemonSets are still converging.
-		// Require the per-node health evidence only at the final start step;
-		// clusterFullVerify performs the complete all-node CNI/DaemonSet proof
-		// before the Operation can become SUCCEEDED.  This preserves fail-closed
-		// behavior without treating a normal convergence window as a failed
-		// Operation after the first VM has already changed state.
-		healthOK := step.StepCode != operation.StepCodeClusterUp || index < len(intent.Workflow)-1 || clusterHealthComplete(health)
-		complete := commandErr == nil && command.successfulExit() && clusterStepPostcondition(intent, step, postTarget) && healthOK
+		// Starting a fixed cluster is deliberately sequential: each target must
+		// prove its own Node, CNI, and critical-DaemonSet health before the next
+		// Vagrant command may run. The node checker is target-scoped, so VMs that
+		// have not started yet do not block this boundary. The final step still
+		// receives the independent full-cluster verification below.
+		complete := commandErr == nil && command.successfulExit() && clusterStepCompletionPostcondition(intent, step, postTarget, health)
 		if complete && index == len(intent.Workflow)-1 {
 			verification, verifyErr := s.waitForClusterFullVerify(ctx, cwd, deployment, candidate, intent, lease, post)
 			if verifyErr != nil {
@@ -176,7 +171,7 @@ func (s *Service) executeClusterWorkflowFrom(ctx context.Context, cwd string, de
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "CLUSTER_TARGET_MISSING", "the cluster step target disappeared during full cluster verification", []string{"do not replay the Vagrant command"}, clock)
 			}
 			health.Codes = append(health.Codes, verification.Evidence.Codes...)
-			complete = commandErr == nil && command.successfulExit() && clusterStepPostcondition(intent, step, postTarget) && healthOK && verification.Evidence.Complete
+			complete = commandErr == nil && command.successfulExit() && clusterStepCompletionPostcondition(intent, step, postTarget, health) && verification.Evidence.Complete
 		}
 		postPayload := clusterObservationPayload("POST_EXECUTION", post, step.Resource, complete, health, clock())
 		if _, _, err := store.Append(intent.OperationID, attempt, clock(), postPayload); err != nil {
@@ -192,7 +187,7 @@ func (s *Service) executeClusterWorkflowFrom(ctx context.Context, cwd string, de
 			completed++
 			continue
 		}
-		status, sideEffect, reason, message := clusterStepFailure(command, commandErr, completed)
+		status, sideEffect, reason, message := clusterStepFailure(step, command, commandErr, completed)
 		evidence := []string{"no automatic rollback or replay was attempted"}
 		evidence = append(evidence, health.Codes...)
 		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, status, sideEffect, reason, message, boundedEvidence(evidence), clock)
@@ -408,16 +403,22 @@ func clusterHealthComplete(value postconditionEvidence) bool {
 	return value.Complete && value.CNIHealthy != nil && *value.CNIHealthy && value.CriticalDaemonSetsHealthy != nil && *value.CriticalDaemonSetsHealthy
 }
 
+func clusterStepCompletionPostcondition(intent operation.Operation, step operation.WorkflowStep, target vm.Machine, health postconditionEvidence) bool {
+	if !clusterStepPostcondition(intent, step, target) {
+		return false
+	}
+	return step.StepCode != operation.StepCodeClusterUp || clusterHealthComplete(health)
+}
+
 // waitForClusterUpPostcondition gives each fixed cluster start step a bounded
 // convergence window. The first observation after `vagrant up` commonly sees
 // a running domain and reachable SSH before kubelet has registered the Node;
 // retrying read-only observation is safe, while replaying the Vagrant command
-// is explicitly forbidden. The final start step additionally waits for its
-// node-level CNI/DaemonSet health so the subsequent full-cluster verification
-// starts from a complete per-node proof.
-func (s *Service) waitForClusterUpPostcondition(ctx context.Context, cwd string, deployment upmcontext.Deployment, candidate upmplan.Plan, intent operation.Operation, step operation.WorkflowStep, lease *envlock.Lease, current clusterRuntime, health postconditionEvidence, finalStep bool) (clusterRuntime, postconditionEvidence, *Error) {
+// is explicitly forbidden. Every start step waits for its target-scoped
+// CNI/DaemonSet health before the fixed workflow advances.
+func (s *Service) waitForClusterUpPostcondition(ctx context.Context, cwd string, deployment upmcontext.Deployment, candidate upmplan.Plan, intent operation.Operation, step operation.WorkflowStep, lease *envlock.Lease, current clusterRuntime, health postconditionEvidence) (clusterRuntime, postconditionEvidence, *Error) {
 	target, found := findMachine(current.Observed, step.Resource)
-	if found && clusterStepPostcondition(intent, step, target) && (!finalStep || clusterHealthComplete(health)) {
+	if found && clusterStepCompletionPostcondition(intent, step, target, health) {
 		return current, health, nil
 	}
 	if s.postconditionTimeout <= 0 {
@@ -470,7 +471,7 @@ func (s *Service) waitForClusterUpPostcondition(ctx context.Context, cwd string,
 			continue
 		}
 		health = s.clusterNodeHealth(verifyContext, current.Deployment, current.Config, step.Resource)
-		if clusterStepPostcondition(intent, step, target) && (!finalStep || clusterHealthComplete(health)) {
+		if clusterStepCompletionPostcondition(intent, step, target, health) {
 			return current, health, nil
 		}
 	}
@@ -503,12 +504,15 @@ func clusterBaselineBootIDsPresent(intent operation.Operation) bool {
 	return true
 }
 
-func clusterStepFailure(command lifecycleCommandEvidence, commandErr error, completed int) (string, string, string, string) {
+func clusterStepFailure(step operation.WorkflowStep, command lifecycleCommandEvidence, commandErr error, completed int) (string, string, string, string) {
 	if command.Outcome == "UNKNOWN" || command.Outcome == "TIMED_OUT" || command.Outcome == "SIGNALED" || errors.Is(commandErr, context.Canceled) || errors.Is(commandErr, context.DeadlineExceeded) {
 		return "INTERRUPTED", "MAY_HAVE_STARTED", "CLUSTER_COMMAND_OUTCOME_UNKNOWN", "the cluster command outcome cannot be proven"
 	}
 	if command.Outcome == "START_ERROR" && completed == 0 {
 		return "FAILED", "MAY_HAVE_STARTED", "CLUSTER_COMMAND_START_FAILED", "the first cluster command could not start"
+	}
+	if step.StepCode == operation.StepCodeClusterUp && commandErr == nil && command.successfulExit() {
+		return "PARTIAL", "MAY_HAVE_STARTED", "CLUSTER_POSTCONDITION_NOT_PROVEN", "the cluster start command succeeded but its health postcondition was not proven"
 	}
 	if completed > 0 {
 		return "PARTIAL", "MAY_HAVE_STARTED", "CLUSTER_COMMAND_FAILED", "a cluster command failed after earlier VM state changes"

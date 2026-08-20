@@ -28,6 +28,116 @@ tar -xzf "$archive" -C "$temp/extract"
 root="$temp/extract/$package"
 [ -d "$root" ] || { echo "bootstrap archive root is missing" >&2; exit 1; }
 
+validate_guest_clock_contract() {
+	vagrantfile=$1
+	guest_clock_contract_failed=0
+
+	awk '
+		/^[[:space:]]*node\.vm\.provision[[:space:]]+"shell",[[:space:]]+inline:[[:space:]]+"timedatectl set-local-rtc 0",[[:space:]]*$/ {
+			count++
+		}
+		END { exit count == 1 ? 0 : 1 }
+	' "$vagrantfile" || {
+		echo "bootstrap Vagrantfile must provision guests with an explicit UTC RTC contract" >&2
+		guest_clock_contract_failed=1
+	}
+	awk '
+		/^[[:space:]]*\$time_zone[[:space:]]*\|\|=[[:space:]]*"Asia\/Shanghai"([[:space:]]*#.*)?[[:space:]]*$/ {
+			count++
+		}
+		END { exit count == 1 ? 0 : 1 }
+	' "$vagrantfile" &&
+		awk '
+			/^[[:space:]]*node\.vm\.provision[[:space:]]+"shell",[[:space:]]+inline:[[:space:]]+"timedatectl set-timezone #\{\$time_zone\}",[[:space:]]*$/ {
+				count++
+			}
+			END { exit count == 1 ? 0 : 1 }
+		' "$vagrantfile" || {
+		echo "bootstrap Vagrantfile must keep Asia/Shanghai as the provisioned guest timezone" >&2
+		guest_clock_contract_failed=1
+	}
+
+	[ "$guest_clock_contract_failed" -eq 0 ]
+}
+
+bootstrap_contract_failed=0
+halt_timeout=$(
+	awk '
+		/^[[:space:]]*config\.vm\.graceful_halt_timeout[[:space:]]*=/ {
+			count++
+			if ($2 == "=" && $3 ~ /^[0-9]+$/ && NF == 3) {
+				value = $3
+			} else {
+				invalid = 1
+			}
+		}
+		END {
+			if (count != 1 || invalid) exit 1
+			print value
+		}
+	' "$root/Vagrantfile"
+) || {
+	echo "bootstrap Vagrantfile must set one fixed numeric config.vm.graceful_halt_timeout" >&2
+	bootstrap_contract_failed=1
+	halt_timeout=
+}
+if [ -n "$halt_timeout" ] && {
+	[ "$halt_timeout" -ne 180 ] ||
+	[ "$halt_timeout" -le 60 ] ||
+	[ "$halt_timeout" -ge 300 ];
+}; then
+	echo "bootstrap Vagrantfile graceful halt timeout must be fixed at 180 seconds (greater than 60 and less than 300)" >&2
+	bootstrap_contract_failed=1
+fi
+if ! validate_guest_clock_contract "$root/Vagrantfile"; then
+	bootstrap_contract_failed=1
+fi
+[ "$bootstrap_contract_failed" -eq 0 ] || exit 1
+
+rtc_commented_fixture="$temp/Vagrantfile.rtc-commented"
+awk '
+	/^[[:space:]]*node\.vm\.provision[[:space:]]+"shell",[[:space:]]+inline:[[:space:]]+"timedatectl set-local-rtc 0",[[:space:]]*$/ {
+		print "# " $0
+		changed++
+		next
+	}
+	{ print }
+	END { if (changed != 1) exit 1 }
+' "$root/Vagrantfile" >"$rtc_commented_fixture"
+if validate_guest_clock_contract "$rtc_commented_fixture" \
+	>"$temp/rtc-commented.stdout" 2>"$temp/rtc-commented.stderr"; then
+	echo "bootstrap clock contract accepted a commented UTC RTC provision command" >&2
+	exit 1
+fi
+grep -F "bootstrap Vagrantfile must provision guests with an explicit UTC RTC contract" \
+	"$temp/rtc-commented.stderr" >/dev/null || {
+	echo "bootstrap clock contract did not report the commented UTC RTC provision command" >&2
+	exit 1
+}
+
+timezone_commented_fixture="$temp/Vagrantfile.timezone-commented"
+awk '
+	/^[[:space:]]*node\.vm\.provision[[:space:]]+"shell",[[:space:]]+inline:[[:space:]]+"timedatectl set-timezone #\{\$time_zone\}",[[:space:]]*$/ {
+		print "# " $0
+		changed++
+		next
+	}
+	{ print }
+	END { if (changed != 1) exit 1 }
+' "$root/Vagrantfile" >"$timezone_commented_fixture"
+if validate_guest_clock_contract "$timezone_commented_fixture" \
+	>"$temp/timezone-commented.stdout" 2>"$temp/timezone-commented.stderr"; then
+	echo "bootstrap clock contract accepted a commented timezone provision command" >&2
+	exit 1
+fi
+grep -F "bootstrap Vagrantfile must keep Asia/Shanghai as the provisioned guest timezone" \
+	"$temp/timezone-commented.stderr" >/dev/null || {
+	echo "bootstrap clock contract did not report the commented timezone provision command" >&2
+	exit 1
+}
+
+echo "bootstrap release guest clock contract test passed"
+
 cat >"$temp/expected-files" <<'EOF'
 LICENSE
 README.md

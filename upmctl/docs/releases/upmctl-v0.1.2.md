@@ -21,6 +21,11 @@
 - 每次只读 Kubernetes Node inventory 观察增加固定 30 秒子超时。Apply 保留 admission、
   Claim 及每个 workflow step 前后的全部 fresh observation，不缓存或删减安全边界；失败或
   已销毁集群的 API 不可达时不再让每次查询消耗整个父 Operation 超时。
+- 固定 cluster start/restart 在启动下一台 VM 前，必须证明当前目标节点的 Node、CNI 和关键
+  DaemonSet 健康；恢复路径使用相同判定，已持久化成功的 Vagrant receipt 仍不得重放。
+- bootstrap Vagrantfile 将 guest 优雅关机窗口固定为 180 秒，为 kubelet 的 60 秒 graceful
+  node shutdown 和 systemd/containerd 收尾保留余量；guest provisioning 同时明确将硬件时钟
+  设为 UTC，并继续把系统时区配置为 `Asia/Shanghai`，与 libvirt UTC RTC 契约保持一致。
 - bootstrap 在任何可能修改宿主机的检查前验证运行身份和 sudo：完整流程拒绝 root
   操作者，密码型 sudo 缺少控制 TTY 时给出明确错误；普通用户的 Vagrant、pyenv、
   Kubeconfig 和工作区所有权不会被 root 上下文污染。

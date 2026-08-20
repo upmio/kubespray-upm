@@ -175,15 +175,15 @@ func (s *Service) resumeClusterOperation(ctx context.Context, cwd string, deploy
 	if step.StepCode == operation.StepCodeClusterUp && s.clusterNodeHealth != nil {
 		health = s.clusterNodeHealth(ctx, runtime.Deployment, runtime.Config, step.Resource)
 	}
-	complete := clusterStepPostcondition(intent, step, target)
+	complete := clusterStepCompletionPostcondition(intent, step, target, health)
 	if boundary.Started && boundary.Receipt != nil && boundary.Receipt.Outcome == "EXITED" && boundary.Receipt.ExitCode != nil && *boundary.Receipt.ExitCode == 0 && !complete && step.StepCode == operation.StepCodeClusterUp {
 		var waitErr *Error
-		runtime, health, waitErr = s.waitForClusterUpPostcondition(ctx, cwd, runtime.Deployment, candidate, intent, step, lease, runtime, health, boundary.WorkflowIndex == len(intent.Workflow)-1)
+		runtime, health, waitErr = s.waitForClusterUpPostcondition(ctx, cwd, runtime.Deployment, candidate, intent, step, lease, runtime, health)
 		if waitErr != nil {
 			return operation.Inspection{}, waitErr
 		}
 		target, found = findMachine(runtime.Observed, step.Resource)
-		complete = found && clusterStepPostcondition(intent, step, target)
+		complete = found && clusterStepCompletionPostcondition(intent, step, target, health)
 	}
 	if complete && boundary.WorkflowIndex == len(intent.Workflow)-1 {
 		verification, verifyErr := s.waitForClusterFullVerify(ctx, cwd, runtime.Deployment, candidate, intent, lease, runtime)
@@ -192,10 +192,10 @@ func (s *Service) resumeClusterOperation(ctx context.Context, cwd string, deploy
 		}
 		runtime = verification.Runtime
 		target, found = findMachine(runtime.Observed, step.Resource)
-		complete = found && clusterStepPostcondition(intent, step, target) && verification.Evidence.Complete
 		if step.StepCode == operation.StepCodeClusterUp && s.clusterNodeHealth != nil {
 			health = s.clusterNodeHealth(ctx, runtime.Deployment, runtime.Config, step.Resource)
 		}
+		complete = found && clusterStepCompletionPostcondition(intent, step, target, health) && verification.Evidence.Complete
 	}
 
 	recovery := clusterObservationPayload("RECOVERY", runtime, step.Resource, clusterRecoveryObservationSafe(runtime.Observed), health, clock())
