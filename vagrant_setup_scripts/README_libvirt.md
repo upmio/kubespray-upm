@@ -510,7 +510,7 @@ cd "$REPO_ROOT/vagrant_setup_scripts"
   -> Cilium LB 模式下校验网卡并创建 L2 Announcement Policy
 ```
 
-已有 VM 数量与配置一致时，脚本会要求选择继续 `vagrant up --provision`、仅 provision、删除重建或取消；数量不一致时只能删除全部匹配 VM 或取消。该菜单不受 `-y` 控制。检测到真实 libvirt VM 后，脚本会锁定并复用 VM 数量、资源、VM 网络、Bridge 参数、CNI、replacement、LoadBalancer 地址池和 L2 接口；任何 CLI 冲突都会在修改宿主机或覆盖 `config.rb` 前失败。删除重建优先执行 `vagrant destroy -f`，随后清理残留domain、Vagrant metadata和global-status。只有残留 `config.rb`、但没有匹配 libvirt VM 时，旧值会被忽略并重新生成。安装级网络方案要改变时必须删除并重建集群。
+已有 VM 数量与配置一致时，脚本会要求选择仅重跑 Kubernetes Ansible、全量 `vagrant up --provision`、删除重建或取消；数量不一致时只能删除全部匹配 VM 或取消。该菜单不受 `-y` 控制。若前一轮日志和只读 Guest 检查已经证明网络、swap、firewalld、时钟及数据盘 VG 等 Guest Baseline 完成，应选择推荐的 Ansible-only 恢复。全量 provision 会重跑所有 provisioner；安全存储 provisioner 对已有签名/PV/VG 坚持 fail-closed，因此只有数据盘仍为空白时才适用，不能把失败后手工 wipe/force 当成恢复手段。检测到真实 libvirt VM 后，脚本会锁定并复用 VM 数量、资源、VM 网络、Bridge 参数、CNI、replacement、LoadBalancer 地址池和 L2 接口；任何 CLI 冲突都会在修改宿主机或覆盖 `config.rb` 前失败。删除重建优先执行 `vagrant destroy -f`，随后清理残留domain、Vagrant metadata和global-status。只有残留 `config.rb`、但没有匹配 libvirt VM 时，旧值会被忽略并重新生成。安装级网络方案要改变时必须删除并重建集群。
 
 ## 9. 默认拓扑和配置
 

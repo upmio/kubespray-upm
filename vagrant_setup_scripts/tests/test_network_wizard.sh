@@ -112,6 +112,57 @@ test_vagrant_ansible_provisioner_uses_upmctl_bound_executable() (
     grep -Fq "ansible.playbook_command" "$vagrantfile"
 )
 
+test_existing_vm_recommended_resume_skips_destructive_storage_reprovision() (
+    local temp_root
+    temp_root=$(mktemp -d)
+    trap 'rm -rf "$temp_root"' EXIT
+    mkdir -p "$temp_root/vagrant_setup_scripts/kubespray-upm"
+    cp "$SETUP_SCRIPT" "$temp_root/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+    cp "${TEST_DIR}/../Vagrantfile" "$temp_root/vagrant_setup_scripts/kubespray-upm/Vagrantfile"
+
+    TEMP_ROOT="$temp_root" bash <<'EOF'
+set -euo pipefail
+source "$TEMP_ROOT/vagrant_setup_scripts/libvirt_kubespray_setup.sh"
+trap - EXIT INT TERM
+
+extract_vagrant_config_variables() {
+    G_OS=rockylinux9
+    G_INSTANCE_NAME_PREFIX=k8s
+    G_NUM_INSTANCES=7
+}
+parse_vagrant_config() { return 0; }
+prompt_yes_no() { return 0; }
+configure_containerd_registries() { :; }
+configure_kubectl_access() { return 0; }
+configure_cilium_load_balancer() { :; }
+display_cluster_info() { :; }
+sudo() {
+    if [[ $* == "virsh list --all" ]]; then
+        local index
+        for index in 1 2 3 4 5 6 7; do
+            printf '%s kubesprayk8s-%s running\n' "$index" "$index"
+        done
+        return 0
+    fi
+    return 2
+}
+vagrant() {
+    printf '%s\n' "$*" >>"$TEMP_ROOT/vagrant-calls"
+    if [[ $* == "box list" ]]; then
+        printf 'bento/rockylinux-9.6 (libvirt, 202508.03.0)\n'
+    fi
+}
+
+vagrant_and_run_kubespray <<<"1" >/dev/null
+
+[[ $(grep -Fxc 'provision --provision-with ansible' "$TEMP_ROOT/vagrant-calls") == 1 ]]
+if grep -Fq 'up --provider=libvirt --no-parallel --provision' "$TEMP_ROOT/vagrant-calls"; then
+    printf 'recommended existing-VM recovery replayed the fail-closed storage provisioner\n' >&2
+    exit 1
+fi
+EOF
+)
+
 test_interactive_vm_network_defaults_to_nat() (
     NETWORK_TYPE=""
     NETWORK_TYPE_EXPLICIT=false
@@ -1377,6 +1428,7 @@ run_test "bootstrap explains passworded sudo needs a controlling TTY" test_sudo_
 run_test "bootstrap validates sudo credentials through the controlling TTY" test_sudo_preflight_uses_tty_credential_validation
 run_test "bootstrap checks sudo before privileged system checks" test_main_runs_sudo_preflight_before_privileged_system_checks
 run_test "Vagrant Ansible provisioner uses the upmctl-bound executable" test_vagrant_ansible_provisioner_uses_upmctl_bound_executable
+run_test "recommended existing-VM recovery skips destructive storage reprovision" test_existing_vm_recommended_resume_skips_destructive_storage_reprovision
 run_test "interactive VM network defaults to NAT" test_interactive_vm_network_defaults_to_nat
 run_test "interactive VM network can select Bridge" test_interactive_vm_network_can_select_bridge
 run_test "-y uses safe NAT default" test_auto_confirm_uses_safe_vm_network_default

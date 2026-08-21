@@ -130,6 +130,8 @@ cd "$REPO_ROOT/vagrant_setup_scripts"
 
 `-y` 不是完全无人值守模式：未指定 `-n`/`-p` 时采用 NAT + Calico；Bridge 网络配置、Bridge 高风险确认和发现已有 VM 后的处理菜单仍会等待交互输入。
 
+已有 VM 的推荐恢复动作只重跑 Kubernetes Ansible provisioner，适用于只读检查已经证明 Guest Baseline（包括数据盘 VG）完成的失败续接。全量 `vagrant up --provision` 会重跑安全存储 provisioner，已有签名/PV/VG 时会按设计 fail-closed；仅在数据盘仍为空白且确实需要重跑全部 Guest provisioner 时选择，不要通过 wipe、force 或手工 LVM 命令绕过。
+
 需要交互但标准输入不是 TTY 时，脚本会明确失败并提示使用交互终端或补齐可预置参数，避免在 CI、SSH 管道或后台任务中静默等待输入。
 
 ## 默认集群
