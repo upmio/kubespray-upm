@@ -3347,7 +3347,7 @@ vagrant_and_run_kubespray() {
         if [[ -f ${VAGRANTFILE_PATH} ]]; then
             # Extract the SUPPORTED_OS hash and find the box name for the given OS
             local supported_os_section
-            supported_os_section=$(awk '/SUPPORTED_OS\s*=\s*{/,/^}/' "${VAGRANTFILE_PATH}" 2>/dev/null)
+            supported_os_section=$(awk '/SUPPORTED_OS[[:space:]]*=[[:space:]]*{/,/^}/' "${VAGRANTFILE_PATH}" 2>/dev/null)
 
             if [[ -n $supported_os_section ]]; then
                 # Look for the OS entry and extract the box name
@@ -3430,8 +3430,10 @@ vagrant_and_run_kubespray() {
             if [[ $existing_vm_count -eq $G_NUM_INSTANCES ]]; then
                 echo -e "\n${GREEN}✅ VM count matches expected configuration!${NC}"
                 echo -e "${WHITE}You have the following options:${NC}"
-                echo -e "   ${GREEN}1.${NC} Keep existing VMs and run ${CYAN}vagrant up --provision${NC} (recommended for updates)"
-                echo -e "   ${GREEN}2.${NC} Keep existing VMs and run ${CYAN}vagrant provision${NC} (re-provision only)"
+                echo -e "   ${GREEN}1.${NC} Keep existing VMs and retry ${CYAN}Kubernetes Ansible provisioning only${NC}"
+                echo -e "      ${GREEN}(recommended after Guest Baseline/storage setup has completed)${NC}"
+                echo -e "   ${YELLOW}2.${NC} Keep existing VMs and run ${CYAN}vagrant up --provision${NC}"
+                echo -e "      ${YELLOW}(reruns every provisioner; managed data disks must still be clean)${NC}"
                 echo -e "   ${RED}3.${NC} Delete all VMs and create fresh ones"
                 echo -e "   ${YELLOW}4.${NC} Cancel deployment\n"
 
@@ -3440,11 +3442,7 @@ vagrant_and_run_kubespray() {
                     read -r -p "Please select an option (1-4): " choice
                     case $choice in
                     1)
-                        echo -e "${GREEN}✅ Proceeding with existing VMs using vagrant up --provision...${NC}"
-                        break
-                        ;;
-                    2)
-                        echo -e "${GREEN}✅ Proceeding with existing VMs using vagrant provision...${NC}"
+                        echo -e "${GREEN}✅ Proceeding with existing VMs using Kubernetes Ansible provisioning only...${NC}"
                         if vagrant provision --provision-with ansible; then
                             echo -e "\n${GREEN}🎉 Provisioning Completed Successfully!${NC}\n"
                             # Configure kubectl for local access
@@ -3462,6 +3460,10 @@ vagrant_and_run_kubespray() {
                             echo -e "\n${RED}❌ Provisioning failed! Check logs above.${NC}\n"
                             return 1
                         fi
+                        ;;
+                    2)
+                        echo -e "${YELLOW}⚠️  Proceeding with full vagrant up --provision; fail-closed storage checks may stop on initialized disks.${NC}"
+                        break
                         ;;
                     3)
                         echo -e "${RED}🗑️  Deleting existing VMs...${NC}"
@@ -3538,7 +3540,7 @@ vagrant_and_run_kubespray() {
             echo -e "   ${YELLOW}•${NC} Destroy: ${CYAN}sudo virsh destroy <vm_name> && sudo virsh undefine <vm_name> --remove-all-storage${NC}\n"
         else
             echo -e "\n${RED}❌ Deployment failed! Check logs above.${NC}\n"
-            echo -e "${YELLOW}🔄 Retry: ${CYAN}cd $KUBESPRAY_DIR && vagrant up --provider=libvirt --no-parallel --provision${NC}\n"
+            echo -e "${YELLOW}🔄 Retry through this setup script and choose the existing-VM action that matches the completed Guest Baseline evidence.${NC}\n"
             return 1
         fi
     else
