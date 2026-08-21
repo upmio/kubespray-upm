@@ -306,7 +306,7 @@
         "properties": {
           "operation": {
             "required": ["action"],
-            "properties": { "action": { "enum": ["vm.stop", "vm.restart"] } }
+            "properties": { "action": { "enum": ["vm.stop", "vm.restart", "node.add", "node.remove", "node.add.recover", "node.remove.recover"] } }
           }
         }
       },

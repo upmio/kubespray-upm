@@ -476,19 +476,20 @@ groups:
     name: node-scale
     relation: mutation
     capabilities: [plan.node.add-remove, node.scale]
-    defaultStatus: VERIFIED_REAL_E2E
+    defaultStatus: IMPLEMENTED_NOT_REAL_E2E
     cases:
       - id: G6-001
-        story: "添加下一个连续普通 Worker"
+        story: "以五步 Guest Baseline 合同添加下一个连续普通 Worker"
         level: DESTRUCTIVE_E2E
         command: "plan node add → approval → preflight → apply → verify"
         destructive: true
         humanTTY: true
         requiresApproval: true
-        expected: "facts + scale.yml only; node count +1; new VM/Node Ready; config/state updated"
-        evidence: [plan, operation-receipts, topology-before-after, node-list, verify]
-        status: VERIFIED_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
+        expected: "risk R3; exact five-step no-provision → exact named Guest Baseline → facts → scale → verify; when VG creation is configured, exactly one complete pre-mutation QEMU by-id allowlist witness precedes the safe-storage provisioner and binds exact count/byte-size/VG plus clean device state; when VG creation is disabled, no storage witness is present; structured timezone/RTC/NTP/chronyd/swap/firewalld/required-VG post-evidence complete before Kubespray; node count +1; new VM/Node Ready; config/state updated"
+        evidence: [plan, approval, preflight, request-ids, runtime-jsonl, operation-receipts, storage-precondition-observation, guest-baseline-observation, ordered-journal, topology-before-after, vm-identity, node-identity, cni-daemonset-health, verify, report, evidence-sha256]
+        status: PENDING_AUTHORIZED_E2E
+        historicalEvidenceRef: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
+        historicalEvidenceScope: "pre-Guest-Baseline R2 four-step node.add only; audit-readable but not current R3 acceptance evidence"
       - id: G6-002
         story: "删除最高编号普通 Worker"
         level: DESTRUCTIVE_E2E

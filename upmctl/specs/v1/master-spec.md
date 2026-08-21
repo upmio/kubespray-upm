@@ -1,8 +1,8 @@
 # upmctl V1 Master Spec
 
-状态：`Accepted; M1 implementation and the canonical human-TTY release gate are complete for the fixed VM/cluster/node/verify/report surfaces; formal release packaging and publication remain artifact-gated.`
+状态：`Accepted; M1 source implementation is complete, while the v0.1.2 five-step node.add contract remains release-gated on matching-scope human-TTY E2E and artifact binding.`
 
-> 本文定义V1最终目标范围，不等同于任意后续制品的正式发布证明。当前源代码交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；现阶段已实现普通Worker `k8s-3..k8s-8`的R1 `vm.start`、R2 `vm.stop`/`vm.restart`，固定拓扑cluster deploy/start/stop/restart/destroy，普通Worker尾部node add/remove，以及只读`verify`/`report generate`的受控Apply/证据闭环。所有变更仍必须经过本地人类TTY Approval和fresh Preflight；`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`仍仅限只读Plan；固定cluster start/stop/restart支持按durable step receipt和fresh identity/topology observation执行action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。Addon执行和MCP Server仍未实现。canonical release catalog 已记录正常候选制品上的人类TTY破坏性E2E `PASS`，G4/G5/G6均为`VERIFIED_REAL_E2E`；后续代码或制品仍须绑定自身commit、SHA-256、Pipeline和适用范围完成回归，不能继承旧制品的发布认证。
+> 本文定义V1最终目标范围，不等同于任意后续制品的正式发布证明。当前源代码交付能力必须以运行时`capabilities`和`cli-contract.md`的“当前阶段可用性”为准；现阶段已实现普通Worker `k8s-3..k8s-8`的R1 `vm.start`、R2 `vm.stop`/`vm.restart`，固定拓扑R3 cluster deploy/start/stop/restart/destroy，普通Worker尾部R3 node.add与R2 node.remove/recovery，以及只读`verify`/`report generate`的受控Apply/证据闭环。所有变更仍必须经过本地人类TTY Approval和fresh Preflight；R3 node.add配置要求VG时必须在mutation前保存安全by-id allowlist证据；`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`仍仅限只读Plan；固定cluster start/stop/restart支持按durable step receipt和fresh identity/topology observation执行action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。Addon执行和MCP Server仍未实现。旧候选曾对Guest Baseline引入前的R2四步G6完成真实E2E，但它不能认证当前R3五步`node.add`；v0.1.2必须绑定自身commit、两个archive SHA-256、Pipeline和`192.168.20.91`真实add/remove证据后，才能恢复G6和正式Release PASS。
 
 第一阶段产品交付以 [M1: Administrator CLI](milestone-m1.md) 为准。M1优先完成
 Vagrant/libvirt虚拟机、Kubespray Kubernetes集群和普通Worker的完整管理员CLI闭环；Addon、

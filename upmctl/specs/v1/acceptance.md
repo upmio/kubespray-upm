@@ -66,6 +66,14 @@
 | AC-APR-010 | Preflight报告六态approvalStatus；只有APPROVED且其他门槛全部通过时才可READY，CLAIMED/REVOKED/EXPIRED/INVALID/MISSING均BLOCKED，且Preflight不创建Operation、lock或Claim |
 | AC-M1-CLUSTER-004 | 有效R3 cluster Plan可在本地TTY获得唯一Approval；每次prepare/grant/apply前均重新观察config、Managed State、全体VM identity、固定inventory topology和目标初始统一电源状态。Approval与全部门槛满足时，Preflight返回`PASSED`、`applyDecision=READY`、`executionAvailable=true`；任一门槛不满足则阻断 |
 | AC-M1-CLUSTER-005 | 对已获批且 fresh admission 通过的cluster Plan，Apply在canonical环境锁内持久化Operation intent、Plan Claim和`CLAIM_RECORDED` journal后，按固定节点序列执行Vagrant步骤；每步均有命令回执、fresh postcondition和终态journal，最终执行full verify。执行失败必须保留现场并分类为FAILED/PARTIAL/INTERRUPTED，不调用legacy脚本或自动补偿 |
+| AC-M1-ENV-001 | cluster deploy/destroy与node add/remove/recover的Plan必须绑定canonical Environment、Config、Managed State、inventory和fresh observation；只允许该action的精确固定步骤、风险、目标和Approval scope，任何漂移或未知合同在Claim前阻断 |
+| AC-M1-ENV-002 | environment Apply必须在锁内先持久化一次性Claim和durable Operation intent，再以绝对可执行文件、固定argv、最小环境和无本地shell的Runner调用Vagrant/Kubespray/kubectl；每一步都保存有界receipt和fresh postcondition |
+| AC-M1-ENV-003 | environment workflow只有在全部固定步骤、状态发布和最终verify完成后才可SUCCEEDED；失败、未知或中断必须保留已发生副作用、写入FAILED/PARTIAL/INTERRUPTED，不自动补偿或重放 |
+| AC-NODE-ADD-BASELINE-001 | 新node.add Plan和Operation精确包含`VAGRANT_UP_NO_PROVISION -> VAGRANT_GUEST_BASELINE -> KUBESPRAY_FACTS -> KUBESPRAY_SCALE -> VERIFY_NODE_ADD`；删除、交换、重复或插入任一步骤均不得进入Approval/Apply，新创建的Operation也不得采用历史四步合同 |
+| AC-NODE-ADD-BASELINE-002 | R3 Guest Baseline只能以canonical workspace、clean allowlist environment和参数数组执行绝对Vagrant路径，并以`--provision-with`精确选择`upmctl-rocky-network`、配置要求VG时的`upmctl-safe-storage-vg`、`upmctl-disable-swap`、`upmctl-disable-firewalld`、`upmctl-set-rtc-utc`和`upmctl-set-timezone`；Runner不得调用本地shell，也不得选择泛化`shell`、`ansible`、完整`cluster.yml`、force、其他provider/provisioner或任意参数透传 |
+| AC-NODE-ADD-BASELINE-003 | 配置要求创建VG时，在任何baseline mutation前必须把`phase=STORAGE_PRECONDITION`的digest绑定结构化观察写入journal：expected count/byte size/VG、matched stable-ID count、target-VG存在性及每个stableId/device/size/root/mounted/signature/PV/VG状态。只允许配置声明数量的连续受管QEMU by-id映射；缺失、额外、重复、容量不符、root、mounted、签名/文件系统、已有PV/VG或目标VG已存在必须以`ENVIRONMENT_STORAGE_PRECONDITION_FAILED`、`PARTIAL/MAY_HAVE_STARTED`停止且零facts/scale。Vagrantfile须复核同一allowlist并只对精确设备数组执行`pvcreate`/`vgcreate`，禁止扫描其他非root磁盘、force、wipe、复用或扩展VG |
+| AC-NODE-ADD-BASELINE-004 | Guest Baseline命令exit 0后必须执行独立只读结构化观察；只有expected/observed timezone一致、`LocalRTC=no`、NTP active/synchronized、chronyd active/enabled、swap disabled、firewalld inactive且配置要求时VG存在，才可写baseline `STEP_COMPLETED`。Operation journal必须保存这些有界typed字段及稳定finding codes，不得只记录`complete=true`或原始命令输出。VM步骤成功后的存储前置、命令或后置观察任一失败、超时、未知或不完整都必须终结为`PARTIAL/MAY_HAVE_STARTED`，不得调用facts/scale/verify、自动补偿、resume、重放或回退底层命令 |
+| AC-NODE-ADD-COMPAT-001 | 历史四步node.add Plan保持`plan get`可读，但`plan validate`和Preflight包含`UPMCTL_PLAN_CONTRACT_STALE`并阻断Approval/Claim/Apply；历史四步Operation保持`operation get`可读和journal可验证，但当前二进制不得新建、发布、resume或重放该合同 |
 | AC-NODE-RECOVER-ADD-001 | `recover-add`只接受同Environment/target/action的终态PARTIAL/INTERRUPTED node.add Operation，且旧journal必须证明VM边界已成功、当前尾部VM身份仍可由Vagrant/libvirt观察；Node存在时固定执行remove-node后destroy，Node已不存在时不得重放remove-node，成功后目标VM/Node及尾部inventory/config/Managed State均消失 |
 | AC-NODE-RECOVER-REMOVE-001 | `recover-remove`只接受同Environment/target/action的终态PARTIAL/INTERRUPTED node.remove Operation，并以fresh目标VM/Node缺失、旧尾部仍绑定inventory/Managed State及其余节点健康共同证明修复边界；执行只发布allowlist内的inventory与Managed State修复，不调用Vagrant、Ansible或kubectl mutation |
 | AC-NODE-RECOVER-SAFE-001 | 两种recovery均创建新的30分钟R2 Plan并绑定`recoveryOfOperationId`、fresh basis、目标和固定步骤；仍须本地TTY Approval、fresh READY Preflight、Environment锁、一次性Claim和durable Operation/journal。错误Operation、非终态、action/env/target/identity/basis漂移或观察不完整时必须零副作用拒绝；失败保持PARTIAL/INTERRUPTED且不得自动resume或重放旧Operation |
@@ -77,7 +85,7 @@
 
 | ID | Scenario |
 | --- | --- |
-| AC-APPLY-001 | 只有闭合固定workflow可进入执行：R1普通Worker `vm.start`、R2普通Worker `vm.stop`/`vm.restart`、R3固定cluster deploy/start/stop/restart/destroy、R2尾部Worker node add/remove，以及满足AC-NODE-RECOVER约束的独立R2 node recovery Plan；`k8s-1`单节点lifecycle、`k8s-2`单节点lifecycle、Addon和任意其他动作在副作用前拒绝 |
+| AC-APPLY-001 | 只有闭合固定workflow可进入执行：R1普通Worker `vm.start`、R2普通Worker `vm.stop`/`vm.restart`、R3固定cluster deploy/start/stop/restart/destroy、R3尾部Worker node add、R2尾部Worker node remove，以及满足AC-NODE-RECOVER约束的独立R2 node recovery Plan；`k8s-1`单节点lifecycle、`k8s-2`单节点lifecycle、Addon和任意其他动作在副作用前拒绝 |
 | AC-APPLY-002 | Approval缺失、过期、撤销、无效或已经被其他Operation消费时，Apply在副作用前拒绝且runner调用数为0 |
 | AC-APPLY-003 | Config、Managed State或Observed State任一basis漂移，或者VM/Node身份漂移时，Apply在副作用前拒绝 |
 | AC-APPLY-004 | durable Operation intent和PlanClaim均成功落盘前不得执行任何目标环境变更命令 |
@@ -144,7 +152,7 @@
 | AC-VM-003 | 由upmctl完成普通Worker安全stop/restart | IMPLEMENTED_SOURCE_E2E_PENDING |
 | AC-VM-004 | 独立stop/restart k8s-1被拒绝 | IMPLEMENTED_SOURCE_E2E_PENDING |
 | AC-VM-005 | cluster stop/start按固定顺序且完成全链路verify | IMPLEMENTED_SOURCE_E2E_PENDING |
-| AC-NODE-001 | 添加下一个连续Worker并通过固定Kubespray scale/verify workflow | IMPLEMENTED_SOURCE_E2E_PENDING |
+| AC-NODE-001 | 添加下一个连续Worker并通过完整Guest Baseline、固定Kubespray scale和verify workflow | IMPLEMENTED_SOURCE_E2E_PENDING |
 | AC-NODE-002 | 删除无本地数据的最高编号Worker | IMPLEMENTED_SOURCE_E2E_PENDING |
 | AC-NODE-003 | 有Bound LocalPV时拒绝删除 | IMPLEMENTED_SOURCE_E2E_PENDING |
 | AC-SAFE-001 | 非固定workflow的stale plan、状态漂移和审批缺失均被拒绝 | IMPLEMENTED_SOURCE_E2E_PENDING |

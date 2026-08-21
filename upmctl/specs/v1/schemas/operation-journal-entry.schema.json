@@ -76,7 +76,7 @@
       "properties": {
         "type": { "const": "STEP_RUNNING" },
         "stepId": { "$ref": "#/$defs/stepId" },
-        "stepCode": { "enum": ["VM_START_NO_PROVISION", "VM_STOP_GRACEFUL", "NODE_CORDON", "NODE_DRAIN", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION", "CLUSTER_PROVISION", "CLUSTER_DESTROY", "NODE_ADD_VM", "NODE_ADD_FACTS", "NODE_ADD_SCALE", "NODE_REMOVE_KUBESPRAY", "NODE_REMOVE_VM", "NODE_ADD_RECOVERY_VM", "NODE_REMOVE_RECOVERY_TOPOLOGY", "ENVIRONMENT_VERIFY"] },
+        "stepCode": { "enum": ["VM_START_NO_PROVISION", "VM_STOP_GRACEFUL", "NODE_CORDON", "NODE_DRAIN", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION", "CLUSTER_PROVISION", "CLUSTER_DESTROY", "NODE_ADD_VM", "NODE_ADD_GUEST_BASELINE", "NODE_ADD_FACTS", "NODE_ADD_SCALE", "NODE_REMOVE_KUBESPRAY", "NODE_REMOVE_VM", "NODE_ADD_RECOVERY_VM", "NODE_REMOVE_RECOVERY_TOPOLOGY", "ENVIRONMENT_VERIFY"] },
         "startedAt": { "type": "string", "format": "date-time" }
       },
       "additionalProperties": false
@@ -199,7 +199,7 @@
       "required": ["type", "phase", "observedAt", "observedStateDigest", "observationComplete", "target"],
       "properties": {
         "type": { "const": "OBSERVATION_RECORDED" },
-        "phase": { "enum": ["PRE_EXECUTION", "POST_EXECUTION", "RECOVERY"] },
+        "phase": { "enum": ["PRE_EXECUTION", "STORAGE_PRECONDITION", "POST_EXECUTION", "RECOVERY"] },
         "observedAt": { "type": "string", "format": "date-time" },
         "observedStateDigest": { "$ref": "#/$defs/digest" },
         "observationComplete": { "type": "boolean" },
@@ -224,6 +224,51 @@
             "required": ["topologyPublicationDigest"],
             "properties": { "phase": { "const": "POST_EXECUTION" } }
           }
+        },
+        {
+          "if": { "properties": { "phase": { "const": "STORAGE_PRECONDITION" } }, "required": ["phase"] },
+          "then": { "properties": { "target": { "required": ["storagePrecondition"] } } }
+        },
+        {
+          "if": { "properties": { "target": { "required": ["storagePrecondition"] } }, "required": ["target"] },
+          "then": { "properties": { "phase": { "const": "STORAGE_PRECONDITION" } } }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": { "const": "STORAGE_PRECONDITION" },
+              "observationComplete": { "const": true }
+            },
+            "required": ["phase", "observationComplete"]
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "storagePrecondition": {
+                    "properties": { "complete": { "const": true } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "storagePrecondition": {
+                    "properties": { "complete": { "const": true } },
+                    "required": ["complete"]
+                  }
+                },
+                "required": ["storagePrecondition"]
+              }
+            },
+            "required": ["target"]
+          },
+          "then": { "properties": { "observationComplete": { "const": true } } }
         }
       ],
       "additionalProperties": false
@@ -277,7 +322,9 @@
         "nodeUnschedulable": { "$ref": "#/$defs/booleanOrNull" },
         "bootId": { "$ref": "#/$defs/nonEmptyStringOrNull" },
         "workloadsDrained": { "$ref": "#/$defs/booleanOrNull" },
-        "drainEvidenceDigest": { "$ref": "#/$defs/digestOrNull" }
+        "drainEvidenceDigest": { "$ref": "#/$defs/digestOrNull" },
+        "guestBaseline": { "$ref": "#/$defs/guestBaselineObservation" },
+        "storagePrecondition": { "$ref": "#/$defs/storagePreconditionObservation" }
       },
       "allOf": [
         {
@@ -315,6 +362,62 @@
       },
       "additionalProperties": false
     },
+    "guestBaselineObservation": {
+      "type": "object",
+      "description": "Structural gate for bounded node.add Guest Baseline evidence. The Go operation.ValidateJournalEntry semantic validator is authoritative for dynamic relationships that JSON Schema cannot express, including expectedTimeZone equal to timeZone and a required expectedVolumeGroup being present in observedVolumeGroups.",
+      "required": [
+        "complete", "expectedTimeZone", "timeZone", "localRTC", "ntp", "ntpSynchronized",
+        "chronydActive", "chronydEnabled", "swapDisabled", "firewalldInactive",
+        "volumeGroupRequired", "volumeGroupReady", "observedVolumeGroups", "findings"
+      ],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "expectedTimeZone": { "type": "string", "pattern": "^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)+$", "maxLength": 128 },
+        "timeZone": { "type": "string", "pattern": "^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*$", "maxLength": 128 },
+        "localRTC": { "enum": ["yes", "no"] },
+        "ntp": { "type": "boolean" },
+        "ntpSynchronized": { "type": "boolean" },
+        "chronydActive": { "type": "boolean" },
+        "chronydEnabled": { "type": "boolean" },
+        "swapDisabled": { "type": "boolean" },
+        "firewalldInactive": { "type": "boolean" },
+        "volumeGroupRequired": { "type": "boolean" },
+        "expectedVolumeGroup": { "type": "string", "pattern": "^[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}$" },
+        "volumeGroupReady": { "type": "boolean" },
+        "observedVolumeGroups": {
+          "type": "array", "maxItems": 32, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}$" }
+        },
+        "findings": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^GUEST_BASELINE_[A-Z0-9_]{1,96}$" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "volumeGroupRequired": { "const": true } }, "required": ["volumeGroupRequired"] },
+          "then": { "required": ["expectedVolumeGroup"] },
+          "else": { "not": { "required": ["expectedVolumeGroup"] } }
+        },
+        {
+          "if": { "properties": { "complete": { "const": true } }, "required": ["complete"] },
+          "then": {
+            "properties": {
+              "localRTC": { "const": "no" },
+              "ntp": { "const": true },
+              "ntpSynchronized": { "const": true },
+              "chronydActive": { "const": true },
+              "chronydEnabled": { "const": true },
+              "swapDisabled": { "const": true },
+              "firewalldInactive": { "const": true },
+              "volumeGroupReady": { "const": true },
+              "findings": { "maxItems": 0 }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
     "booleanOrNull": {
       "oneOf": [
         { "type": "boolean" },
@@ -334,6 +437,77 @@
         "lockId": { "type": "string", "pattern": "^lock-[0-9a-f]{64}$" },
         "token": { "type": "integer", "minimum": 1 }
       },
+      "additionalProperties": false
+    },
+    "storagePreconditionObservation": {
+      "type": "object",
+      "description": "Structural gate for the pre-mutation storage witness. The Go operation.ValidateJournalEntry semantic validator is authoritative for dynamic relationships that JSON Schema cannot express, including stableId/device uniqueness, contiguous ordered stable IDs, and each device sizeBytes equaling expectedSizeBytes.",
+      "required": ["complete", "expectedCount", "expectedSizeBytes", "expectedVolumeGroup", "matchedStableIdCount", "targetVolumeGroupExists", "devices", "findings"],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "expectedCount": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "expectedSizeBytes": { "type": "integer", "minimum": 1073741824, "maximum": 17592186044416 },
+        "expectedVolumeGroup": { "type": "string", "pattern": "^[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}$" },
+        "matchedStableIdCount": { "type": "integer", "minimum": 0, "maximum": 64 },
+        "targetVolumeGroupExists": { "type": "boolean" },
+        "devices": {
+          "type": "array", "maxItems": 8, "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "required": ["stableId", "device", "sizeBytes", "rootDevice", "mounted", "hasSignature", "existingPV", "existingVG"],
+            "properties": {
+              "stableId": { "type": "string", "pattern": "^/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-[0-7]$" },
+              "device": { "type": "string", "pattern": "^(?:|/dev/[A-Za-z0-9._+:/-]{1,240})$" },
+              "sizeBytes": { "type": "integer", "minimum": 0 },
+              "rootDevice": { "type": "boolean" },
+              "mounted": { "type": "boolean" },
+              "hasSignature": { "type": "boolean" },
+              "existingPV": { "type": "boolean" },
+              "existingVG": { "type": "string", "pattern": "^(?:|[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126})$" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "findings": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^STORAGE_PRECONDITION_[A-Z0-9_]{1,96}$" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "complete": { "const": true } }, "required": ["complete"] },
+          "then": {
+            "properties": {
+              "targetVolumeGroupExists": { "const": false },
+              "devices": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "device": { "type": "string", "pattern": "^/dev/[A-Za-z0-9._+:/-]{1,240}$" },
+                    "sizeBytes": { "type": "integer", "minimum": 1073741824 },
+                    "rootDevice": { "const": false },
+                    "mounted": { "const": false },
+                    "hasSignature": { "const": false },
+                    "existingPV": { "const": false },
+                    "existingVG": { "const": "" }
+                  }
+                }
+              },
+              "findings": { "maxItems": 0 }
+            },
+            "oneOf": [
+              { "properties": { "expectedCount": { "const": 1 }, "matchedStableIdCount": { "const": 1 }, "devices": { "minItems": 1, "maxItems": 1 } } },
+              { "properties": { "expectedCount": { "const": 2 }, "matchedStableIdCount": { "const": 2 }, "devices": { "minItems": 2, "maxItems": 2 } } },
+              { "properties": { "expectedCount": { "const": 3 }, "matchedStableIdCount": { "const": 3 }, "devices": { "minItems": 3, "maxItems": 3 } } },
+              { "properties": { "expectedCount": { "const": 4 }, "matchedStableIdCount": { "const": 4 }, "devices": { "minItems": 4, "maxItems": 4 } } },
+              { "properties": { "expectedCount": { "const": 5 }, "matchedStableIdCount": { "const": 5 }, "devices": { "minItems": 5, "maxItems": 5 } } },
+              { "properties": { "expectedCount": { "const": 6 }, "matchedStableIdCount": { "const": 6 }, "devices": { "minItems": 6, "maxItems": 6 } } },
+              { "properties": { "expectedCount": { "const": 7 }, "matchedStableIdCount": { "const": 7 }, "devices": { "minItems": 7, "maxItems": 7 } } },
+              { "properties": { "expectedCount": { "const": 8 }, "matchedStableIdCount": { "const": 8 }, "devices": { "minItems": 8, "maxItems": 8 } } }
+            ]
+          }
+        }
+      ],
       "additionalProperties": false
     }
   },

@@ -267,12 +267,51 @@
       }
     },
     {
-      "if": { "properties": { "action": { "enum": ["node.add", "node.remove", "node.add.recover", "node.remove.recover"] } }, "required": ["action"] },
+      "if": { "properties": { "action": { "enum": ["node.remove", "node.add.recover", "node.remove.recover"] } }, "required": ["action"] },
       "then": {
         "properties": {
           "riskLevel": { "const": "R2" },
           "target": { "$ref": "#/$defs/environmentNodeTarget" }
         }
+      }
+    },
+    {
+      "if": { "properties": { "action": { "const": "node.add" } }, "required": ["action"] },
+      "then": {
+        "properties": { "target": { "$ref": "#/$defs/environmentNodeTarget" } },
+        "oneOf": [
+          {
+            "properties": {
+              "riskLevel": { "const": "R3" },
+              "workflow": {
+                "minItems": 5, "maxItems": 5,
+                "prefixItems": [
+                  { "properties": { "stepCode": { "const": "NODE_ADD_VM" }, "commandKind": { "const": "VAGRANT_LIBVIRT_VM_START" } } },
+                  { "properties": { "stepCode": { "const": "NODE_ADD_GUEST_BASELINE" }, "commandKind": { "const": "VAGRANT_LIBVIRT_GUEST_BASELINE" } } },
+                  { "properties": { "stepCode": { "const": "NODE_ADD_FACTS" }, "commandKind": { "const": "KUBESPRAY_FACTS" } } },
+                  { "properties": { "stepCode": { "const": "NODE_ADD_SCALE" }, "commandKind": { "const": "KUBESPRAY_SCALE" } } },
+                  { "properties": { "stepCode": { "const": "ENVIRONMENT_VERIFY" }, "commandKind": { "const": "UPMCTL_ENVIRONMENT_VERIFY" } } }
+                ],
+                "items": false
+              }
+            }
+          },
+          {
+            "properties": {
+              "riskLevel": { "const": "R2" },
+              "workflow": {
+                "minItems": 4, "maxItems": 4,
+                "prefixItems": [
+                  { "properties": { "stepCode": { "const": "NODE_ADD_VM" }, "commandKind": { "const": "VAGRANT_LIBVIRT_VM_START" } } },
+                  { "properties": { "stepCode": { "const": "NODE_ADD_FACTS" }, "commandKind": { "const": "KUBESPRAY_FACTS" } } },
+                  { "properties": { "stepCode": { "const": "NODE_ADD_SCALE" }, "commandKind": { "const": "KUBESPRAY_SCALE" } } },
+                  { "properties": { "stepCode": { "const": "ENVIRONMENT_VERIFY" }, "commandKind": { "const": "UPMCTL_ENVIRONMENT_VERIFY" } } }
+                ],
+                "items": false
+              }
+            }
+          }
+        ]
       }
     }
   ],
@@ -486,8 +525,8 @@
       "required": ["stepId", "stepCode", "commandKind", "requiredReceipt"],
       "properties": {
         "stepId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,127}$" },
-        "stepCode": { "enum": ["NODE_CORDON", "NODE_DRAIN", "VM_STOP_GRACEFUL", "VM_START_NO_PROVISION", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION", "CLUSTER_PROVISION", "CLUSTER_DESTROY", "NODE_ADD_VM", "NODE_ADD_FACTS", "NODE_ADD_SCALE", "NODE_REMOVE_KUBESPRAY", "NODE_REMOVE_VM", "NODE_ADD_RECOVERY_VM", "NODE_REMOVE_RECOVERY_TOPOLOGY", "ENVIRONMENT_VERIFY"] },
-        "commandKind": { "enum": ["KUBERNETES_NODE_CORDON", "KUBERNETES_NODE_DRAIN", "VAGRANT_LIBVIRT_VM_STOP", "VAGRANT_LIBVIRT_VM_START", "KUBERNETES_NODE_UNCORDON", "VAGRANT_LIBVIRT_CLUSTER_PROVISION", "VAGRANT_LIBVIRT_CLUSTER_DESTROY", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "KUBESPRAY_REMOVE_NODE", "VAGRANT_LIBVIRT_VM_DESTROY", "UPMCTL_STATE_TOPOLOGY_RECONCILE", "UPMCTL_ENVIRONMENT_VERIFY"] },
+        "stepCode": { "enum": ["NODE_CORDON", "NODE_DRAIN", "VM_STOP_GRACEFUL", "VM_START_NO_PROVISION", "NODE_UNCORDON", "CLUSTER_VM_HALT", "CLUSTER_VM_UP_NO_PROVISION", "CLUSTER_PROVISION", "CLUSTER_DESTROY", "NODE_ADD_VM", "NODE_ADD_GUEST_BASELINE", "NODE_ADD_FACTS", "NODE_ADD_SCALE", "NODE_REMOVE_KUBESPRAY", "NODE_REMOVE_VM", "NODE_ADD_RECOVERY_VM", "NODE_REMOVE_RECOVERY_TOPOLOGY", "ENVIRONMENT_VERIFY"] },
+        "commandKind": { "enum": ["KUBERNETES_NODE_CORDON", "KUBERNETES_NODE_DRAIN", "VAGRANT_LIBVIRT_VM_STOP", "VAGRANT_LIBVIRT_VM_START", "KUBERNETES_NODE_UNCORDON", "VAGRANT_LIBVIRT_CLUSTER_PROVISION", "VAGRANT_LIBVIRT_GUEST_BASELINE", "VAGRANT_LIBVIRT_CLUSTER_DESTROY", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "KUBESPRAY_REMOVE_NODE", "VAGRANT_LIBVIRT_VM_DESTROY", "UPMCTL_STATE_TOPOLOGY_RECONCILE", "UPMCTL_ENVIRONMENT_VERIFY"] },
         "resource": { "type": "string", "pattern": "^(?:cluster|k8s-[1-8])$" },
         "requiredReceipt": { "const": "COMMAND_COMPLETED" }
       },

@@ -91,11 +91,28 @@ REPORT=/root/upmctl-test/reports/release-gate-readonly-$(date -u +%Y%m%dT%H%M%SZ
 `destructive: true` 执行，并把 Plan、Approval、Preflight、Operation journal、
 前后身份摘要以及最终 `verify/report` 记录到同一个 `test-run-*.md` 中。
 
+G6 `node.add` 的当前发布契约是R3五步：`VAGRANT_UP_NO_PROVISION ->
+VAGRANT_GUEST_BASELINE -> KUBESPRAY_FACTS -> KUBESPRAY_SCALE -> VERIFY_NODE_ADD`。
+测试记录必须另外保存精确命名provisioner receipt 和 `guestBaseline` 结构化观察，证明 typed
+时区、`LocalRTC=no`、NTP/chronyd、swap、firewalld，以及声明要求时的数据盘 VG。配置要求
+创建VG时，还必须在命令前保存完整`STORAGE_PRECONDITION` / `storagePrecondition`，证明连续
+受管QEMU by-id allowlist、count、逐字节容量及root/mount/signature/PV/VG安全状态。
+旧四步 Operation 可以作为历史审计读取，但不能作为新五步候选 PASS；新候选尚未在
+`192.168.20.91` 完成真实验证前，G6 必须保持 `IMPLEMENTED_NOT_REAL_E2E`。
+
 可以用以下命令查看当前发布门禁汇总；正式发布检查还必须把同一候选目录的顶层
 `SHA256SUMS` 交给 evaluator。`--require-complete` 会要求 catalog/testRun 中的
 Linux amd64 upmctl archive 与 bootstrap companion archive 绑定同时匹配
 `SHA256SUMS` 和两个 archive 的实际字节；缺少 checksum 输入、待授权 E2E 或部分验证
 都会返回退出码 3：
+
+完整门禁不会只相信 `latestRun.groupStatus` 的组级汇总。它还会遍历当前 canonical
+catalog 的每一个 case，并按 case 显式 `status`（没有时才继承所属组的
+`defaultStatus`）判定：所有 case 都必须处于 `VERIFIED_REAL_E2E`、
+`VERIFIED_READ_ONLY`、`VERIFIED_LOCAL` 或 `REFUSAL_ONLY` 之一，且
+`destructive: true` 的 case 必须逐项为 `VERIFIED_REAL_E2E`。因此，旧 test-run 的
+组级 `PASS` 不能掩盖后来新增或仍为 `PENDING_AUTHORIZED_E2E`、
+`IMPLEMENTED_NOT_REAL_E2E` 的当前案例。
 
 ```sh
 make -C upmctl release-gate-status

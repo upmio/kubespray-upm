@@ -40,6 +40,9 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 	lastObservationAttempt := 0
 	var lastCommand *CommandCompleted
 	lastCommandReceiptDigest := ""
+	storagePreconditionSeen := false
+	storagePreconditionComplete := false
+	var storagePrecondition *StoragePreconditionObservation
 	// A cluster recovery attempt may prove that a previously started command
 	// reached its postcondition after the process crashed before
 	// STEP_COMPLETED. Preserve that old durable receipt so the fresh recovery
@@ -94,6 +97,9 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			lastCommandReceiptDigest = ""
 			lastObservation = nil
 			lastObservationAttempt = 0
+			storagePreconditionSeen = false
+			storagePreconditionComplete = false
+			storagePrecondition = nil
 			result.Status = "RUNNING"
 			result.Phase = "VERIFYING"
 			result.SideEffectState = "MAY_HAVE_STARTED"
@@ -132,6 +138,16 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			if !observationTargetMatches(operation, workflowIndex, payload.Target) {
 				return Inspection{}, fmt.Errorf("observation target does not match operation workflow")
 			}
+			if payload.Target.GuestBaseline != nil {
+				if payload.Phase != "POST_EXECUTION" || workflowIndex < 0 || workflowIndex >= len(operation.Workflow) || operation.Workflow[workflowIndex].StepCode != StepCodeNodeAddGuestBaseline {
+					return Inspection{}, fmt.Errorf("Guest Baseline evidence is attached outside the node.add baseline step")
+				}
+			}
+			if payload.Target.StoragePrecondition != nil {
+				if payload.Phase != "STORAGE_PRECONDITION" || workflowIndex < 0 || workflowIndex >= len(operation.Workflow) || operation.Workflow[workflowIndex].StepCode != StepCodeNodeAddGuestBaseline {
+					return Inspection{}, fmt.Errorf("storage precondition evidence is attached outside the node.add baseline step")
+				}
+			}
 			switch payload.Phase {
 			case "PRE_EXECUTION":
 				if entry.Attempt != 1 || everStepStarted {
@@ -143,6 +159,18 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 				if workflowMode {
 					workflowPreExecutionObserved = true
 				}
+			case "STORAGE_PRECONDITION":
+				if !attemptStepStarted || attemptCommandCompleted || result.CurrentStep == "" || payload.Target.StoragePrecondition == nil {
+					return Inspection{}, fmt.Errorf("STORAGE_PRECONDITION observation is outside the pre-command baseline boundary")
+				}
+				if storagePreconditionSeen {
+					return Inspection{}, fmt.Errorf("node.add baseline contains duplicate storage precondition evidence")
+				}
+				storagePreconditionSeen = true
+				storagePreconditionComplete = payload.ObservationComplete && payload.Target.StoragePrecondition.Complete
+				storageCopy := *payload.Target.StoragePrecondition
+				storagePrecondition = &storageCopy
+				result.Phase = "EXECUTING"
 			case "POST_EXECUTION":
 				if !attemptStepStarted || !attemptCommandCompleted {
 					return Inspection{}, fmt.Errorf("POST_EXECUTION observation exists before command completion")
@@ -188,6 +216,9 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			everStepStarted = true
 			attemptStepStarted = true
 			workflowStepInDoubt = workflowMode
+			storagePreconditionSeen = false
+			storagePreconditionComplete = false
+			storagePrecondition = nil
 			lastCommand = nil
 			lastCommandReceiptDigest = ""
 			lastObservation = nil
@@ -201,6 +232,9 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 		case CommandCompleted:
 			if !attemptStepStarted || attemptCommandCompleted || result.CurrentStep != payload.StepID {
 				return Inspection{}, fmt.Errorf("COMMAND_COMPLETED is out of order or has the wrong stepId")
+			}
+			if workflowMode && workflowIndex < len(operation.Workflow) && operation.Workflow[workflowIndex].StepCode == StepCodeNodeAddGuestBaseline && storagePreconditionSeen && !storagePreconditionComplete {
+				return Inspection{}, fmt.Errorf("node.add baseline command cannot follow incomplete storage precondition evidence")
 			}
 			attemptCommandCompleted = true
 			copy := payload
@@ -227,6 +261,19 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			if !recovered && (!attemptStepStarted || !attemptCommandCompleted || !workflowStepSucceeded(operation, expected, lastCommand, lastObservation) || lastObservation == nil || !lastObservation.ObservationComplete || lastObservationAttempt != entry.Attempt || lastObservation.Phase != "POST_EXECUTION") {
 				return Inspection{}, fmt.Errorf("STEP_COMPLETED is out of order or does not match the active workflow step")
 			}
+			if !recovered && expected.StepCode == StepCodeNodeAddGuestBaseline {
+				baseline := lastObservation.Target.GuestBaseline
+				if baseline == nil {
+					return Inspection{}, fmt.Errorf("node.add baseline completion requires Guest Baseline evidence")
+				}
+				if baseline.VolumeGroupRequired {
+					if !storagePreconditionSeen || !storagePreconditionComplete || storagePrecondition == nil || baseline.ExpectedVolumeGroup == nil || storagePrecondition.ExpectedVolumeGroup != *baseline.ExpectedVolumeGroup {
+						return Inspection{}, fmt.Errorf("node.add VolumeGroup baseline requires one complete matching storage precondition witness")
+					}
+				} else if storagePreconditionSeen {
+					return Inspection{}, fmt.Errorf("node.add baseline contains unexpected storage precondition evidence")
+				}
+			}
 			if operation.Action == ActionNodeRemove && expected.StepCode == StepCodeNodeRemoveVM && (lastObservation == nil || lastObservation.TopologyPublicationDigest == nil || lastObservation.PublicationFencing == nil) {
 				return Inspection{}, fmt.Errorf("node.remove VM completion requires topology publication and fencing evidence")
 			}
@@ -237,6 +284,9 @@ func BuildInspection(operation Operation, entries []JournalEntry, checkedAt time
 			workflowStepInDoubt = false
 			attemptStepStarted = false
 			attemptCommandCompleted = false
+			storagePreconditionSeen = false
+			storagePreconditionComplete = false
+			storagePrecondition = nil
 			result.Phase = "VERIFYING"
 			result.CurrentStep = ""
 			result.LastCompletedStep = payload.StepID

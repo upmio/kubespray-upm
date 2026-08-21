@@ -123,7 +123,7 @@ func newEnvironmentMutation(input EnvironmentMutationInput, action, target strin
 	created := input.Now.UTC()
 	risks := map[string]string{
 		ActionClusterDeploy: "R3", ActionClusterDestroy: "R3",
-		ActionNodeAdd: "R2", ActionNodeRemove: "R2", ActionNodeAddRecovery: "R2", ActionNodeRemoveRecovery: "R2",
+		ActionNodeAdd: "R3", ActionNodeRemove: "R2", ActionNodeAddRecovery: "R2", ActionNodeRemoveRecovery: "R2",
 	}
 	steps := environmentSteps(action, target, input.RecoveryNeedsKubespray)
 	refs := []string{"AC-M1-ENV-001", "AC-M1-ENV-002", "AC-M1-ENV-003"}
@@ -231,7 +231,7 @@ func environmentSteps(action, target string, recoveryNeedsKubespray bool) []Step
 	codes := map[string][]string{
 		ActionClusterDeploy:      {"VAGRANT_UP_PROVISION", "VERIFY_CLUSTER"},
 		ActionClusterDestroy:     {"VAGRANT_DESTROY_CLUSTER", "VERIFY_CLUSTER_ABSENT"},
-		ActionNodeAdd:            {"VAGRANT_UP_NO_PROVISION", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "VERIFY_NODE_ADD"},
+		ActionNodeAdd:            {"VAGRANT_UP_NO_PROVISION", "VAGRANT_GUEST_BASELINE", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "VERIFY_NODE_ADD"},
 		ActionNodeRemove:         {"KUBECTL_DRAIN_NODE", "KUBESPRAY_REMOVE_NODE", "VAGRANT_DESTROY_NODE", "VERIFY_NODE_REMOVE"},
 		ActionNodeAddRecovery:    {"VAGRANT_DESTROY_NODE_RECOVERY", "VERIFY_NODE_ADD_RECOVERY"},
 		ActionNodeRemoveRecovery: {"RECONCILE_NODE_REMOVE_TOPOLOGY", "VERIFY_NODE_REMOVE_RECOVERY"},

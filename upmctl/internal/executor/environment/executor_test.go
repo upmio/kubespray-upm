@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/upmio/kubespray-upm/upmctl/internal/runner"
@@ -66,20 +67,195 @@ func TestNodeAddAndRemoveUseFixedTailWorkerCommands(t *testing.T) {
 	executable := executableFile(t, workspace, "vagrant")
 	commands := [][]string{
 		{"up", "k8s-6", "--provider=libvirt", "--no-provision"},
+		{"provision", "k8s-6", "--provision-with", "upmctl-rocky-network,upmctl-safe-storage-vg,upmctl-disable-swap,upmctl-disable-firewalld,upmctl-set-rtc-utc,upmctl-set-timezone"},
 		{"destroy", "-f", "k8s-6"},
 	}
 	script := testkit.NewScriptedRunner(
 		testkit.Expect(expectedCommand(executable, workspace, commands[0]), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
 		testkit.Expect(expectedCommand(executable, workspace, commands[1]), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
+		testkit.Expect(expectedCommand(executable, workspace, commands[2]), testkit.Respond(runner.Result{Started: true, ExitCode: 0}, nil)),
 	)
 	e := mustExecutor(t, script)
 	if result, err := e.AddVM(context.Background(), executable, workspace, "k8s-6", nil); err != nil || !result.SuccessfulExit() {
 		t.Fatalf("AddVM() = %#v, %v", result, err)
 	}
+	if result, err := e.GuestBaseline(context.Background(), executable, workspace, "k8s-6", GuestBaselineExpectation{TimeZone: "Asia/Shanghai", RequireVolumeGroup: true, VolumeGroup: "local_vg", DataDiskCount: 1, DataDiskSizeGiB: 200}, nil); err != nil || !result.SuccessfulExit() {
+		t.Fatalf("GuestBaseline() = %#v, %v", result, err)
+	}
 	if result, err := e.RemoveVM(context.Background(), executable, workspace, "k8s-6", nil); err != nil || !result.SuccessfulExit() {
 		t.Fatalf("RemoveVM() = %#v, %v", result, err)
 	}
 	script.AssertDone(t)
+}
+
+func TestVolumeGroupNameContractBoundaries(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{name: "63 characters", value: strings.Repeat("a", 63), valid: true},
+		{name: "64 characters", value: strings.Repeat("a", 64), valid: true},
+		{name: "127 characters", value: strings.Repeat("a", 127), valid: true},
+		{name: "128 characters", value: strings.Repeat("a", 128)},
+		{name: "leading plus", value: "+vg.data-1", valid: true},
+		{name: "leading underscore", value: "_vg.data-1", valid: true},
+		{name: "leading hyphen", value: "-vg"},
+		{name: "leading dot", value: ".vg"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			expectation := GuestBaselineExpectation{
+				TimeZone: "Asia/Shanghai", RequireVolumeGroup: true, VolumeGroup: test.value,
+				DataDiskCount: 1, DataDiskSizeGiB: 200,
+			}
+			validationErr := validateGuestBaselineExpectation(expectation)
+			output := strings.Join([]string{
+				"UPMCTL_GUEST_BASELINE_TIMEZONE=Asia/Shanghai",
+				"UPMCTL_GUEST_BASELINE_LOCAL_RTC=no",
+				"UPMCTL_GUEST_BASELINE_NTP=yes",
+				"UPMCTL_GUEST_BASELINE_NTP_SYNCHRONIZED=yes",
+				"UPMCTL_GUEST_BASELINE_CHRONYD_ACTIVE=active",
+				"UPMCTL_GUEST_BASELINE_CHRONYD_ENABLED=enabled",
+				"UPMCTL_GUEST_BASELINE_SWAP_DEVICES=0",
+				"UPMCTL_GUEST_BASELINE_FIREWALLD_ACTIVE=inactive",
+				"UPMCTL_GUEST_BASELINE_VOLUME_GROUPS=" + test.value,
+			}, "\n")
+			state, parseErr := parseGuestBaseline(output, expectation)
+			if test.valid {
+				if validationErr != nil || parseErr != nil || !state.Complete || !state.VolumeGroupReady {
+					t.Fatalf("valid VG %q: validation=%v parse=%v state=%#v", test.value, validationErr, parseErr, state)
+				}
+				return
+			}
+			if validationErr == nil || parseErr == nil {
+				t.Fatalf("invalid VG %q: validation=%v parse=%v", test.value, validationErr, parseErr)
+			}
+		})
+	}
+}
+
+func TestStoragePreconditionParserAcceptsOnlyExactBlankStableDevices(t *testing.T) {
+	expectation := GuestBaselineExpectation{TimeZone: "Asia/Shanghai", RequireVolumeGroup: true, VolumeGroup: "local_vg", DataDiskCount: 1, DataDiskSizeGiB: 200}
+	base := strings.Join([]string{
+		"UPMCTL_STORAGE_EXPECTED_COUNT=1",
+		"UPMCTL_STORAGE_EXPECTED_SIZE_BYTES=214748364800",
+		"UPMCTL_STORAGE_EXPECTED_VG=local_vg",
+		"UPMCTL_STORAGE_MATCHED_COUNT=1",
+		"UPMCTL_STORAGE_TARGET_VG_EXISTS=no",
+		"UPMCTL_STORAGE_DEVICE=/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-0|/dev/sda|214748364800|no|no|no|no|",
+	}, "\n")
+	state, err := parseStoragePrecondition(base, expectation)
+	if err != nil || !state.Complete || len(state.Devices) != 1 || state.Devices[0].StableID != "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-0" {
+		t.Fatalf("safe storage observation = %#v, %v", state, err)
+	}
+	unsafe := strings.Replace(base, "|no|no|no|no|", "|no|yes|yes|yes|foreign_vg", 1)
+	state, err = parseStoragePrecondition(unsafe, expectation)
+	if err != nil || state.Complete || !containsAll(state.Findings, "STORAGE_PRECONDITION_DEVICE_MOUNTED", "STORAGE_PRECONDITION_DEVICE_SIGNATURE_PRESENT", "STORAGE_PRECONDITION_FOREIGN_LVM_PRESENT") {
+		t.Fatalf("unsafe storage observation = %#v, %v", state, err)
+	}
+	extra := strings.Replace(base, "UPMCTL_STORAGE_MATCHED_COUNT=1", "UPMCTL_STORAGE_MATCHED_COUNT=2", 1)
+	state, err = parseStoragePrecondition(extra, expectation)
+	if err != nil || state.Complete || !containsAll(state.Findings, "STORAGE_PRECONDITION_STABLE_ID_MAPPING_INVALID") {
+		t.Fatalf("extra mapping observation = %#v, %v", state, err)
+	}
+}
+
+func TestStoragePreconditionProbeFailsClosedOnObservationErrors(t *testing.T) {
+	expectation := GuestBaselineExpectation{TimeZone: "Asia/Shanghai", RequireVolumeGroup: true, VolumeGroup: "local_vg", DataDiskCount: 1, DataDiskSizeGiB: 200}
+	script := storagePreconditionObservationScript(expectation)
+	for _, required := range []string{
+		"set -eu",
+		"command -v \"$command\" >/dev/null 2>&1 || exit 70",
+		"sudo udevadm settle --timeout=30",
+		"vgs --readonly --noheadings",
+		"blockdev --getsize64 \"$device\"",
+		"lsblk -snrpo NAME \"$root_source\"",
+		"wipefs --no-act --noheadings --output TYPE \"$device\"",
+		"pvs --readonly --noheadings",
+	} {
+		if !strings.Contains(script, required) {
+			t.Fatalf("storage precondition probe is missing fail-closed boundary %q", required)
+		}
+	}
+	for _, forbidden := range []string{"blockdev --getsize64 \"$device\" 2>/dev/null ||", "wipefs -n -o TYPE --noheadings \"$device\" 2>/dev/null", "pvs --noheadings \"$device\" >/dev/null 2>&1"} {
+		if strings.Contains(script, forbidden) {
+			t.Fatalf("storage precondition probe masks observation failure with %q", forbidden)
+		}
+	}
+}
+
+func containsAll(values []string, wants ...string) bool {
+	for _, want := range wants {
+		found := false
+		for _, value := range values {
+			if value == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func TestInspectGuestBaselineUsesFixedReadOnlyProbeAndReturnsStructuredEvidence(t *testing.T) {
+	workspace := canonicalDir(t)
+	executable := executableFile(t, workspace, "vagrant")
+	wantScript := `set -u; printf 'UPMCTL_GUEST_BASELINE_TIMEZONE=%s\n' "$(timedatectl show -p Timezone --value)"; printf 'UPMCTL_GUEST_BASELINE_LOCAL_RTC=%s\n' "$(timedatectl show -p LocalRTC --value)"; printf 'UPMCTL_GUEST_BASELINE_NTP=%s\n' "$(timedatectl show -p NTP --value)"; printf 'UPMCTL_GUEST_BASELINE_NTP_SYNCHRONIZED=%s\n' "$(timedatectl show -p NTPSynchronized --value)"; printf 'UPMCTL_GUEST_BASELINE_CHRONYD_ACTIVE=%s\n' "$(systemctl is-active chronyd 2>/dev/null || true)"; printf 'UPMCTL_GUEST_BASELINE_CHRONYD_ENABLED=%s\n' "$(systemctl is-enabled chronyd 2>/dev/null || true)"; printf 'UPMCTL_GUEST_BASELINE_SWAP_DEVICES=%s\n' "$(swapon --noheadings | wc -l | tr -d ' ')"; printf 'UPMCTL_GUEST_BASELINE_FIREWALLD_ACTIVE=%s\n' "$(systemctl is-active firewalld 2>/dev/null || true)"; printf 'UPMCTL_GUEST_BASELINE_VOLUME_GROUPS=%s\n' "$(sudo vgs --noheadings -o vg_name 2>/dev/null | xargs | tr ' ' ',')"`
+	want := expectedCommand(executable, workspace, []string{"ssh", "k8s-6", "-c", wantScript})
+	stdout := strings.Join([]string{
+		"INFO: Vagrantfile evaluation noise",
+		"UPMCTL_GUEST_BASELINE_TIMEZONE=Asia/Shanghai",
+		"UPMCTL_GUEST_BASELINE_LOCAL_RTC=no",
+		"UPMCTL_GUEST_BASELINE_NTP=yes",
+		"UPMCTL_GUEST_BASELINE_NTP_SYNCHRONIZED=yes",
+		"UPMCTL_GUEST_BASELINE_CHRONYD_ACTIVE=active",
+		"UPMCTL_GUEST_BASELINE_CHRONYD_ENABLED=enabled",
+		"UPMCTL_GUEST_BASELINE_SWAP_DEVICES=0",
+		"UPMCTL_GUEST_BASELINE_FIREWALLD_ACTIVE=inactive",
+		"UPMCTL_GUEST_BASELINE_VOLUME_GROUPS=local_vg_dev",
+	}, "\n") + "\n"
+	script := testkit.NewScriptedRunner(testkit.Expect(want, testkit.Respond(runner.Result{Started: true, ExitCode: 0, Stdout: stdout}, nil)))
+	state, err := mustExecutor(t, script).InspectGuestBaseline(context.Background(), executable, workspace, "k8s-6", GuestBaselineExpectation{
+		TimeZone: "Asia/Shanghai", RequireVolumeGroup: true, VolumeGroup: "local_vg_dev",
+	}, nil)
+	if err != nil || !state.Complete || state.TimeZone != "Asia/Shanghai" || state.LocalRTC != "no" || !state.NTPSynchronized || !state.VolumeGroupReady {
+		t.Fatalf("InspectGuestBaseline() = %#v, %v", state, err)
+	}
+	script.AssertDone(t)
+}
+
+func TestGuestBaselineParserPreservesValidMismatchAndRejectsMalformedValues(t *testing.T) {
+	base := strings.Join([]string{
+		"UPMCTL_GUEST_BASELINE_TIMEZONE=UTC",
+		"UPMCTL_GUEST_BASELINE_LOCAL_RTC=yes",
+		"UPMCTL_GUEST_BASELINE_NTP=yes",
+		"UPMCTL_GUEST_BASELINE_NTP_SYNCHRONIZED=yes",
+		"UPMCTL_GUEST_BASELINE_CHRONYD_ACTIVE=active",
+		"UPMCTL_GUEST_BASELINE_CHRONYD_ENABLED=enabled",
+		"UPMCTL_GUEST_BASELINE_SWAP_DEVICES=0",
+		"UPMCTL_GUEST_BASELINE_FIREWALLD_ACTIVE=inactive",
+		"UPMCTL_GUEST_BASELINE_VOLUME_GROUPS=",
+	}, "\n")
+	state, err := parseGuestBaseline(base, GuestBaselineExpectation{TimeZone: "Asia/Shanghai"})
+	if err != nil || state.Complete || state.TimeZone != "UTC" || state.LocalRTC != "yes" || len(state.Findings) != 2 {
+		t.Fatalf("valid mismatch = %#v, %v", state, err)
+	}
+
+	malformed := strings.Replace(base, "UPMCTL_GUEST_BASELINE_NTP=yes", "UPMCTL_GUEST_BASELINE_NTP=maybe", 1)
+	if _, err := parseGuestBaseline(malformed, GuestBaselineExpectation{TimeZone: "Asia/Shanghai"}); err == nil {
+		t.Fatal("malformed Guest Baseline boolean was accepted")
+	}
+	if _, err := parseGuestBaseline(base+"\nUPMCTL_GUEST_BASELINE_UNEXPECTED=value", GuestBaselineExpectation{TimeZone: "Asia/Shanghai"}); err == nil {
+		t.Fatal("unknown Guest Baseline field was accepted")
+	}
+	duplicateVG := strings.Replace(base, "UPMCTL_GUEST_BASELINE_VOLUME_GROUPS=", "UPMCTL_GUEST_BASELINE_VOLUME_GROUPS=upmvg,upmvg", 1)
+	if _, err := parseGuestBaseline(duplicateVG, GuestBaselineExpectation{TimeZone: "Asia/Shanghai"}); err == nil {
+		t.Fatal("duplicate Guest Baseline volume group was accepted")
+	}
 }
 
 func TestKubesprayCommandsUseRepositoryAsCwdAndFixedArguments(t *testing.T) {

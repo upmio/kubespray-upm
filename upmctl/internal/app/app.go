@@ -63,26 +63,28 @@ type Error struct {
 func (e *Error) Error() string { return e.Message }
 
 type Service struct {
-	vm                    *vm.Service
-	commandRunner         runner.Runner
-	vmStart               *vmstart.Executor
-	vmStop                *vmstop.Executor
-	clusterVagrant        *clustervagrant.Executor
-	environmentExecutor   *getenvironment.Executor
-	kubectlMaintenance    *kubectlmaintenance.Executor
-	vagrantExecutable     string
-	kubectlExecutable     string
-	ansibleExecutable     string
-	disruptionChecker     *upmdisruption.Checker
-	observe               func(context.Context, upmcontext.Deployment, upmconfig.Config) (vm.List, error)
-	postcondition         func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.Machine) postconditionEvidence
-	postconditionNow      func() time.Time
-	postconditionWait     func(context.Context, time.Duration) error
-	postconditionTimeout  time.Duration
-	postconditionInterval time.Duration
-	mutationEnv           func() (vmstart.Environment, error)
-	clusterNodeHealth     func(context.Context, upmcontext.Deployment, upmconfig.Config, string) postconditionEvidence
-	clusterVerify         func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence
+	vm                             *vm.Service
+	commandRunner                  runner.Runner
+	vmStart                        *vmstart.Executor
+	vmStop                         *vmstop.Executor
+	clusterVagrant                 *clustervagrant.Executor
+	environmentExecutor            *getenvironment.Executor
+	environmentGuestBaseline       func(context.Context, string, string, string, getenvironment.GuestBaselineExpectation, getenvironment.Environment) (getenvironment.GuestBaselineState, error)
+	environmentStoragePrecondition func(context.Context, string, string, string, getenvironment.GuestBaselineExpectation, getenvironment.Environment) (getenvironment.StoragePreconditionState, error)
+	kubectlMaintenance             *kubectlmaintenance.Executor
+	vagrantExecutable              string
+	kubectlExecutable              string
+	ansibleExecutable              string
+	disruptionChecker              *upmdisruption.Checker
+	observe                        func(context.Context, upmcontext.Deployment, upmconfig.Config) (vm.List, error)
+	postcondition                  func(context.Context, upmcontext.Deployment, upmconfig.Config, vm.Machine) postconditionEvidence
+	postconditionNow               func() time.Time
+	postconditionWait              func(context.Context, time.Duration) error
+	postconditionTimeout           time.Duration
+	postconditionInterval          time.Duration
+	mutationEnv                    func() (vmstart.Environment, error)
+	clusterNodeHealth              func(context.Context, upmcontext.Deployment, upmconfig.Config, string) postconditionEvidence
+	clusterVerify                  func(context.Context, clusterRuntime, operation.Operation) clusterVerifyEvidence
 	// environmentVerify is the final read-only health boundary for the
 	// environment workflows.  VM/Node identity is observed by the normal
 	// environment runtime; this callback adds the cluster-wide CNI and
@@ -150,6 +152,8 @@ func newService(commandRunner runner.Runner, production bool) *Service {
 		postconditionTimeout: defaultVerifyTimeout, postconditionInterval: 5 * time.Second,
 	}
 	service.observe = vmService.List
+	service.environmentGuestBaseline = environmentExecutor.InspectGuestBaseline
+	service.environmentStoragePrecondition = environmentExecutor.InspectStoragePrecondition
 	service.postcondition = unavailablePostconditionEvidence
 	if checker, err := clusterhealth.New(commandRunner); err == nil && kubectlExecutable != "" {
 		service.clusterNodeHealth = func(ctx context.Context, deployment upmcontext.Deployment, config upmconfig.Config, node string) postconditionEvidence {
@@ -285,7 +289,7 @@ func (s *Service) Capabilities() Capabilities {
 			{Name: "plan.vm.restart", Available: true, Description: "create an immutable Phase 3a ordinary-Worker VM restart Plan with inventory, disruption and boot-ID evidence"},
 			{Name: "plan.cluster.lifecycle", Available: true, Description: "create immutable fixed-topology R3 cluster start, stop, or restart Plans"},
 			{Name: "plan.cluster.deploy-destroy", Available: true, Description: "create immutable R3 cluster deploy or destroy Plans"},
-			{Name: "plan.node.add-remove", Available: true, Description: "create immutable R2 tail-worker add or remove Plans, one node per Plan"},
+			{Name: "plan.node.add-remove", Available: true, Description: "create immutable R3 tail-worker add or R2 remove Plans, one node per Plan"},
 			{Name: "plan.node.recover-add", Available: true, Description: "create a new audited cleanup Plan for a terminal partial/interrupted node.add Operation"},
 			{Name: "plan.node.recover-remove", Available: true, Description: "create an audited topology repair Plan for a terminal partial/interrupted node.remove Operation"},
 			{Name: "plan.get", Available: true, Description: "read and inspect an immutable persisted Plan"},
@@ -735,9 +739,6 @@ func planOnlyCapabilityError(candidate upmplan.Plan) *Error {
 func readStoredPlan(workspace, planID string) (upmplan.Plan, *Error) {
 	candidate, err := upmplan.NewStore(workspace).Read(planID)
 	if err == nil {
-		if contractErr := upmplan.ValidateActionContract(candidate); contractErr != nil {
-			return upmplan.Plan{}, invalidPlanError(planID, contractErr)
-		}
 		return candidate, nil
 	}
 	switch {

@@ -11,7 +11,7 @@ func BuildInspection(candidate plan.Plan, now time.Time) (PlanInspection, error)
 	if now.IsZero() {
 		return PlanInspection{}, fmt.Errorf("inspection time is required")
 	}
-	if err := validateArtifact(candidate); err != nil {
+	if err := plan.ValidateReadableActionContract(candidate); err != nil {
 		return PlanInspection{}, fmt.Errorf("inspect plan: %w", err)
 	}
 	expired, err := candidate.Expired(now)
@@ -32,11 +32,21 @@ func BuildValidation(input ValidationInput) PlanValidation {
 		ConfigBinding: BindingUnknown, ManagedStateBinding: BindingUnknown,
 		ObservedStateBinding: BindingNotChecked, ExecutionAvailable: false, Blockers: []string{},
 	}
-	if err := validateArtifact(input.Plan); err != nil {
+	if err := validateArtifactIntegrity(input.Plan); err != nil {
 		result.ArtifactStatus = StateInvalid
 		result.FreshnessStatus = FreshnessInvalid
 		result.Blockers = append(result.Blockers, CodePlanTampered)
 		return result
+	}
+	historicalContract := plan.IsHistoricalNodeAddContract(input.Plan)
+	if err := plan.ValidateActionContract(input.Plan); err != nil && !historicalContract {
+		result.ArtifactStatus = StateInvalid
+		result.FreshnessStatus = FreshnessInvalid
+		result.Blockers = append(result.Blockers, CodePlanContractStale)
+		return result
+	}
+	if historicalContract {
+		result.Blockers = append(result.Blockers, CodePlanContractStale)
 	}
 	if err := plan.ValidateTiming(input.Plan, input.Now); err != nil {
 		expired, _ := input.Plan.Expired(input.Now)
@@ -96,11 +106,18 @@ func BuildPreflight(input PreflightInput) PreflightResult {
 		result.Cluster = buildClusterPreflight(input.Plan, input.Cluster)
 	}
 
-	artifactOK := validateArtifact(input.Plan) == nil
+	artifactErr := validateArtifact(input.Plan)
+	artifactOK := artifactErr == nil
+	artifactCode := CodePlanTampered
+	artifactMessage := "Plan artifact and closed action contract are valid"
+	if artifactErr != nil && plan.IsHistoricalNodeAddContract(input.Plan) {
+		artifactCode = CodePlanContractStale
+		artifactMessage = "Plan artifact is intact but its action contract is stale; generate a new Plan"
+	}
 	if !artifactOK {
 		result.ApprovalStatus = ApprovalInvalid
 	}
-	result.add(CheckPlanIntegrity, artifactOK, CodePlanTampered, "Plan artifact and closed action contract are valid")
+	result.add(CheckPlanIntegrity, artifactOK, artifactCode, artifactMessage)
 	if !artifactOK {
 		for _, item := range []struct{ id, message string }{
 			{CheckPlanTimeValid, "Plan time validation requires a valid artifact"},
@@ -378,10 +395,14 @@ func (result *PreflightResult) addApprovalCheck() {
 }
 
 func validateArtifact(candidate plan.Plan) error {
-	if err := plan.Validate(candidate); err != nil {
+	if err := validateArtifactIntegrity(candidate); err != nil {
 		return err
 	}
 	return plan.ValidateActionContract(candidate)
+}
+
+func validateArtifactIntegrity(candidate plan.Plan) error {
+	return plan.Validate(candidate)
 }
 
 func (result *PreflightResult) add(id string, passed bool, failureCode, message string) {

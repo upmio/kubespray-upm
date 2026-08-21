@@ -20,10 +20,10 @@
 真实环境公共变量：
 
 ```bash
-HOST=192.168.21.95
-WORKSPACE=/root/kubespray-upm-current/vagrant_setup_scripts/kubespray-upm
+HOST=192.168.20.91
+WORKSPACE=/home/upmops/upmctl-validation/<run-id>/packages/bootstrap/<package>/kubespray-upm
 UPMCTL=/usr/local/bin/upmctl
-REPORT_ROOT=/var/lib/upmctl/validation
+REPORT_ROOT=/home/upmops/upmctl-validation
 RUN_ID=<UTC-time>-admin-ops
 REPORT_DIR=${REPORT_ROOT}/${RUN_ID}
 RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
@@ -42,7 +42,7 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 | E. Plan | TC-PLAN-001..012 | NOOP、ACTION_REQUIRED、BLOCKED、持久化、读取、校验、漂移 |
 | F. Preflight/Approval | TC-APR-001..012 | 固定阻塞、人工审批、查询、撤销、五态、非TTY拒绝 |
 | G. 日志/安全/故障 | TC-OPS-001..014 | JSONL、权限、symlink、超时、依赖、支持包、恢复 |
-| H. 范围拒绝与未实现能力 | TC-FUT-001..010 | 直接 VM、Addon、MCP、越界 lifecycle 和任意参数透传 |
+| H. 真实变更与范围拒绝 | TC-FUT-001..010 | VM/cluster/node 固定工作流、五步 node.add、Addon/MCP/越界拒绝 |
 
 ## 3. A — Release、安装、升级、回滚和卸载
 
@@ -474,9 +474,12 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 | TC-OPS-013 | OPS-10 / `CURRENT_IMPLEMENTED` / P0 | 对经授权 vm.start Apply 后重新观察 | VM running、Node Ready、UUID/UID 不变；结果与 Operation 后置条件一致 |
 | TC-OPS-014 | OPS-09 / `CURRENT_IMPLEMENTED` / P0 | 运行 `validate-test-environment.sh` 的只读模式和可用时 include-plan 模式 | 返回 0 PASS、3 BLOCKED、1 FAIL、2 脚本错误契约正确；报告目录全新、权限安全、evidence hash 可验证 |
 
-## 10. H — M1 范围拒绝与未实现能力的测试
+## 10. H — M1 真实变更与范围拒绝测试
 
-以下用例的拒绝契约可以 PASS，但对应业务功能结果必须记录为 `NOT_APPLICABLE_CURRENT_PHASE`。
+本节同时包含已实现的受控真实变更和必须 fail-closed 的范围外接口。`TC-FUT-004`、
+`TC-FUT-004A` 和 `TC-FUT-006` 是当前能力的破坏性正向 E2E；只有绑定最终候选、真实人类
+TTY Approval、fresh READY、Apply、Operation 和现场证据后才能 PASS。其他拒绝用例通过只
+证明边界安全，不代表对应业务功能可用。
 
 | ID | Story | Command/Interface | Expected refusal and zero-side-effect proof |
 | --- | --- | --- | --- |
@@ -486,7 +489,7 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 | TC-FUT-004 | OPS-14 | `plan cluster deploy/destroy`、TTY Approval、Apply | 固定 R3 Plan/Approval/Preflight/Apply workflow；每一步必须有 Vagrant receipt 和 postcondition；当前为源代码已实现、真实破坏性E2E待授权，未获授权时记 BLOCKED/PENDING |
 | TC-FUT-004A | OPS-14 | `plan cluster start/stop/restart`、TTY Approval、Apply | 固定 R3 cluster workflow；逐节点 Operation journal 和 full verify；当前为源代码已实现、真实破坏性E2E待授权，未获授权时记 BLOCKED/PENDING |
 | TC-FUT-005 | OPS-13 | `node list/status` | kind NodeList/NodeStatus；只读观察和 findings 正确；不写状态 |
-| TC-FUT-006 | OPS-13 | `plan node add/remove`、TTY Approval、Apply | 固定 R2 尾 Worker workflow；Vagrant/Kubespray/kubectl receipt、postcondition 和 config/Managed State 更新；越界目标必须 BLOCKED |
+| TC-FUT-006 | OPS-13 | `plan node add/remove`、TTY Approval、Apply | add 风险必须为R3，且精确为 `VAGRANT_UP_NO_PROVISION -> VAGRANT_GUEST_BASELINE -> KUBESPRAY_FACTS -> KUBESPRAY_SCALE -> VERIFY_NODE_ADD`；receipt必须绑定精确命名provisioner。配置要求VG时，命令前保存完整`STORAGE_PRECONDITION`/`storagePrecondition`（typed count/byte size/VG、连续QEMU by-id allowlist、唯一device、非root/mounted/signature/PV/VG）且findings为空；再保存完整`guestBaseline`（typed timezone、LocalRTC、NTP/chronyd、swap、firewalld、required VG）后才允许 facts/scale。脚本不得扫描其他非root磁盘、force/wipe/复用VG。最终 VM/Node/CNI/DaemonSet/verify/report 健康，再用独立R2 remove Plan恢复拓扑。旧R2四步 Plan 必须以 `UPMCTL_PLAN_CONTRACT_STALE` 阻断，旧 Operation 仅可读；越界目标必须 BLOCKED |
 | TC-FUT-007 | OPS-14 | `plan addon install` | `UPMCTL_NOT_IMPLEMENTED`、exit 3；无 Helm/kubectl/legacy Shell 调用 |
 | TC-FUT-008 | OPS-14 | 未知 Operation ID、或不允许的 operation 参数 | 稳定 not-found/usage 拒绝；不得创建 operations 目录或 journal |
 | TC-FUT-009 | OPS-14 | `verify`、`report generate` | kind VerificationResult/Report；健康未知时结构化 BLOCKED + exit 3，不伪造成功 |
@@ -507,7 +510,7 @@ RUNTIME_LOG=${REPORT_DIR}/runtime.jsonl
 7. 变更发起人执行 get/validate/preflight，确认 MISSING 且不会执行。
 8. 人类审批人 grant；其他操作者 get/list；再次 Preflight 确认 APPROVED / READY。
 9. 在明确变更授权下执行 vm.start Apply、operation get 和后置验证；或将本故事标记为 BLOCKED，不得代以底层命令。
-10. 在明确维护窗口授权时，分别验证 eligible 普通 Worker `k8s-3..k8s-8` 的 R2 vm.stop/restart、固定 cluster workflow 和尾 Worker node add/remove 的 Plan、Approval、READY、Apply、Operation 与前后证据；未获授权时记为 PENDING，不得改用底层命令。另以越界 lifecycle、Addon 和 MCP 故事验证拒绝。
+10. 在明确维护窗口授权时，分别验证 eligible 普通 Worker `k8s-3..k8s-8` 的 R2 vm.stop/restart、固定 R3 cluster workflow、R3尾Worker node.add 和R2尾Worker node.remove/recovery 的 Plan、Approval、READY、Apply、Operation 与前后证据；未获授权时记为 PENDING，不得改用底层命令。另以越界 lifecycle、Addon 和 MCP 故事验证拒绝。
 11. 人类审批人 revoke 一个未 Claim 的独立 Plan；确认 REVOKED 且不可覆盖。
 12. 重新确认全部 VM/Node 基线，并收集 Operation、日志和报告证据。
 13. 收集支持包、验证 evidence SHA-256、卸载和重装 CLI，确认环境和审计状态保留。

@@ -43,8 +43,11 @@ func TestEnvironmentMutationPlannersBindClosedWorkflowAndTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNodeAdd() error = %v", err)
 	}
-	if add.Target.Kind != "Node" || add.Target.Name != "k8s-6" || add.RiskLevel != "R2" || add.Disposition != DispositionActionRequired {
+	if add.Target.Kind != "Node" || add.Target.Name != "k8s-6" || add.RiskLevel != "R3" || add.Disposition != DispositionActionRequired {
 		t.Fatalf("add plan = %#v", add)
+	}
+	if got := stepCodes(add.Steps); strings.Join(got, ",") != "VAGRANT_UP_NO_PROVISION,VAGRANT_GUEST_BASELINE,KUBESPRAY_FACTS,KUBESPRAY_SCALE,VERIFY_NODE_ADD" {
+		t.Fatalf("add steps = %v", got)
 	}
 	if err := ValidateActionContract(add); err != nil {
 		t.Fatalf("ValidateActionContract(add) error = %v", err)

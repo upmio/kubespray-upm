@@ -347,7 +347,10 @@ func validateMaintenance(p Plan) error {
 		if (p.Action == ActionClusterDeploy || p.Action == ActionClusterDestroy) && (p.Target.Kind != "Cluster" || p.Target.Name != "cluster" || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster") {
 			return fmt.Errorf("cluster mutation riskLevel or approvalScope is invalid")
 		}
-		if (p.Action == ActionNodeAdd || p.Action == ActionNodeRemove || p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || p.RiskLevel != "R2" || p.ApprovalScope != p.Action+":"+p.Target.Name) {
+		if p.Action == ActionNodeAdd && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || (p.RiskLevel != "R2" && p.RiskLevel != "R3") || p.ApprovalScope != p.Action+":"+p.Target.Name) {
+			return fmt.Errorf("node.add target or approvalScope is invalid")
+		}
+		if (p.Action == ActionNodeRemove || p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || p.RiskLevel != "R2" || p.ApprovalScope != p.Action+":"+p.Target.Name) {
 			return fmt.Errorf("node mutation target or approvalScope is invalid")
 		}
 	default:

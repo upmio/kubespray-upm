@@ -60,7 +60,7 @@
         "enabled": { "type": "boolean", "default": false },
         "countPerWorker": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
         "sizeGiB": { "type": "integer", "minimum": 1, "maximum": 16384 },
-        "volumeGroup": { "type": "string", "pattern": "^[A-Za-z0-9_+.-]{1,127}$" },
+        "volumeGroup": { "type": "string", "pattern": "^[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}$" },
         "createVolumeGroup": { "type": "boolean", "default": false }
       },
       "allOf": [

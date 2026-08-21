@@ -56,6 +56,41 @@ func TestBuildInspectionRejectsInvalidArtifactAndZeroTime(t *testing.T) {
 	}
 }
 
+func TestHistoricalFourStepNodeAddRemainsInspectableButItsActionContractIsStale(t *testing.T) {
+	candidate := historicalNodeAddPlan(t)
+	if _, err := BuildInspection(candidate, mustTime(t, "2026-07-17T00:10:00Z")); err != nil {
+		t.Fatalf("historical intact Plan was not inspectable: %v", err)
+	}
+	validation := BuildValidation(ValidationInput{Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate)})
+	if validation.ArtifactStatus != StateValid || validation.FreshnessStatus != FreshnessCurrent || validation.ExecutionAvailable || !reflect.DeepEqual(validation.Blockers, []string{CodePlanContractStale}) {
+		t.Fatalf("historical Plan validation = %#v", validation)
+	}
+	preflight := BuildPreflight(PreflightInput{Plan: candidate, Now: mustTime(t, "2026-07-17T00:10:00Z"), Current: matchingCurrent(candidate), ExecutorAvailable: true, ApprovalStatus: ApprovalMissing})
+	if preflight.PreflightStatus != PreflightBlocked || !slices.Contains(preflight.Blockers, CodePlanContractStale) || preflight.ApplyDecision != ApplyDecisionBlocked || preflight.ExecutionAvailable {
+		t.Fatalf("historical Plan preflight = %#v", preflight)
+	}
+}
+
+func TestBuildInspectionRejectsOtherDigestValidUnknownWorkflows(t *testing.T) {
+	candidate := validPlan(t)
+	candidate.Steps[0].Code = "LEGACY_VM_START_BOUNDARY"
+	var err error
+	candidate.PlanDigest, err = candidate.ExpectedDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.PlanID, err = candidate.ExpectedID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Validate(candidate); err != nil {
+		t.Fatalf("unknown workflow should remain digest-valid: %v", err)
+	}
+	if _, err := BuildInspection(candidate, mustTime(t, "2026-07-17T00:10:00Z")); err == nil {
+		t.Fatal("BuildInspection accepted an unknown workflow")
+	}
+}
+
 func TestBuildValidationMatchesFrozenContract(t *testing.T) {
 	candidate := validPlan(t)
 	got := BuildValidation(ValidationInput{
@@ -403,6 +438,41 @@ func validPlan(t *testing.T) plan.Plan {
 	candidate, err := plan.NewVMStart(plan.VMStartInput{EnvironmentID: "env-1", ConfigDigest: testConfigDigest, ManagedStateDigest: testManagedDigest, ObservedStateDigest: testObservedDigest, Observed: observed, Node: "k8s-3", Now: createdAt})
 	if err != nil {
 		t.Fatal(err)
+	}
+	return candidate
+}
+
+func historicalNodeAddPlan(t *testing.T) plan.Plan {
+	t.Helper()
+	candidate, err := plan.NewNodeAdd(plan.EnvironmentMutationInput{
+		EnvironmentID:       "env-1",
+		ConfigDigest:        testConfigDigest,
+		ManagedStateDigest:  testManagedDigest,
+		ObservedStateDigest: testObservedDigest,
+		InventoryDigest:     testConfigDigest,
+		NodeCount:           3,
+		Prefix:              "k8s",
+		Now:                 mustTime(t, "2026-07-17T00:00:00Z"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.Steps = []plan.Step{candidate.Steps[0], candidate.Steps[2], candidate.Steps[3], candidate.Steps[4]}
+	candidate.RiskLevel = "R2"
+	stepIDs := []string{"node.add-01", "node.add-02", "node.add-03", "node.add-04"}
+	for index := range candidate.Steps {
+		candidate.Steps[index].ID = stepIDs[index]
+	}
+	candidate.PlanDigest, err = candidate.ExpectedDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.PlanID, err = candidate.ExpectedID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.IsHistoricalNodeAddContract(candidate) {
+		t.Fatal("historical test Plan does not match the exact compatibility contract")
 	}
 	return candidate
 }

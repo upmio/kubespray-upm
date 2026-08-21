@@ -63,6 +63,7 @@ const (
 	CommandKubectlDrain                      = "KUBERNETES_NODE_DRAIN"
 	CommandKubectlUncordon                   = "KUBERNETES_NODE_UNCORDON"
 	CommandVagrantProvision                  = "VAGRANT_LIBVIRT_CLUSTER_PROVISION"
+	CommandVagrantGuestBaseline              = "VAGRANT_LIBVIRT_GUEST_BASELINE"
 	CommandVagrantDestroy                    = "VAGRANT_LIBVIRT_CLUSTER_DESTROY"
 	CommandKubesprayFacts                    = "KUBESPRAY_FACTS"
 	CommandKubesprayScale                    = "KUBESPRAY_SCALE"
@@ -79,6 +80,7 @@ const (
 	StepCodeClusterProvision           = "CLUSTER_PROVISION"
 	StepCodeClusterDestroy             = "CLUSTER_DESTROY"
 	StepCodeNodeAddVM                  = "NODE_ADD_VM"
+	StepCodeNodeAddGuestBaseline       = "NODE_ADD_GUEST_BASELINE"
 	StepCodeNodeAddFacts               = "NODE_ADD_FACTS"
 	StepCodeNodeAddScale               = "NODE_ADD_SCALE"
 	StepCodeNodeRemoveKubespray        = "NODE_REMOVE_KUBESPRAY"
@@ -129,13 +131,20 @@ var (
 	// first/last step may be the control-plane node k8s-1.  VM lifecycle
 	// admission still rejects k8s-1 before an Operation is created; this wider
 	// journal pattern only permits recording an already-admitted cluster step.
-	lifecyclePattern = regexp.MustCompile(`^k8s-[1-8]$`)
-	managedVMPattern = regexp.MustCompile(`^k8s-[1-8]$`)
-	scopePattern     = regexp.MustCompile(`^vm\.(?:start|stop|restart):k8s-[3-8]$`)
-	uuidPattern      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	lockIDPattern    = regexp.MustCompile(`^lock-[0-9a-f]{64}$`)
-	stepIDPattern    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
-	reasonPattern    = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
+	lifecyclePattern             = regexp.MustCompile(`^k8s-[1-8]$`)
+	managedVMPattern             = regexp.MustCompile(`^k8s-[1-8]$`)
+	scopePattern                 = regexp.MustCompile(`^vm\.(?:start|stop|restart):k8s-[3-8]$`)
+	uuidPattern                  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	lockIDPattern                = regexp.MustCompile(`^lock-[0-9a-f]{64}$`)
+	stepIDPattern                = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
+	reasonPattern                = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
+	guestTimeZonePattern         = regexp.MustCompile(`^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)+$`)
+	guestObservedTimeZonePattern = regexp.MustCompile(`^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*$`)
+	guestVGPattern               = regexp.MustCompile(`^[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}$`)
+	guestFindingPattern          = regexp.MustCompile(`^GUEST_BASELINE_[A-Z0-9_]{1,96}$`)
+	storageFindingPattern        = regexp.MustCompile(`^STORAGE_PRECONDITION_[A-Z0-9_]{1,96}$`)
+	storageStableIDPattern       = regexp.MustCompile(`^/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-[0-7]$`)
+	storageDevicePattern         = regexp.MustCompile(`^/dev/[A-Za-z0-9._+:/-]{1,240}$`)
 )
 
 type PlanBinding struct {
@@ -645,7 +654,11 @@ func NewIntent(value Operation) (Operation, error) {
 		if value.Action == ActionNodeAdd || value.Action == ActionNodeRemove || value.Action == ActionNodeAddRecovery || value.Action == ActionNodeRemoveRecovery {
 			value.Target.Kind = "Node"
 			value.Target.Role = "worker"
-			value.RiskLevel = RiskR2
+			if value.Action == ActionNodeAdd {
+				value.RiskLevel = RiskR3
+			} else {
+				value.RiskLevel = RiskR2
+			}
 		} else {
 			value.Target.Kind = "Cluster"
 			value.Target.Name = "cluster"
@@ -713,7 +726,7 @@ func NewIntent(value Operation) (Operation, error) {
 		return Operation{}, err
 	}
 	value.OperationDigest = d
-	if err := ValidateIntegrity(value); err != nil {
+	if err := ValidateCurrentContract(value); err != nil {
 		return Operation{}, err
 	}
 	return value, nil
@@ -789,21 +802,70 @@ type StepCompleted struct {
 
 func (StepCompleted) operationJournalPayload() {}
 
+// GuestBaselineObservation is the bounded, structured proof produced after
+// node.add applies the fixed Vagrant shell provisioners. Expected values are
+// recorded beside observed values so an Operation remains independently
+// auditable without storing command output or rereading mutable configuration.
+type GuestBaselineObservation struct {
+	Complete             bool     `json:"complete"`
+	ExpectedTimeZone     string   `json:"expectedTimeZone"`
+	TimeZone             string   `json:"timeZone"`
+	LocalRTC             string   `json:"localRTC"`
+	NTP                  bool     `json:"ntp"`
+	NTPSynchronized      bool     `json:"ntpSynchronized"`
+	ChronydActive        bool     `json:"chronydActive"`
+	ChronydEnabled       bool     `json:"chronydEnabled"`
+	SwapDisabled         bool     `json:"swapDisabled"`
+	FirewalldInactive    bool     `json:"firewalldInactive"`
+	VolumeGroupRequired  bool     `json:"volumeGroupRequired"`
+	ExpectedVolumeGroup  *string  `json:"expectedVolumeGroup,omitempty"`
+	VolumeGroupReady     bool     `json:"volumeGroupReady"`
+	ObservedVolumeGroups []string `json:"observedVolumeGroups"`
+	Findings             []string `json:"findings"`
+}
+
+// StoragePreconditionObservation is the durable read-only witness recorded
+// inside NODE_ADD_GUEST_BASELINE before any selected shell provisioner runs.
+// It binds the exact libvirt-owned stable IDs, byte size and target VG.
+type StoragePreconditionObservation struct {
+	Complete                bool                       `json:"complete"`
+	ExpectedCount           int                        `json:"expectedCount"`
+	ExpectedSizeBytes       int64                      `json:"expectedSizeBytes"`
+	ExpectedVolumeGroup     string                     `json:"expectedVolumeGroup"`
+	MatchedStableIDCount    int                        `json:"matchedStableIdCount"`
+	TargetVolumeGroupExists bool                       `json:"targetVolumeGroupExists"`
+	Devices                 []StorageDeviceObservation `json:"devices"`
+	Findings                []string                   `json:"findings"`
+}
+
+type StorageDeviceObservation struct {
+	StableID     string `json:"stableId"`
+	Device       string `json:"device"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	RootDevice   bool   `json:"rootDevice"`
+	Mounted      bool   `json:"mounted"`
+	HasSignature bool   `json:"hasSignature"`
+	ExistingPV   bool   `json:"existingPV"`
+	ExistingVG   string `json:"existingVG"`
+}
+
 type TargetObservation struct {
-	Name                      string  `json:"name"`
-	Health                    string  `json:"health"`
-	VagrantState              string  `json:"vagrantState"`
-	LibvirtState              string  `json:"libvirtState"`
-	SSHState                  string  `json:"sshState"`
-	KubernetesState           string  `json:"kubernetesState"`
-	NodeReady                 *bool   `json:"nodeReady"`
-	CNIHealthy                *bool   `json:"cniHealthy"`
-	CriticalDaemonSetsHealthy *bool   `json:"criticalDaemonSetsHealthy"`
-	LibvirtUUID               *string `json:"libvirtUUID"`
-	KubernetesNodeUID         *string `json:"kubernetesNodeUID"`
-	InternalIP                *string `json:"internalIP"`
-	NodeUnschedulable         *bool   `json:"nodeUnschedulable"`
-	BootID                    *string `json:"bootId"`
+	Name                      string                          `json:"name"`
+	Health                    string                          `json:"health"`
+	VagrantState              string                          `json:"vagrantState"`
+	LibvirtState              string                          `json:"libvirtState"`
+	SSHState                  string                          `json:"sshState"`
+	KubernetesState           string                          `json:"kubernetesState"`
+	NodeReady                 *bool                           `json:"nodeReady"`
+	CNIHealthy                *bool                           `json:"cniHealthy"`
+	CriticalDaemonSetsHealthy *bool                           `json:"criticalDaemonSetsHealthy"`
+	LibvirtUUID               *string                         `json:"libvirtUUID"`
+	KubernetesNodeUID         *string                         `json:"kubernetesNodeUID"`
+	InternalIP                *string                         `json:"internalIP"`
+	NodeUnschedulable         *bool                           `json:"nodeUnschedulable"`
+	BootID                    *string                         `json:"bootId"`
+	GuestBaseline             *GuestBaselineObservation       `json:"guestBaseline,omitempty"`
+	StoragePrecondition       *StoragePreconditionObservation `json:"storagePrecondition,omitempty"`
 	// WorkloadsDrained and DrainEvidenceDigest are emitted only after the
 	// workflow's drain command. They carry a bounded, digest-bound witness that
 	// no evictable workload remains on the target; raw Pod objects are never

@@ -203,6 +203,15 @@ groups.each do |group|
   end
 end
 
+node_add = groups.flat_map { |group| group.fetch("cases") }.find { |test_case| test_case["id"] == "G6-001" }
+abort "catalog is missing G6-001" unless node_add
+expected = node_add.fetch("expected")
+abort "G6-001 must require the R3 five-step Guest Baseline contract" unless expected.include?("risk R3") && expected.include?("five-step") && expected.include?("Guest Baseline")
+abort "G6-001 must require pre-mutation safe-storage evidence" unless expected.include?("pre-mutation") && expected.include?("by-id") && expected.include?("exact count/byte-size/VG")
+required_node_add_evidence = %w[storage-precondition-observation guest-baseline-observation ordered-journal vm-identity node-identity cni-daemonset-health verify report]
+missing_node_add_evidence = required_node_add_evidence - node_add.fetch("evidence")
+abort "G6-001 is missing Guest Baseline evidence: #{missing_node_add_evidence.join(', ')}" unless missing_node_add_evidence.empty?
+
 puts "release-gate catalog valid: #{group_ids.length} groups, #{case_ids.length} cases"
 RUBY
 

@@ -46,6 +46,222 @@ func TestValidatePayloadAcceptsNodeAddRecoveryStep(t *testing.T) {
 	}
 }
 
+func TestNodeAddGuestBaselinePostconditionRequiresStructuredCompleteEvidence(t *testing.T) {
+	ready := false
+	uuid := "11111111-2222-4333-8444-555555555555"
+	intent := Operation{Action: ActionNodeAdd}
+	step := WorkflowStep{StepCode: StepCodeNodeAddGuestBaseline, Resource: "k8s-4"}
+	observation := ObservationRecorded{
+		Type: PayloadObservation, Phase: "POST_EXECUTION", ObservedAt: testCreatedAt.Format(time.RFC3339Nano),
+		ObservedStateDigest: testDigest, ObservationComplete: true,
+		Target: TargetObservation{Name: "k8s-4", Health: "RUNNING_DEGRADED", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "missing", NodeReady: &ready, LibvirtUUID: &uuid},
+	}
+	if EnvironmentStepPostcondition(intent, step, observation) {
+		t.Fatal("node.add Guest Baseline completed without structured evidence")
+	}
+
+	volumeGroup := "upmvg"
+	observation.Target.GuestBaseline = &GuestBaselineObservation{
+		Complete: true, ExpectedTimeZone: "Asia/Shanghai", TimeZone: "Asia/Shanghai", LocalRTC: "no",
+		NTP: true, NTPSynchronized: true, ChronydActive: true, ChronydEnabled: true,
+		SwapDisabled: true, FirewalldInactive: true, VolumeGroupRequired: true,
+		ExpectedVolumeGroup: &volumeGroup, VolumeGroupReady: true, ObservedVolumeGroups: []string{volumeGroup}, Findings: []string{},
+	}
+	if !EnvironmentStepPostcondition(intent, step, observation) {
+		t.Fatal("node.add Guest Baseline rejected complete structured evidence")
+	}
+
+	observation.Target.GuestBaseline.LocalRTC = "yes"
+	if EnvironmentStepPostcondition(intent, step, observation) {
+		t.Fatal("node.add Guest Baseline accepted LocalRTC=yes")
+	}
+}
+
+func TestVolumeGroupNameContractBoundaries(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{name: "63 characters", value: strings.Repeat("a", 63), valid: true},
+		{name: "64 characters", value: strings.Repeat("a", 64), valid: true},
+		{name: "127 characters", value: strings.Repeat("a", 127), valid: true},
+		{name: "128 characters", value: strings.Repeat("a", 128)},
+		{name: "leading plus", value: "+vg.data-1", valid: true},
+		{name: "leading underscore", value: "_vg.data-1", valid: true},
+		{name: "leading hyphen", value: "-vg"},
+		{name: "leading dot", value: ".vg"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			volumeGroup := test.value
+			guest := &GuestBaselineObservation{
+				ExpectedTimeZone: "Asia/Shanghai", TimeZone: "Asia/Shanghai", LocalRTC: "no",
+				VolumeGroupRequired: true, ExpectedVolumeGroup: &volumeGroup,
+				ObservedVolumeGroups: []string{volumeGroup}, Findings: []string{},
+			}
+			storage := &StoragePreconditionObservation{
+				ExpectedCount: 1, ExpectedSizeBytes: 1073741824,
+				ExpectedVolumeGroup: volumeGroup, Devices: []StorageDeviceObservation{}, Findings: []string{},
+			}
+			guestErr := validateGuestBaselineObservation(guest)
+			storageErr := validateStoragePreconditionObservation(storage)
+			if test.valid {
+				if guestErr != nil || storageErr != nil {
+					t.Fatalf("valid VG %q: guest=%v storage=%v", test.value, guestErr, storageErr)
+				}
+				return
+			}
+			if guestErr == nil || storageErr == nil {
+				t.Fatalf("invalid VG %q: guest=%v storage=%v", test.value, guestErr, storageErr)
+			}
+		})
+	}
+}
+
+func TestLegacyFourStepNodeAddOperationIsReadableButCannotBeCreated(t *testing.T) {
+	current := mustNodeAddOperation(t)
+	legacy := current
+	legacy.Workflow = append(append([]WorkflowStep(nil), current.Workflow[:1]...), current.Workflow[2:]...)
+	legacy.RiskLevel = RiskR2
+	for index := range legacy.Workflow {
+		legacy.Workflow[index].StepID = fmt.Sprintf("environment-%02d", index+1)
+	}
+	legacy.OperationDigest = ""
+	var err error
+	legacy.OperationDigest, err = legacy.ExpectedDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateIntegrity(legacy); err != nil {
+		t.Fatalf("historical Operation integrity = %v", err)
+	}
+	if err := ValidateCurrentContract(legacy); err == nil || !strings.Contains(err.Error(), "stale workflow") {
+		t.Fatalf("current contract accepted historical Operation: %v", err)
+	}
+	contents, err := encodeOperation(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, err := decodeOperation(contents); err != nil || decoded.OperationDigest != legacy.OperationDigest {
+		t.Fatalf("decode historical Operation = %#v, %v", decoded, err)
+	}
+	if _, err := NewIntent(legacy); err == nil || !strings.Contains(err.Error(), "stale workflow") {
+		t.Fatalf("NewIntent historical Operation error = %v", err)
+	}
+	if _, err := NewStore(t.TempDir()).Save(legacy); err == nil || !strings.Contains(err.Error(), "stale workflow") {
+		t.Fatalf("Save historical Operation error = %v", err)
+	}
+
+	for _, test := range []struct {
+		name string
+		base Operation
+		risk string
+	}{
+		{name: "current five-step cannot use historical R2", base: current, risk: RiskR2},
+		{name: "historical four-step cannot use current R3", base: legacy, risk: RiskR3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := test.base
+			candidate.RiskLevel = test.risk
+			candidate.OperationDigest = ""
+			candidate.OperationDigest, err = candidate.ExpectedDigest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidateIntegrity(candidate); err == nil || !strings.Contains(err.Error(), "target or scope") {
+				t.Fatalf("ValidateIntegrity(cross-combination) = %v", err)
+			}
+		})
+	}
+}
+
+func TestNodeAddVolumeGroupBaselineRequiresExactlyOneCompleteStorageWitness(t *testing.T) {
+	t.Run("missing witness", func(t *testing.T) {
+		store, intent, at := nodeAddBaselineProjection(t)
+		receipt, _, err := store.Append(intent.OperationID, 1, at, successfulCommandPayload("environment-02", at))
+		if err != nil {
+			t.Fatal(err)
+		}
+		observation := completeNodeAddGuestBaselineObservation(intent, at.Add(time.Second), "local_vg")
+		appendPayload(t, store, intent, at.Add(time.Second), observation)
+		_, _, err = store.Append(intent.OperationID, 1, at.Add(2*time.Second), StepCompleted{Type: PayloadStepCompleted, StepID: "environment-02", ObservationDigest: observation.ObservedStateDigest, ReceiptDigest: receipt.EntryDigest, CompletedAt: at.Add(2 * time.Second).Format(time.RFC3339Nano)})
+		if err == nil || !strings.Contains(err.Error(), "one complete matching storage precondition witness") {
+			t.Fatalf("missing storage witness completion error = %v", err)
+		}
+	})
+
+	t.Run("duplicate witness", func(t *testing.T) {
+		store, intent, at := nodeAddBaselineProjection(t)
+		storage := completeStoragePreconditionObservation(intent, at, "local_vg")
+		appendPayload(t, store, intent, at, storage)
+		if _, _, err := store.Append(intent.OperationID, 1, at.Add(time.Second), storage); err == nil || !strings.Contains(err.Error(), "duplicate storage precondition") {
+			t.Fatalf("duplicate storage witness error = %v", err)
+		}
+	})
+
+	t.Run("incomplete witness cannot precede command", func(t *testing.T) {
+		store, intent, at := nodeAddBaselineProjection(t)
+		storage := completeStoragePreconditionObservation(intent, at, "local_vg")
+		storage.ObservationComplete = false
+		storage.Target.StoragePrecondition.Complete = false
+		storage.Target.StoragePrecondition.Findings = []string{"STORAGE_PRECONDITION_DEVICE_MOUNTED"}
+		storage.Target.StoragePrecondition.Devices[0].Mounted = true
+		appendPayload(t, store, intent, at, storage)
+		if _, _, err := store.Append(intent.OperationID, 1, at.Add(time.Second), successfulCommandPayload("environment-02", at.Add(time.Second))); err == nil || !strings.Contains(err.Error(), "incomplete storage precondition") {
+			t.Fatalf("command after incomplete storage witness error = %v", err)
+		}
+	})
+}
+
+func nodeAddBaselineProjection(t *testing.T) (*Store, Operation, time.Time) {
+	t.Helper()
+	store := NewStore(t.TempDir())
+	intent := mustNodeAddOperation(t)
+	if _, err := store.Save(intent); err != nil {
+		t.Fatal(err)
+	}
+	at := testCreatedAt.Add(time.Second)
+	appendPayload(t, store, intent, at, ClaimRecorded{Type: PayloadClaimRecorded, ClaimID: intent.ClaimBinding.ClaimID, ClaimDigest: intent.ClaimBinding.ClaimDigest, ClaimedAt: intent.ClaimBinding.ClaimedAt})
+	pre := nodeAddTargetObservation(intent, at.Add(time.Second))
+	pre.Phase = "PRE_EXECUTION"
+	appendPayload(t, store, intent, at.Add(time.Second), pre)
+	appendPayload(t, store, intent, at.Add(2*time.Second), StepRunning{Type: PayloadStepRunning, StepID: "environment-01", StepCode: StepCodeNodeAddVM, StartedAt: at.Add(2 * time.Second).Format(time.RFC3339Nano)})
+	receipt, _, err := store.Append(intent.OperationID, 1, at.Add(3*time.Second), successfulCommandPayload("environment-01", at.Add(3*time.Second)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := nodeAddTargetObservation(intent, at.Add(4*time.Second))
+	appendPayload(t, store, intent, at.Add(4*time.Second), post)
+	appendPayload(t, store, intent, at.Add(5*time.Second), StepCompleted{Type: PayloadStepCompleted, StepID: "environment-01", ObservationDigest: post.ObservedStateDigest, ReceiptDigest: receipt.EntryDigest, CompletedAt: at.Add(5 * time.Second).Format(time.RFC3339Nano)})
+	appendPayload(t, store, intent, at.Add(6*time.Second), StepRunning{Type: PayloadStepRunning, StepID: "environment-02", StepCode: StepCodeNodeAddGuestBaseline, StartedAt: at.Add(6 * time.Second).Format(time.RFC3339Nano)})
+	return store, intent, at.Add(7 * time.Second)
+}
+
+func successfulCommandPayload(stepID string, at time.Time) CommandCompleted {
+	code := 0
+	return CommandCompleted{Type: PayloadCommandCompleted, StepID: stepID, Outcome: "EXITED", ExitCode: &code, StdoutDigest: testDigest, StderrDigest: testDigest, FinishedAt: at.Format(time.RFC3339Nano)}
+}
+
+func nodeAddTargetObservation(intent Operation, at time.Time) ObservationRecorded {
+	ready, unhealthy := false, false
+	uuid := "44444444-4444-4444-8444-444444444444"
+	return ObservationRecorded{Type: PayloadObservation, Phase: "POST_EXECUTION", ObservedAt: at.Format(time.RFC3339Nano), ObservedStateDigest: testDigest, ObservationComplete: true, Target: TargetObservation{Name: intent.Target.Name, Health: "RUNNING_DEGRADED", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "missing", NodeReady: &ready, CNIHealthy: &unhealthy, CriticalDaemonSetsHealthy: &unhealthy, LibvirtUUID: &uuid}}
+}
+
+func completeStoragePreconditionObservation(intent Operation, at time.Time, volumeGroup string) ObservationRecorded {
+	observation := nodeAddTargetObservation(intent, at)
+	observation.Phase = "STORAGE_PRECONDITION"
+	observation.Target.StoragePrecondition = &StoragePreconditionObservation{Complete: true, ExpectedCount: 1, ExpectedSizeBytes: 214748364800, ExpectedVolumeGroup: volumeGroup, MatchedStableIDCount: 1, Devices: []StorageDeviceObservation{{StableID: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-0", Device: "/dev/sda", SizeBytes: 214748364800}}, Findings: []string{}}
+	return observation
+}
+
+func completeNodeAddGuestBaselineObservation(intent Operation, at time.Time, volumeGroup string) ObservationRecorded {
+	observation := nodeAddTargetObservation(intent, at)
+	observation.Target.GuestBaseline = &GuestBaselineObservation{Complete: true, ExpectedTimeZone: "Asia/Shanghai", TimeZone: "Asia/Shanghai", LocalRTC: "no", NTP: true, NTPSynchronized: true, ChronydActive: true, ChronydEnabled: true, SwapDisabled: true, FirewalldInactive: true, VolumeGroupRequired: true, ExpectedVolumeGroup: &volumeGroup, VolumeGroupReady: true, ObservedVolumeGroups: []string{volumeGroup}, Findings: []string{}}
+	return observation
+}
+
 func TestCommandCompletedFailureSummaryIsBoundedAndSafe(t *testing.T) {
 	exitFailure, exitSuccess := 17, 0
 	base := CommandCompleted{
@@ -1231,6 +1447,43 @@ func mustClusterWorkflowOperation(t *testing.T, action string) Operation {
 		Fencing:  Fencing{LockID: "lock-" + strings.Repeat("8", 64), Token: 1},
 		Executor: Executor{ClusterBinding: &ClusterExecutionBinding{VagrantExecutablePathDigest: testDigest, WorkspaceDigest: testDigest, VagrantEnvironmentPolicy: EnvironmentPolicyVagrantCleanAllowlist, HaltExecutionTimeoutSeconds: LifecycleHaltExecutionTimeoutSeconds, StartExecutionTimeoutSeconds: LifecycleStartExecutionTimeoutSeconds, PostconditionTimeoutSeconds: LifecyclePostconditionTimeoutSeconds}},
 		Workflow: workflow,
+	}
+	created, err := NewIntent(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return created
+}
+
+func mustNodeAddOperation(t *testing.T) Operation {
+	t.Helper()
+	planID := "plan-" + strings.Repeat("9", 64)
+	approvalID := "approval-" + strings.Repeat("a", 64)
+	scope := ActionNodeAdd + ":k8s-4"
+	operationID, err := admission.DeriveOperationID(planID, approvalID, "env-operation-test", ActionNodeAdd, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := Operation{
+		OperationID: operationID, CreatedAt: testCreatedAt.Format(time.RFC3339Nano), RequestID: "node-add-request", CLIVersion: "test",
+		PlanBinding: PlanBinding{PlanID: planID, PlanDigest: testDigest}, ApprovalBinding: ApprovalBinding{ApprovalID: approvalID, ApprovalDigest: testDigest},
+		ClaimBinding:       ClaimBinding{ClaimID: "claim-" + strings.Repeat("b", 64), ClaimDigest: testDigest, ClaimedAt: testCreatedAt.Add(time.Second).Format(time.RFC3339Nano)},
+		EnvironmentBinding: EnvironmentBinding{EnvironmentID: "env-operation-test", WorkspaceDigest: testDigest, ManagedEnvironmentDigest: testDigest},
+		Action:             ActionNodeAdd, Scope: scope, Target: Target{Name: "k8s-4"},
+		Basis:    plan.Basis{ConfigDigest: testDigest, EnvironmentConfigDigest: testDigest, ManagedStateDigest: testDigest, ObservedStateDigest: testDigest, InventoryDigest: testDigest},
+		Baseline: BaselineSnapshot{SourcesComplete: true, SourcesDigest: testDigest, EnvironmentFindingsDigest: testDigest, VMs: clusterBaselineVMs()},
+		Fencing:  Fencing{LockID: "lock-" + strings.Repeat("c", 64), Token: 1},
+		Executor: Executor{EnvironmentBinding: &EnvironmentExecutionBinding{
+			VagrantExecutablePathDigest: testDigest, AnsibleExecutablePathDigest: testDigest, WorkspaceDigest: testDigest, RepositoryDigest: testDigest,
+			EnvironmentPolicy: "CLEAN_ALLOWLIST_ENVIRONMENT_V1", ProvisionExecutionTimeoutSec: 3600, CommandExecutionTimeoutSec: 1800, PostconditionTimeoutSec: 600,
+		}},
+		Workflow: []WorkflowStep{
+			{StepID: "environment-01", StepCode: StepCodeNodeAddVM, CommandKind: CommandVagrantStart, Resource: "k8s-4", RequiredReceipt: ReceiptCommand},
+			{StepID: "environment-02", StepCode: StepCodeNodeAddGuestBaseline, CommandKind: CommandVagrantGuestBaseline, Resource: "k8s-4", RequiredReceipt: ReceiptCommand},
+			{StepID: "environment-03", StepCode: StepCodeNodeAddFacts, CommandKind: CommandKubesprayFacts, Resource: "k8s-4", RequiredReceipt: ReceiptCommand},
+			{StepID: "environment-04", StepCode: StepCodeNodeAddScale, CommandKind: CommandKubesprayScale, Resource: "k8s-4", RequiredReceipt: ReceiptCommand},
+			{StepID: "environment-05", StepCode: StepCodeEnvironmentVerify, CommandKind: CommandEnvironmentVerify, Resource: "k8s-4", RequiredReceipt: ReceiptCommand},
+		},
 	}
 	created, err := NewIntent(value)
 	if err != nil {

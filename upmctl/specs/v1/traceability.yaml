@@ -113,7 +113,7 @@ requirements:
     status: verified
     phase: phase-m1-environment-lifecycle
     verified_scope: Phase 2b2a human-TTY Approval and Revocation control-plane evidence plus isolated tagged test-auto Approval evidence
-    current_scope: R1 ordinary Worker vm.start, R2 ordinary Worker vm.stop/vm.restart, R3 fixed cluster lifecycle/deploy/destroy, and R2 one-tail-Worker node add/remove Approval, Claim, Operation and fixed-executor enforcement
+    current_scope: R1 ordinary Worker vm.start, R2 ordinary Worker vm.stop/vm.restart, R3 fixed cluster lifecycle/deploy/destroy and one-tail-Worker node.add, plus R2 one-tail-Worker node.remove/recovery Approval, Claim, Operation and fixed-executor enforcement
     verified_real_evidence: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
     remaining_scope: action-specific recovery for unsupported/future workflows, addon lifecycle, and MCP writes
     specifications: [state-and-safety.md, cli-contract.md, architecture.md, codex-skill.md, mcp-reservation.md, implementation-plan.md, acceptance.md, schemas/approval.schema.json, schemas/approval-revocation.schema.json, schemas/plan-claim.schema.json, schemas/admission.schema.json, schemas/approval-status.schema.json, schemas/preflight-result.schema.json]
@@ -275,12 +275,16 @@ requirements:
 
   UPMCTL-NODE-004:
     status: implemented
-    specifications: [node-lifecycle.md, integrations.md]
-    implementation: [upmctl/internal/executor/environment/executor.go, upmctl/internal/app/environment_apply.go]
-    tests: [upmctl/internal/executor/environment/executor_test.go, upmctl/internal/app/environment_apply_test.go]
+    implemented_scope: fixed R3 five-step node.add workflow, exact named Vagrant Guest Baseline provisioners, pre-mutation stable QEMU by-id storage allowlist evidence and fail-closed pvcreate/vgcreate boundary, independent bounded Guest post-observation, durable digest-bound journal evidence, fail-closed PARTIAL boundary, and historical four-step Plan/Operation read compatibility without execution
+    specifications: [requirements.md, node-lifecycle.md, cli-contract.md, acceptance.md, integrations.md, schemas/operation.schema.json, schemas/operation-journal-entry.schema.json]
+    acceptance: [AC-NODE-ADD-BASELINE-001, AC-NODE-ADD-BASELINE-002, AC-NODE-ADD-BASELINE-003, AC-NODE-ADD-BASELINE-004, AC-NODE-ADD-COMPAT-001]
+    implementation: [upmctl/internal/plan/contract.go, upmctl/internal/plan/planner_environment.go, upmctl/internal/readiness/model.go, upmctl/internal/readiness/readiness.go, upmctl/internal/app/app.go, upmctl/internal/executor/environment/executor.go, upmctl/internal/app/environment_apply.go, upmctl/internal/operation/model.go, upmctl/internal/operation/lifecycle.go, upmctl/internal/operation/projection.go, upmctl/internal/operation/store.go, upmctl/internal/operation/validate.go, vagrant_setup_scripts/Vagrantfile]
+    tests: [upmctl/internal/plan/planner_environment_test.go, upmctl/internal/readiness/readiness_test.go, upmctl/internal/executor/environment/executor_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/operation/operation_test.go, upmctl/internal/contract/schema_contract_test.go, upmctl/scripts/tests/test_bootstrap_release.sh]
+    remaining_scope:
+      - authorized five-step node.add real E2E evidence on 192.168.20.91 bound to the final v0.1.2 candidate
     legacy_sources:
       - file: vagrant_setup_scripts/Vagrantfile
-        line: 891
+        line: 710
       - file: playbooks/scale.yml
         line: 24
 

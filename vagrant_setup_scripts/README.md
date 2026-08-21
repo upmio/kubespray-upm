@@ -150,9 +150,9 @@ cd "$REPO_ROOT/vagrant_setup_scripts"
 | cert-manager | 启用 |
 | local-path-provisioner | 禁用 |
 
-默认资源档位：`k8s-1` 为 4 CPU/4 GiB，`k8s-2` 为 4 CPU/4 GiB，其余节点为 6 CPU/8 GiB。默认 5 VM 合计 26 vCPU/32 GiB，已验证的 8 VM 方案合计 44 vCPU/56 GiB。新建集群在修改宿主机前检查 guest 内存不超过当前 `MemAvailable` 的 80%，总 vCPU 不超过宿主 CPU 的 3 倍；已有集群重跑保留安装期资源。模板还会为 `k8s-2` 到最后一个节点各添加一块 200 GiB 磁盘，并尝试将所有检测到的非根磁盘加入 `local_vg_dev`。
+默认资源档位：`k8s-1` 为 4 CPU/4 GiB，`k8s-2` 为 4 CPU/4 GiB，其余节点为 6 CPU/8 GiB。默认 5 VM 合计 26 vCPU/32 GiB，已验证的 8 VM 方案合计 44 vCPU/56 GiB。新建集群在修改宿主机前检查 guest 内存不超过当前 `MemAvailable` 的 80%，总 vCPU 不超过宿主 CPU 的 3 倍；已有集群重跑保留安装期资源。模板还会为 `k8s-2` 到最后一个节点各添加一块 200 GiB 磁盘，并以 `upmctl-safe-storage-vg` 命名 provisioner 尝试建立 `local_vg_dev`。
 
-> 附加磁盘初始化会扫描虚拟机内全部非根磁盘并执行 LVM 初始化。请只在没有重要数据的专用虚拟机中使用。
+> 附加磁盘初始化只接受配置声明数量的连续 QEMU 稳定 by-id 映射，逐项验证唯一性、字节容量、非 root、未挂载、无签名、无已有 PV/VG 且目标 VG 不存在后，才对精确设备数组执行 `pvcreate`/`vgcreate`。它不会扫描或纳入其他非 root 磁盘，也不会 force/wipe/复用 VG；任何不确定状态都会终止 provisioning。
 
 ## 网络方案
 

@@ -815,6 +815,8 @@ func environmentOperationWorkflow(candidate upmplan.Plan) ([]operation.WorkflowS
 			code, command = operation.StepCodeClusterDestroy, operation.CommandVagrantDestroy
 		case "VAGRANT_UP_NO_PROVISION":
 			code, command = operation.StepCodeNodeAddVM, operation.CommandVagrantStart
+		case "VAGRANT_GUEST_BASELINE":
+			code, command = operation.StepCodeNodeAddGuestBaseline, operation.CommandVagrantGuestBaseline
 		case "KUBESPRAY_FACTS":
 			code, command = operation.StepCodeNodeAddFacts, operation.CommandKubesprayFacts
 		case "KUBESPRAY_SCALE":
@@ -896,11 +898,13 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 	completed := 0
 	for _, step := range intent.Workflow {
 		if err := lease.Validate(); err != nil {
-			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed at a command boundary", []string{"do not replay the environment workflow"}, clock)
+			status := environmentSideEffectTerminalStatus(step.StepCode, "INTERRUPTED")
+			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, status, "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed at a command boundary", []string{"do not replay the environment workflow"}, clock)
 		}
 		current, observationErr := s.environmentRuntimeObservation(ctx, runtime.Deployment, candidate, false)
 		if observationErr != nil {
-			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "ENVIRONMENT_OBSERVATION_FAILED", observationErr.Message, []string{"inspect the durable Operation and environment state"}, clock)
+			status := environmentSideEffectTerminalStatus(step.StepCode, "INTERRUPTED")
+			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, status, "MAY_HAVE_STARTED", "ENVIRONMENT_OBSERVATION_FAILED", observationErr.Message, []string{"inspect the durable Operation and environment state"}, clock)
 		}
 		runtime = current
 		if err := s.environmentStepPrecondition(candidate, intent, step, runtime, completed); err != nil {
@@ -916,7 +920,37 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 			return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
 		}
 		if err := lease.Validate(); err != nil {
-			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed immediately before an environment command", []string{"do not replay the step"}, clock)
+			status := environmentSideEffectTerminalStatus(step.StepCode, "INTERRUPTED")
+			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, status, "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed immediately before an environment command", []string{"do not replay the step"}, clock)
+		}
+		if step.StepCode == operation.StepCodeNodeAddGuestBaseline {
+			expectation, expectationErr := environmentGuestBaselineExpectation(runtime)
+			if expectationErr != nil {
+				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "ENVIRONMENT_STORAGE_PRECONDITION_FAILED", expectationErr.Error(), []string{"the Guest Baseline command was not run"}, clock)
+			}
+			if expectation.RequireVolumeGroup {
+				storage, storageErr := s.observeEnvironmentStoragePrecondition(ctx, runtime, step.Resource, expectation, getenvironment.Environment(env))
+				storagePayload := environmentObservationPayload("STORAGE_PRECONDITION", runtime, step.Resource, storage.Complete, clock())
+				storagePayload.Target.StoragePrecondition = storage
+				storageDigest, digestErr := upmdigest.Sum(struct {
+					RuntimeDigest       string                                   `json:"runtimeDigest"`
+					StoragePrecondition operation.StoragePreconditionObservation `json:"storagePrecondition"`
+				}{RuntimeDigest: runtime.Digest, StoragePrecondition: *storage})
+				if digestErr != nil {
+					return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "ENVIRONMENT_STORAGE_PRECONDITION_FAILED", "storage precondition evidence could not be integrity-bound", []string{"the Guest Baseline command was not run"}, clock)
+				}
+				storagePayload.ObservedStateDigest = storageDigest
+				if _, _, err := store.Append(intent.OperationID, 1, clock(), storagePayload); err != nil {
+					return existingAfterJournalFailure(request, requestedAt, store, claim, clock(), err)
+				}
+				if storageErr != nil || !storage.Complete {
+					message := "storage precondition observation did not prove the exact declared blank data disks"
+					if len(storage.Findings) > 0 {
+						message = strings.Join(storage.Findings, "; ")
+					}
+					return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "ENVIRONMENT_STORAGE_PRECONDITION_FAILED", message, []string{"structured read-only evidence is durable; the Guest Baseline command, facts and scale were not run"}, clock)
+				}
+			}
 		}
 		// Vagrant must see the newly declared node. The config change is still
 		// atomic and digest-checked against the Plan; it is part of node.add's
@@ -942,7 +976,8 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 		}
 		var topologyPublicationDigest string
 		if err := lease.Validate(); err != nil {
-			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed after a command receipt", []string{"inspect the command receipt; do not replay"}, clock)
+			status := environmentSideEffectTerminalStatus(step.StepCode, "INTERRUPTED")
+			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, status, "MAY_HAVE_STARTED", "ENVIRONMENT_LEASE_LOST", "the environment lease changed after a command receipt", []string{"inspect the command receipt; do not replay"}, clock)
 		}
 		// Kubespray may intentionally regenerate the bound admin.conf while
 		// provisioning or destroying the cluster. The command receipt is already
@@ -980,10 +1015,25 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 		}
 		post, postErr := s.environmentRuntimeObservation(ctx, runtime.Deployment, candidate, false)
 		if postErr != nil {
-			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "INTERRUPTED", "MAY_HAVE_STARTED", "ENVIRONMENT_POSTCONDITION_UNKNOWN", postErr.Message, []string{"the command receipt is durable but final state is unknown"}, clock)
+			status := environmentSideEffectTerminalStatus(step.StepCode, "INTERRUPTED")
+			return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, status, "MAY_HAVE_STARTED", "ENVIRONMENT_POSTCONDITION_UNKNOWN", postErr.Message, []string{"the command receipt is durable but final state is unknown"}, clock)
 		}
 		runtime = post
 		postconditionComplete, postMessage := s.environmentStepPostcondition(candidate, intent, step, runtime)
+		var guestBaseline *operation.GuestBaselineObservation
+		if step.StepCode == operation.StepCodeNodeAddGuestBaseline && command.successfulExit() {
+			guestBaseline, err = s.waitForEnvironmentGuestBaseline(ctx, runtime, step.Resource, getenvironment.Environment(env))
+			if err != nil {
+				postconditionComplete = false
+				postMessage = "Guest Baseline observation failed"
+			} else if guestBaseline == nil || !guestBaseline.Complete {
+				postconditionComplete = false
+				postMessage = "Guest Baseline did not satisfy the fixed configuration"
+				if guestBaseline != nil && len(guestBaseline.Findings) > 0 {
+					postMessage = strings.Join(guestBaseline.Findings, "; ")
+				}
+			}
+		}
 		var verificationHealth postconditionEvidence
 		if step.StepCode == operation.StepCodeEnvironmentVerify {
 			verificationHealth = s.environmentVerificationEvidence(ctx, candidate, intent, step, runtime)
@@ -997,7 +1047,7 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 		// transition into a false PARTIAL result.  We never rerun the command and
 		// a non-zero/unknown command outcome remains a failure regardless of a
 		// later healthy observation.
-		if command.successfulExit() && !postconditionComplete && step.StepCode != operation.StepCodeEnvironmentVerify {
+		if command.successfulExit() && !postconditionComplete && step.StepCode != operation.StepCodeEnvironmentVerify && step.StepCode != operation.StepCodeNodeAddGuestBaseline {
 			var waited environmentRuntime
 			waited, postconditionComplete, postMessage = s.waitForEnvironmentStepPostcondition(ctx, runtime.Deployment, candidate, intent, step, runtime)
 			if waited.Deployment.Workspace != "" {
@@ -1067,6 +1117,17 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 			runtime = updated
 		}
 		postPayload := environmentObservationPayloadWithHealth("POST_EXECUTION", runtime, step.Resource, complete, verificationHealth.CNIHealthy, verificationHealth.CriticalDaemonSetsHealthy, clock())
+		if guestBaseline != nil {
+			postPayload.Target.GuestBaseline = guestBaseline
+			baselineDigest, digestErr := upmdigest.Sum(struct {
+				RuntimeDigest string                             `json:"runtimeDigest"`
+				GuestBaseline operation.GuestBaselineObservation `json:"guestBaseline"`
+			}{RuntimeDigest: runtime.Digest, GuestBaseline: *guestBaseline})
+			if digestErr != nil {
+				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "ENVIRONMENT_POSTCONDITION_UNKNOWN", "Guest Baseline evidence could not be bound to the Operation", []string{"the provision receipt is durable; do not replay it"}, clock)
+			}
+			postPayload.ObservedStateDigest = baselineDigest
+		}
 		if topologyPublicationDigest != "" {
 			postPayload.TopologyPublicationDigest = &topologyPublicationDigest
 			if candidate.Action == upmplan.ActionNodeRemove && step.StepCode == operation.StepCodeNodeRemoveVM {
@@ -1093,6 +1154,17 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 			continue
 		}
 		status, sideEffect, reason, message := environmentStepFailure(command, commandErr, completed, postMessage)
+		// NODE_ADD_VM has already completed before this boundary. Every Guest
+		// Baseline failure therefore leaves a possibly modified guest, including
+		// timeout, signal and unknown process outcomes. The dedicated R3 contract
+		// must classify all of them as PARTIAL; INTERRUPTED is not precise enough
+		// because recovery must treat the baseline mutation as potentially started.
+		if step.StepCode == operation.StepCodeNodeAddGuestBaseline {
+			status, sideEffect, reason = environmentSideEffectTerminalStatus(step.StepCode, status), "MAY_HAVE_STARTED", "ENVIRONMENT_GUEST_BASELINE_FAILED"
+			if command.successfulExit() {
+				message = postMessage
+			}
+		}
 		return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, status, sideEffect, reason, message, []string{"no automatic rollback or replay was attempted"}, clock)
 	}
 
@@ -1249,6 +1321,14 @@ func (s *Service) environmentStepPrecondition(candidate upmplan.Plan, intent ope
 		if candidate.Action != upmplan.ActionNodeAdd || completed != 0 {
 			return applyError("UPMCTL_OPERATION_INVALID", "node add VM step is out of order", "inspect immutable Operation integrity", 3)
 		}
+	case operation.StepCodeNodeAddGuestBaseline:
+		if candidate.Action != upmplan.ActionNodeAdd || completed != 1 {
+			return applyError("UPMCTL_NODE_ADD_PRECONDITION_FAILED", "node add Guest Baseline step requires the new VM receipt", "inspect the Operation instead of replaying Vagrant", 3)
+		}
+		target, found := findMachine(runtime.Observed, step.Resource)
+		if !found || target.Identity.LibvirtUUID == "" || target.VagrantState != "running" || target.Network.SSHState != "reachable" {
+			return applyError("UPMCTL_NODE_ADD_PRECONDITION_FAILED", "node add Guest Baseline requires the new VM identity and SSH reachability", "recover the partial node.add instead of bypassing Guest Baseline", 3)
+		}
 	case operation.StepCodeNodeAddRecoveryVM:
 		// The recovery VM destroy is immediately before the final synthetic
 		// verification step.  A recovery Plan may optionally prepend
@@ -1262,9 +1342,13 @@ func (s *Service) environmentStepPrecondition(candidate upmplan.Plan, intent ope
 		if !found || target.Identity.LibvirtUUID == "" || (target.VagrantState != "running" && target.LibvirtState != "running" && target.VagrantState != "poweroff" && target.LibvirtState != "shut off") {
 			return applyError("UPMCTL_RECOVERY_TARGET_INVALID", "the partial tail VM changed before recovery execution", "generate a fresh recovery Plan after re-observing the target", 3)
 		}
-	case operation.StepCodeNodeAddFacts, operation.StepCodeNodeAddScale:
-		if candidate.Action != upmplan.ActionNodeAdd || completed < 1 {
-			return applyError("UPMCTL_NODE_ADD_PRECONDITION_FAILED", "node add Kubespray step requires the new VM step receipt", "inspect the Operation instead of replaying Vagrant", 3)
+	case operation.StepCodeNodeAddFacts:
+		if candidate.Action != upmplan.ActionNodeAdd || completed != 2 {
+			return applyError("UPMCTL_NODE_ADD_PRECONDITION_FAILED", "node add facts requires the durable Guest Baseline receipt", "inspect the Operation instead of bypassing Guest Baseline", 3)
+		}
+	case operation.StepCodeNodeAddScale:
+		if candidate.Action != upmplan.ActionNodeAdd || completed != 3 {
+			return applyError("UPMCTL_NODE_ADD_PRECONDITION_FAILED", "node add scale requires the durable facts receipt", "inspect the Operation instead of replaying Kubespray", 3)
 		}
 	case operation.StepCodeNodeDrain:
 		if candidate.Action != upmplan.ActionNodeRemove || completed != 0 {
@@ -1355,6 +1439,12 @@ func (s *Service) executeEnvironmentStep(ctx context.Context, step operation.Wor
 		result, err = s.environmentExecutor.Destroy(ctx, s.vagrantExecutable, runtime.Deployment.Workspace, requestEnv)
 	case operation.StepCodeNodeAddVM:
 		result, err = s.environmentExecutor.AddVM(ctx, s.vagrantExecutable, runtime.Deployment.Workspace, step.Resource, requestEnv)
+	case operation.StepCodeNodeAddGuestBaseline:
+		expectation, expectationErr := environmentGuestBaselineExpectation(runtime)
+		if expectationErr != nil {
+			return lifecycleCommandEvidence{Outcome: string(getenvironment.OutcomeStartError)}, expectationErr
+		}
+		result, err = s.environmentExecutor.GuestBaseline(ctx, s.vagrantExecutable, runtime.Deployment.Workspace, step.Resource, expectation, requestEnv)
 	case operation.StepCodeNodeAddFacts:
 		result, err = s.environmentExecutor.Facts(ctx, s.ansibleExecutable, runtime.Deployment.Workspace, runtime.Inventory.Path, runtime.Deployment.RepositoryRoot, requestEnv)
 	case operation.StepCodeNodeAddScale:
@@ -1466,6 +1556,95 @@ func environmentVerificationFailureMessage(evidence postconditionEvidence) strin
 	return ""
 }
 
+func (s *Service) observeEnvironmentGuestBaseline(ctx context.Context, runtime environmentRuntime, node string, env getenvironment.Environment) (*operation.GuestBaselineObservation, error) {
+	if s.environmentGuestBaseline == nil {
+		return nil, fmt.Errorf("Guest Baseline observer is unavailable")
+	}
+	expectation, err := environmentGuestBaselineExpectation(runtime)
+	if err != nil {
+		return nil, err
+	}
+	state, err := s.environmentGuestBaseline(ctx, s.vagrantExecutable, runtime.Deployment.Workspace, node, expectation, env)
+	if err != nil {
+		return nil, err
+	}
+	var expectedVolumeGroup *string
+	if expectation.RequireVolumeGroup {
+		value := expectation.VolumeGroup
+		expectedVolumeGroup = &value
+	}
+	return &operation.GuestBaselineObservation{
+		Complete: state.Complete, ExpectedTimeZone: expectation.TimeZone, TimeZone: state.TimeZone, LocalRTC: state.LocalRTC,
+		NTP: state.NTP, NTPSynchronized: state.NTPSynchronized, ChronydActive: state.ChronydActive, ChronydEnabled: state.ChronydEnabled,
+		SwapDisabled: state.SwapDisabled, FirewalldInactive: state.FirewalldInactive,
+		VolumeGroupRequired: expectation.RequireVolumeGroup, ExpectedVolumeGroup: expectedVolumeGroup, VolumeGroupReady: state.VolumeGroupReady,
+		ObservedVolumeGroups: append([]string(nil), state.ObservedVolumeGroups...), Findings: append([]string(nil), state.Findings...),
+	}, nil
+}
+
+func environmentGuestBaselineExpectation(runtime environmentRuntime) (getenvironment.GuestBaselineExpectation, error) {
+	disks := runtime.Declarative.Spec.Virtualization.DataDisks
+	expectation := getenvironment.GuestBaselineExpectation{TimeZone: runtime.Declarative.Spec.Virtualization.TimeZone}
+	if disks.Enabled && disks.CreateVolumeGroup {
+		if disks.VolumeGroup == nil || strings.TrimSpace(*disks.VolumeGroup) == "" || disks.SizeGiB == nil || disks.CountPerWorker < 1 {
+			return getenvironment.GuestBaselineExpectation{}, fmt.Errorf("typed Guest Baseline storage expectation is unavailable")
+		}
+		expectation.RequireVolumeGroup = true
+		expectation.VolumeGroup = *disks.VolumeGroup
+		expectation.DataDiskCount = disks.CountPerWorker
+		expectation.DataDiskSizeGiB = *disks.SizeGiB
+	}
+	return expectation, nil
+}
+
+func (s *Service) observeEnvironmentStoragePrecondition(ctx context.Context, runtime environmentRuntime, node string, expectation getenvironment.GuestBaselineExpectation, env getenvironment.Environment) (*operation.StoragePreconditionObservation, error) {
+	expectedBytes := int64(expectation.DataDiskSizeGiB) * 1024 * 1024 * 1024
+	failure := func() *operation.StoragePreconditionObservation {
+		return &operation.StoragePreconditionObservation{ExpectedCount: expectation.DataDiskCount, ExpectedSizeBytes: expectedBytes, ExpectedVolumeGroup: expectation.VolumeGroup, Findings: []string{"STORAGE_PRECONDITION_OBSERVATION_FAILED"}}
+	}
+	if s.environmentStoragePrecondition == nil {
+		return failure(), fmt.Errorf("storage precondition observer is unavailable")
+	}
+	state, err := s.environmentStoragePrecondition(ctx, s.vagrantExecutable, runtime.Deployment.Workspace, node, expectation, env)
+	if err != nil {
+		return failure(), err
+	}
+	devices := make([]operation.StorageDeviceObservation, 0, len(state.Devices))
+	for _, device := range state.Devices {
+		devices = append(devices, operation.StorageDeviceObservation{StableID: device.StableID, Device: device.Device, SizeBytes: device.SizeBytes, RootDevice: device.RootDevice, Mounted: device.Mounted, HasSignature: device.HasSignature, ExistingPV: device.ExistingPV, ExistingVG: device.ExistingVG})
+	}
+	return &operation.StoragePreconditionObservation{Complete: state.Complete, ExpectedCount: state.ExpectedCount, ExpectedSizeBytes: state.ExpectedSizeBytes, ExpectedVolumeGroup: state.ExpectedVolumeGroup, MatchedStableIDCount: state.MatchedStableIDCount, TargetVolumeGroupExists: state.TargetVolumeGroupExists, Devices: devices, Findings: append([]string(nil), state.Findings...)}, nil
+}
+
+// waitForEnvironmentGuestBaseline repeats only the fixed read-only Vagrant SSH
+// probe. It never replays the shell provisioner, so transient chronyd/NTP
+// convergence cannot create a second guest mutation boundary.
+func (s *Service) waitForEnvironmentGuestBaseline(ctx context.Context, runtime environmentRuntime, node string, env getenvironment.Environment) (*operation.GuestBaselineObservation, error) {
+	current, lastErr := s.observeEnvironmentGuestBaseline(ctx, runtime, node, env)
+	if lastErr == nil && current != nil && current.Complete {
+		return current, nil
+	}
+	timeout, interval := s.postconditionTimeout, s.postconditionInterval
+	if timeout <= 0 || interval <= 0 || s.postconditionNow == nil || s.postconditionWait == nil {
+		return current, lastErr
+	}
+	deadline := s.postconditionNow().Add(timeout)
+	for s.postconditionNow().Before(deadline) {
+		if err := s.postconditionWait(ctx, interval); err != nil {
+			return current, err
+		}
+		observed, err := s.observeEnvironmentGuestBaseline(ctx, runtime, node, env)
+		if observed != nil {
+			current = observed
+		}
+		lastErr = err
+		if err == nil && current != nil && current.Complete {
+			return current, nil
+		}
+	}
+	return current, lastErr
+}
+
 func (s *Service) freshEnvironmentDisruption(ctx context.Context, runtime environmentRuntime, node string) (upmdisruption.Result, error) {
 	if s.disruptionChecker == nil || s.kubectlExecutable == "" || runtime.Deployment.Kubeconfig == "" {
 		return upmdisruption.Result{}, fmt.Errorf("fresh node disruption observer is unavailable")
@@ -1543,6 +1722,8 @@ func (s *Service) environmentStepPostcondition(candidate upmplan.Plan, intent op
 	switch step.StepCode {
 	case operation.StepCodeNodeAddVM:
 		return found && target.Identity.LibvirtUUID != "" && target.VagrantState == "running" && target.Network.SSHState == "reachable", "the added VM identity or SSH state is not proven"
+	case operation.StepCodeNodeAddGuestBaseline:
+		return found && target.Identity.LibvirtUUID != "" && target.VagrantState == "running" && target.Network.SSHState == "reachable", "the Guest Baseline target VM is not running and reachable"
 	case operation.StepCodeNodeAddRecoveryVM:
 		return !found || (target.VagrantState != "running" && target.LibvirtState != "running"), "the partially added VM still appears running"
 	case operation.StepCodeNodeAddFacts:
@@ -1640,6 +1821,17 @@ func environmentStepFailure(command lifecycleCommandEvidence, commandErr error, 
 		return "PARTIAL", "MAY_HAVE_STARTED", "ENVIRONMENT_COMMAND_FAILED", postMessage
 	}
 	return "FAILED", "MAY_HAVE_STARTED", "ENVIRONMENT_COMMAND_FAILED", postMessage
+}
+
+// environmentSideEffectTerminalStatus centralizes the R3 Guest Baseline rule
+// across every exit after NODE_ADD_VM completed. The new VM is already a
+// durable side effect, so lease, observation and command uncertainty while
+// entering or executing Guest Baseline requires PARTIAL/MAY_HAVE_STARTED.
+func environmentSideEffectTerminalStatus(stepCode, fallback string) string {
+	if stepCode == operation.StepCodeNodeAddGuestBaseline {
+		return "PARTIAL"
+	}
+	return fallback
 }
 
 func environmentObservationPayload(phase string, runtime environmentRuntime, targetName string, complete bool, at time.Time) operation.ObservationRecorded {

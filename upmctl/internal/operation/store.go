@@ -69,7 +69,7 @@ func (s *Store) Save(value Operation) (string, error) {
 	if err := s.ready(); err != nil {
 		return "", err
 	}
-	if err := ValidateIntegrity(value); err != nil {
+	if err := ValidateCurrentContract(value); err != nil {
 		return "", fmt.Errorf("validate operation before saving: %w", err)
 	}
 	contents, err := encodeOperation(value)

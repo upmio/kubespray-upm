@@ -1,5 +1,10 @@
 # upmctl M1 真实环境验收：Worker 增减与 Cilium scale（2026-08-03）
 
+> 历史合同限定：本记录证明的是 Guest Baseline 引入前的四步 `node.add` 和当时的
+> `node.remove` 行为，仅用于不可变审计。它不包含 `NODE_ADD_GUEST_BASELINE` receipt 或
+> `guestBaseline` 结构化观察，不能认证 upmctl-v0.1.2 的五步实现，也不能作为当前 G6-001
+> 发布 PASS。当前合同必须由绑定最终候选 commit/archive 的新 `.91` add/remove 记录证明。
+
 本记录覆盖测试主机 `192.168.21.95` 上普通尾部 Worker `k8s-8` 的一次真实
 `node.add` 和一次真实 `node.remove`。两次动作均使用同一套
 Plan → 人类 TTY Approval → fresh Preflight → Apply → Operation → verify 流程，

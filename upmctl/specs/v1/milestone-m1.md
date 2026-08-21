@@ -50,7 +50,9 @@ Codex Skill 和未来 MCP 只能调用该 CLI 的同一 Application Service，�
 - `node list/status`；
 - 每个 Plan 只添加下一个连续编号普通 Worker；
 - 每个 Plan 只删除当前最高编号普通 Worker；
-- 添加复用 Guest baseline、Kubespray facts 和 `scale.yml`；
+- R3添加固定执行 VM no-provision、摘要绑定Vagrantfile的精确命名 Guest Baseline、配置要求时的mutation前安全by-id allowlist证据、Kubespray facts、
+  `scale.yml`和最终verify；Guest Baseline必须结构化证明typed时区、UTC RTC、NTP/chronyd、
+  swap、firewalld及声明要求的数据盘VG，失败后只允许独立`recover-add` Plan；
 - 删除执行 PDB、Pod、容量、PV/PVC、VolumeAttachment、LocalPV 和 hostPath 检查，复用
   `remove_node.yml`，确认 Node 消失后才允许删除受管 VM；
 - 总节点数保持 3 至 8，不支持控制面扩缩、中间节点删除或一次多节点变化。
@@ -61,7 +63,8 @@ Codex Skill 和未来 MCP 只能调用该 CLI 的同一 Application Service，�
 - 所有 R1、R2、R3 变更都由本地人类控制 TTY 批准；
 - 单 Environment 排他锁、单次 Claim、durable Operation intent 和不可变 journal；
 - `operation get/cancel/resume` 具有冻结、实现并验证的安全语义；
-- 外部命令只允许绝对路径、固定 argv、最小环境、无 Shell、有界输出和进程组取消；
+- 外部命令只允许绝对路径、固定 argv、最小环境、Runner不调用本地Shell、有界输出和进程组取消；
+  `node.add`唯一例外是Vagrant执行摘要绑定的固定命名shell provisioners，调用方仍不能传入脚本或参数；
 - `PARTIAL` 和 `INTERRUPTED` 不得报告成功或由普通 Apply 盲目重放；
 - 成功由实时后置条件决定，不能只使用外部命令退出码。
 

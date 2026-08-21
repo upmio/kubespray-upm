@@ -30,4 +30,4 @@
 
 ## 磁盘
 
-现有脚本扫描全部非根磁盘的行为不进入V1产品契约。Go实现必须使用配置中的磁盘allowlist并在任何初始化前记录签名和归属。
+v0.1.2之前脚本扫描全部非根磁盘的历史行为不进入V1产品契约。当前Go实现和companion Vagrantfile必须使用配置声明的稳定by-id磁盘allowlist，在任何初始化前记录并验证数量、字节容量、root/mount/signature/PV/VG归属；任何不确定状态都fail-closed。

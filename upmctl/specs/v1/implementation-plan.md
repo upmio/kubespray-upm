@@ -191,7 +191,10 @@ Baseline漂移fail-closed及恢复崩溃可继续；真实环境验证仍是发�
 ## Phase 5：Worker add/remove（源代码已实现）
 
 - 连续拓扑planner。
-- Guest baseline、facts、scale.yml。
+- R3五步`VM no-provision -> exact named Guest Baseline -> facts -> scale.yml -> verify`；Guest Baseline
+  保存typed结构化证据，失败为`PARTIAL/MAY_HAVE_STARTED`并通过新的`recover-add` Plan清理。
+- 历史四步Plan/Operation仅精确兼容读取；Plan以`UPMCTL_PLAN_CONTRACT_STALE`阻断执行，
+  Operation不可resume/replay。
 - PDB/存储检查、remove_node.yml和内部VM destroy；真实环境破坏性E2E与Release证据待完成。
 
 ## Phase 6：Addon

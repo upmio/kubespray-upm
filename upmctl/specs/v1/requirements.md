@@ -59,7 +59,7 @@
 | UPMCTL-NODE-001 | MUST | 每个计划只添加下一个连续编号普通 Worker |
 | UPMCTL-NODE-002 | MUST | 每个计划只删除当前最高编号普通 Worker |
 | UPMCTL-NODE-003 | MUST | 节点总数保持 3-8 |
-| UPMCTL-NODE-004 | MUST | 添加使用 Guest Baseline、facts 和 `scale.yml`，不触发完整 `cluster.yml` |
+| UPMCTL-NODE-004 | MUST | R3 添加必须固定执行 `VAGRANT_UP_NO_PROVISION -> VAGRANT_GUEST_BASELINE -> KUBESPRAY_FACTS -> KUBESPRAY_SCALE -> VERIFY_NODE_ADD`。Guest Baseline 只能以参数数组执行绝对Vagrant路径，并以`--provision-with`精确选择`upmctl-rocky-network`、配置要求VG时的`upmctl-safe-storage-vg`、`upmctl-disable-swap`、`upmctl-disable-firewalld`、`upmctl-set-rtc-utc`、`upmctl-set-timezone`；不得选择泛化`shell`、Vagrant`ansible`或完整`cluster.yml`。配置要求VG时，任何baseline mutation前必须持久化digest绑定的只读`STORAGE_PRECONDITION`：只接受配置声明数量的连续`/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-N`，验证映射恰好匹配且唯一、容量逐字节相等、非root、未挂载、无签名/文件系统、无已有PV/VG且目标VG不存在；脚本复核同一allowlist后只对精确设备数组执行`pvcreate`/`vgcreate`，禁止扫描其他非root磁盘、force、wipe、复用或扩展已有VG。命令成功后还必须通过独立只读结构化观察证明typed/legacy配置要求的时区、`LocalRTC=no`、NTP active/synchronized、chronyd active/enabled、swap disabled、firewalld inactive，以及配置要求时的Volume Group。前置、命令或后置证据任一失败/未知/不完整必须以`PARTIAL/MAY_HAVE_STARTED`终止且不得进入facts/scale。 |
 | UPMCTL-NODE-005 | MUST | 删除使用安全检查、`remove_node.yml` 后再销毁 VM |
 | UPMCTL-NODE-006 | MUST | LocalPV/hostPath 数据不可安全迁移时拒绝删除 |
 | UPMCTL-NODE-007 | MUST | 终态PARTIAL/INTERRUPTED的node.add/remove只能通过绑定原Operation的独立R2 recovery Plan恢复；fresh观察必须决定固定清理或控制状态修复边界，禁止旧Operation重放、自动补偿、猜测步骤或任意命令透传 |

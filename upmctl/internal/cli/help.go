@@ -203,7 +203,7 @@ Commands:
   plan vm stop           Produce an R2 safety-assessed lifecycle Plan; never execute here
   plan vm restart        Produce an R2 safety-assessed lifecycle Plan; never execute here
   plan cluster ...       Produce an R3 lifecycle or deploy/destroy Plan; never execute here
-  plan node ...           Produce an R2 one-tail-Worker scale or audited recovery Plan; never execute here
+  plan node ...          Produce an R3 add, R2 remove, or audited R2 recovery Plan; never execute here
   plan get               Safely read and inspect an immutable stored Plan
   plan validate          Validate Plan integrity, TTL, and local basis bindings
   preflight              Re-observe read-only state and report conservative readiness
@@ -211,7 +211,8 @@ Commands:
 Boundary:
   A Plan command is read-only for the target environment. Eligible ordinary
   Worker vm.start (R1), vm.stop/vm.restart (R2), fixed-topology cluster
-  lifecycle/deploy/destroy (R3), and one-tail-Worker node add/remove (R2)
+  lifecycle/deploy/destroy (R3), one-tail-Worker node add (R3), node remove
+  (R2), and audited node recovery (R2)
   Plans can subsequently enter local human TTY approval and apply. Lifecycle
   Plans bind inventory, VM identity, disruption, and restart boot-ID evidence;
   environment Plans bind config, Managed State, inventory and observed state.
@@ -280,8 +281,13 @@ Boundary:
   deploy/destroy/start/stop/restart, and one-tail-Worker node add/remove. VM
   lifecycle uses cordon -> drain -> halt, with restart adding start -> verified
   health/new boot ID -> uncordon. Cluster operations use serial Vagrant
-  workflows; node add uses Vagrant plus Kubespray facts/scale; node remove uses
-  fresh disruption checks, drain, Kubespray remove-node, then Vagrant destroy.
+  workflows. R3 node add is exactly Vagrant up without provisioning -> fixed
+  named Guest Baseline provisioners -> Kubespray facts -> scale -> verify. If
+  typed config requests a data-disk volume group, a complete, durable, read-only
+  storage precondition for the exact managed QEMU by-id allowlist must precede
+  all baseline mutation. Complete structured Guest evidence must precede facts
+  and scale. R2 node remove uses fresh disruption checks, drain, Kubespray
+  remove-node, then Vagrant destroy.
   k8s-1 and k8s-2 lifecycle Plans are rejected.
   Every command is guarded by the environment lock, Claim, durable Operation,
   fixed argv, fresh observation and postconditions. No rollback or blind replay

@@ -125,6 +125,34 @@ func TestDeclarativeEnvironmentConfigSchemasConformToPublicDefaultsAndRedaction(
 		"path": "/configs/env-contract.json", "valid": false, "checks": invalidChecks,
 		"findings": []any{map[string]any{"code": "DECODE", "field": "/", "message": "configuration content could not be decoded safely"}},
 	})
+
+	for _, test := range []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{name: "63 characters", value: strings.Repeat("a", 63), valid: true},
+		{name: "64 characters", value: strings.Repeat("a", 64), valid: true},
+		{name: "127 characters", value: strings.Repeat("a", 127), valid: true},
+		{name: "128 characters", value: strings.Repeat("a", 128)},
+		{name: "leading plus", value: "+vg.data-1", valid: true},
+		{name: "leading underscore", value: "_vg.data-1", valid: true},
+		{name: "leading hyphen", value: "-vg"},
+		{name: "leading dot", value: ".vg"},
+	} {
+		t.Run("volume group "+test.name, func(t *testing.T) {
+			candidate := cloneJSONDocument(t, input).(map[string]any)
+			candidate["spec"].(map[string]any)["virtualization"].(map[string]any)["dataDisks"] = map[string]any{
+				"enabled": true, "countPerWorker": float64(1), "sizeGiB": float64(200),
+				"volumeGroup": test.value, "createVolumeGroup": true,
+			}
+			if test.valid {
+				validateDocument(t, "environment-config.schema.json", candidate)
+				return
+			}
+			assertSchemaRejects(t, "environment-config.schema.json", candidate)
+		})
+	}
 }
 
 func TestVMInspectionConformsToSchema(t *testing.T) {
@@ -196,6 +224,10 @@ func TestM1EnvironmentPlansConformToSchema(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			if test.action == upmplan.ActionNodeAdd {
+				validateDocument(t, "plan.schema.json", representativeNodeAddPlan(t))
+				return
+			}
 			candidate := representativePlan()
 			candidate.Action = test.action
 			candidate.RiskLevel = "R2"
@@ -213,6 +245,51 @@ func TestM1EnvironmentPlansConformToSchema(t *testing.T) {
 			validateDocument(t, "plan.schema.json", candidate)
 		})
 	}
+
+	t.Run("node add exact current and historical contracts", func(t *testing.T) {
+		current := representativeNodeAddPlan(t)
+		validateDocument(t, "plan.schema.json", current)
+
+		historical := current
+		historical.RiskLevel = "R2"
+		historical.Steps = []upmplan.Step{current.Steps[0], current.Steps[2], current.Steps[3], current.Steps[4]}
+		for index := range historical.Steps {
+			historical.Steps[index].ID = fmt.Sprintf("node.add-%02d", index+1)
+		}
+		validateDocument(t, "plan.schema.json", historical)
+
+		currentDocument := asJSONDocument(t, current).(map[string]any)
+		historicalDocument := asJSONDocument(t, historical).(map[string]any)
+		for _, test := range []struct {
+			name   string
+			base   map[string]any
+			mutate func(map[string]any)
+		}{
+			{name: "five-step R2", base: currentDocument, mutate: func(value map[string]any) { value["riskLevel"] = "R2" }},
+			{name: "four-step R3", base: historicalDocument, mutate: func(value map[string]any) { value["riskLevel"] = "R3" }},
+			{name: "reordered", base: currentDocument, mutate: func(value map[string]any) {
+				steps := value["steps"].([]any)
+				steps[1], steps[2] = steps[2], steps[1]
+			}},
+			{name: "duplicated", base: currentDocument, mutate: func(value map[string]any) {
+				steps := value["steps"].([]any)
+				steps[2] = steps[1]
+			}},
+			{name: "inserted", base: currentDocument, mutate: func(value map[string]any) {
+				steps := value["steps"].([]any)
+				value["steps"] = append(steps, steps[len(steps)-1])
+			}},
+			{name: "unknown", base: currentDocument, mutate: func(value map[string]any) {
+				value["steps"].([]any)[1].(map[string]any)["code"] = "UNKNOWN_GUEST_MUTATION"
+			}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				candidate := cloneJSONDocument(t, test.base).(map[string]any)
+				test.mutate(candidate)
+				assertSchemaRejects(t, "plan.schema.json", candidate)
+			})
+		}
+	})
 
 	t.Run("recovery requires operation binding", func(t *testing.T) {
 		candidate := representativePlan()
@@ -259,6 +336,32 @@ func TestPhase2bReadinessArtifactsConformToSchemas(t *testing.T) {
 	validateDocument(t, "plan-validation.schema.json", upmreadiness.BuildValidation(upmreadiness.ValidationInput{
 		Plan: candidate, Now: now, Current: current,
 	}))
+	historical, err := upmplan.NewNodeAdd(upmplan.EnvironmentMutationInput{
+		EnvironmentID: candidate.EnvironmentID, ConfigDigest: candidate.Basis.ConfigDigest,
+		ManagedStateDigest: candidate.Basis.ManagedStateDigest, ObservedStateDigest: candidate.Basis.ObservedStateDigest,
+		InventoryDigest: candidate.Basis.ConfigDigest, NodeCount: 3, Prefix: "k8s", Now: time.Date(2026, 7, 17, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	historical.Steps = []upmplan.Step{historical.Steps[0], historical.Steps[2], historical.Steps[3], historical.Steps[4]}
+	historical.RiskLevel = "R2"
+	for index, id := range []string{"node.add-01", "node.add-02", "node.add-03", "node.add-04"} {
+		historical.Steps[index].ID = id
+	}
+	historical.PlanDigest, err = historical.ExpectedDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	historical.PlanID, err = historical.ExpectedID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	historicalValidation := upmreadiness.BuildValidation(upmreadiness.ValidationInput{Plan: historical, Now: now, Current: current})
+	if historicalValidation.ArtifactStatus != upmreadiness.StateValid || !reflect.DeepEqual(historicalValidation.Blockers, []string{upmreadiness.CodePlanContractStale}) {
+		t.Fatalf("historical validation = %#v", historicalValidation)
+	}
+	validateDocument(t, "plan-validation.schema.json", historicalValidation)
 	validateDocument(t, "preflight-result.schema.json", upmreadiness.BuildPreflight(upmreadiness.PreflightInput{
 		Plan: candidate, Now: now, Current: current,
 	}))
@@ -376,6 +479,138 @@ func TestPhase2b2b1OperationArtifactsConformToSchemas(t *testing.T) {
 	wrongPublicationPhase["payload"].(map[string]any)["phase"] = "PRE_EXECUTION"
 	assertSchemaRejects(t, "operation-journal-entry.schema.json", wrongPublicationPhase)
 
+	volumeGroup := "upmvg"
+	baselineEntry, err := upmoperation.NewJournalEntry(value, 1, 3, &publicationEntry.EntryDigest, operationContractTime.Add(3*time.Second), upmoperation.ObservationRecorded{
+		Type: upmoperation.PayloadObservation, Phase: "POST_EXECUTION", ObservedAt: operationContractTime.Add(3 * time.Second).Format(time.RFC3339Nano), ObservedStateDigest: contractDigest("f"), ObservationComplete: true,
+		Target: upmoperation.TargetObservation{
+			Name: "k8s-3", Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "ready",
+			NodeReady: &ready, LibvirtUUID: &libvirtUUID, KubernetesNodeUID: &nodeUID, InternalIP: &internalIP,
+			GuestBaseline: &upmoperation.GuestBaselineObservation{
+				Complete: true, ExpectedTimeZone: "Asia/Shanghai", TimeZone: "Asia/Shanghai", LocalRTC: "no", NTP: true, NTPSynchronized: true,
+				ChronydActive: true, ChronydEnabled: true, SwapDisabled: true, FirewalldInactive: true,
+				VolumeGroupRequired: true, ExpectedVolumeGroup: &volumeGroup, VolumeGroupReady: true, ObservedVolumeGroups: []string{volumeGroup}, Findings: []string{},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation-journal-entry.schema.json", baselineEntry)
+	invalidBaseline := asJSONDocument(t, baselineEntry).(map[string]any)
+	invalidBaseline["payload"].(map[string]any)["target"].(map[string]any)["guestBaseline"].(map[string]any)["localRTC"] = "yes"
+	assertSchemaRejects(t, "operation-journal-entry.schema.json", invalidBaseline)
+
+	// Cross-field relationships such as expectedTimeZone == timeZone cannot be
+	// expressed portably by this JSON Schema version. Keep that limitation
+	// explicit: the structural schema accepts the bounded shape, while the Go
+	// semantic validator remains the authoritative rejection boundary.
+	timeZoneMismatchDocument := cloneJSONDocument(t, asJSONDocument(t, baselineEntry)).(map[string]any)
+	timeZoneMismatchDocument["payload"].(map[string]any)["target"].(map[string]any)["guestBaseline"].(map[string]any)["timeZone"] = "UTC"
+	if err := validateSchemaDocument(t, "operation-journal-entry.schema.json", timeZoneMismatchDocument); err != nil {
+		t.Fatalf("structural Schema unexpectedly rejected bounded dynamic mismatch: %v", err)
+	}
+	timeZoneMismatch := upmoperation.ObservationRecorded{
+		Type: upmoperation.PayloadObservation, Phase: "POST_EXECUTION", ObservedAt: operationContractTime.Add(3 * time.Second).Format(time.RFC3339Nano),
+		ObservedStateDigest: contractDigest("f"), ObservationComplete: true,
+		Target: upmoperation.TargetObservation{
+			Name: "k8s-3", Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "ready",
+			NodeReady: &ready, LibvirtUUID: &libvirtUUID, KubernetesNodeUID: &nodeUID, InternalIP: &internalIP,
+			GuestBaseline: &upmoperation.GuestBaselineObservation{
+				Complete: true, ExpectedTimeZone: "Asia/Shanghai", TimeZone: "UTC", LocalRTC: "no", NTP: true, NTPSynchronized: true,
+				ChronydActive: true, ChronydEnabled: true, SwapDisabled: true, FirewalldInactive: true,
+				VolumeGroupRequired: true, ExpectedVolumeGroup: &volumeGroup, VolumeGroupReady: true, ObservedVolumeGroups: []string{volumeGroup}, Findings: []string{},
+			},
+		},
+	}
+	if _, err := upmoperation.NewJournalEntry(value, 1, 30, &publicationEntry.EntryDigest, operationContractTime.Add(30*time.Second), timeZoneMismatch); err == nil {
+		t.Fatal("Go semantic validator accepted Guest Baseline timezone mismatch")
+	}
+
+	storageEntry, err := upmoperation.NewJournalEntry(value, 1, 4, &baselineEntry.EntryDigest, operationContractTime.Add(4*time.Second), upmoperation.ObservationRecorded{
+		Type: upmoperation.PayloadObservation, Phase: "STORAGE_PRECONDITION", ObservedAt: operationContractTime.Add(4 * time.Second).Format(time.RFC3339Nano),
+		ObservedStateDigest: contractDigest("7"), ObservationComplete: true,
+		Target: upmoperation.TargetObservation{
+			Name: "k8s-3", Health: "RUNNING_DEGRADED", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "missing",
+			NodeReady: &ready, LibvirtUUID: &libvirtUUID,
+			StoragePrecondition: &upmoperation.StoragePreconditionObservation{
+				Complete: true, ExpectedCount: 1, ExpectedSizeBytes: 214748364800, ExpectedVolumeGroup: "local_vg_dev",
+				MatchedStableIDCount: 1, TargetVolumeGroupExists: false,
+				Devices: []upmoperation.StorageDeviceObservation{{
+					StableID: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-0", Device: "/dev/sda", SizeBytes: 214748364800,
+				}},
+				Findings: []string{},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation-journal-entry.schema.json", storageEntry)
+	storageDocument := asJSONDocument(t, storageEntry).(map[string]any)
+	for _, test := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{name: "storage evidence on another phase", mutate: func(value map[string]any) { value["payload"].(map[string]any)["phase"] = "POST_EXECUTION" }},
+		{name: "complete observation with incomplete storage", mutate: func(value map[string]any) {
+			value["payload"].(map[string]any)["target"].(map[string]any)["storagePrecondition"].(map[string]any)["complete"] = false
+		}},
+		{name: "complete storage with incomplete observation", mutate: func(value map[string]any) { value["payload"].(map[string]any)["observationComplete"] = false }},
+		{name: "complete storage contains mounted device", mutate: func(value map[string]any) {
+			value["payload"].(map[string]any)["target"].(map[string]any)["storagePrecondition"].(map[string]any)["devices"].([]any)[0].(map[string]any)["mounted"] = true
+		}},
+		{name: "complete storage contains signature", mutate: func(value map[string]any) {
+			value["payload"].(map[string]any)["target"].(map[string]any)["storagePrecondition"].(map[string]any)["devices"].([]any)[0].(map[string]any)["hasSignature"] = true
+		}},
+		{name: "complete storage contains PV", mutate: func(value map[string]any) {
+			value["payload"].(map[string]any)["target"].(map[string]any)["storagePrecondition"].(map[string]any)["devices"].([]any)[0].(map[string]any)["existingPV"] = true
+		}},
+		{name: "complete storage contains VG", mutate: func(value map[string]any) {
+			value["payload"].(map[string]any)["target"].(map[string]any)["storagePrecondition"].(map[string]any)["devices"].([]any)[0].(map[string]any)["existingVG"] = "foreign_vg"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := cloneJSONDocument(t, storageDocument).(map[string]any)
+			test.mutate(candidate)
+			assertSchemaRejects(t, "operation-journal-entry.schema.json", candidate)
+		})
+	}
+
+	// Complete storage evidence has a Schema-expressible count relationship.
+	// Both the public Schema and the Go semantic validator must reject it.
+	countMismatchDocument := cloneJSONDocument(t, storageDocument).(map[string]any)
+	countMismatchDocument["payload"].(map[string]any)["target"].(map[string]any)["storagePrecondition"].(map[string]any)["matchedStableIdCount"] = float64(0)
+	assertSchemaRejects(t, "operation-journal-entry.schema.json", countMismatchDocument)
+	countMismatch := upmoperation.ObservationRecorded{
+		Type: upmoperation.PayloadObservation, Phase: "STORAGE_PRECONDITION", ObservedAt: operationContractTime.Add(31 * time.Second).Format(time.RFC3339Nano),
+		ObservedStateDigest: contractDigest("7"), ObservationComplete: true,
+		Target: upmoperation.TargetObservation{
+			Name: "k8s-3", Health: "RUNNING_DEGRADED", VagrantState: "running", LibvirtState: "running", SSHState: "reachable", KubernetesState: "missing",
+			NodeReady: &ready, LibvirtUUID: &libvirtUUID,
+			StoragePrecondition: &upmoperation.StoragePreconditionObservation{
+				Complete: true, ExpectedCount: 1, ExpectedSizeBytes: 214748364800, ExpectedVolumeGroup: "local_vg_dev",
+				MatchedStableIDCount: 0, Devices: []upmoperation.StorageDeviceObservation{{StableID: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-0", Device: "/dev/sda", SizeBytes: 214748364800}}, Findings: []string{},
+			},
+		},
+	}
+	if _, err := upmoperation.NewJournalEntry(value, 1, 31, &storageEntry.EntryDigest, operationContractTime.Add(31*time.Second), countMismatch); err == nil {
+		t.Fatal("Go semantic validator accepted complete storage count mismatch")
+	}
+
+	// Device size equality is another dynamic relationship documented as a Go
+	// semantic rule: its bounded shape passes Schema, but Go must reject it.
+	sizeMismatchDocument := cloneJSONDocument(t, storageDocument).(map[string]any)
+	sizeMismatchDocument["payload"].(map[string]any)["target"].(map[string]any)["storagePrecondition"].(map[string]any)["devices"].([]any)[0].(map[string]any)["sizeBytes"] = float64(1073741824)
+	if err := validateSchemaDocument(t, "operation-journal-entry.schema.json", sizeMismatchDocument); err != nil {
+		t.Fatalf("structural Schema unexpectedly rejected bounded size mismatch: %v", err)
+	}
+	sizeMismatch := countMismatch
+	sizeMismatch.Target.StoragePrecondition.MatchedStableIDCount = 1
+	sizeMismatch.Target.StoragePrecondition.Devices[0].SizeBytes = 1073741824
+	if _, err := upmoperation.NewJournalEntry(value, 1, 32, &storageEntry.EntryDigest, operationContractTime.Add(32*time.Second), sizeMismatch); err == nil {
+		t.Fatal("Go semantic validator accepted storage device size mismatch")
+	}
+
 	inspection, err := upmoperation.BuildInspection(value, nil, operationContractTime.Add(2*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -434,6 +669,57 @@ func TestEnvironmentOperationArtifactsConformToSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	validateDocument(t, "operation-journal-entry.schema.json", entry)
+}
+
+func TestNodeAddOperationSchemaAcceptsOnlyExactRiskWorkflowPairs(t *testing.T) {
+	current := representativeNodeAddOperation(t)
+	validateDocument(t, "operation.schema.json", current)
+
+	historical := current
+	historical.RiskLevel = upmoperation.RiskR2
+	historical.Workflow = []upmoperation.WorkflowStep{current.Workflow[0], current.Workflow[2], current.Workflow[3], current.Workflow[4]}
+	for index := range historical.Workflow {
+		historical.Workflow[index].StepID = fmt.Sprintf("environment-%02d", index+1)
+	}
+	historical.OperationDigest = ""
+	var err error
+	historical.OperationDigest, err = historical.ExpectedDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateDocument(t, "operation.schema.json", historical)
+
+	currentDocument := asJSONDocument(t, current).(map[string]any)
+	historicalDocument := asJSONDocument(t, historical).(map[string]any)
+	for _, test := range []struct {
+		name   string
+		base   map[string]any
+		mutate func(map[string]any)
+	}{
+		{name: "five-step R2", base: currentDocument, mutate: func(value map[string]any) { value["riskLevel"] = "R2" }},
+		{name: "four-step R3", base: historicalDocument, mutate: func(value map[string]any) { value["riskLevel"] = "R3" }},
+		{name: "reordered", base: currentDocument, mutate: func(value map[string]any) {
+			workflow := value["workflow"].([]any)
+			workflow[1], workflow[2] = workflow[2], workflow[1]
+		}},
+		{name: "duplicated", base: currentDocument, mutate: func(value map[string]any) {
+			workflow := value["workflow"].([]any)
+			workflow[2] = workflow[1]
+		}},
+		{name: "inserted", base: currentDocument, mutate: func(value map[string]any) {
+			workflow := value["workflow"].([]any)
+			value["workflow"] = append(workflow, workflow[len(workflow)-1])
+		}},
+		{name: "unknown", base: currentDocument, mutate: func(value map[string]any) {
+			value["workflow"].([]any)[1].(map[string]any)["stepCode"] = "UNKNOWN_GUEST_MUTATION"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := cloneJSONDocument(t, test.base).(map[string]any)
+			test.mutate(candidate)
+			assertSchemaRejects(t, "operation.schema.json", candidate)
+		})
+	}
 }
 
 func TestPhase2b2b1SchemasRejectInvalidCombinations(t *testing.T) {
@@ -819,6 +1105,20 @@ func validRepresentativePlan(t *testing.T) upmplan.Plan {
 	return candidate
 }
 
+func representativeNodeAddPlan(t *testing.T) upmplan.Plan {
+	t.Helper()
+	digest := contractDigest("a")
+	candidate, err := upmplan.NewNodeAdd(upmplan.EnvironmentMutationInput{
+		EnvironmentID: "env-contract", ConfigDigest: digest, ManagedStateDigest: digest,
+		ObservedStateDigest: digest, InventoryDigest: digest, NodeCount: 3, Prefix: "k8s",
+		Now: operationContractTime,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return candidate
+}
+
 var operationContractTime = time.Date(2026, 7, 20, 4, 0, 0, 0, time.UTC)
 
 func contractDigest(character string) string {
@@ -861,6 +1161,51 @@ func representativeOperation(t *testing.T) upmoperation.Operation {
 		Executor: upmoperation.Executor{
 			ExecutablePathDigest: digest, Arguments: []string{"up", "k8s-3", "--provider=libvirt", "--no-provision"},
 			WorkingDirectoryDigest: digest, ExecutionTimeoutSeconds: 60, PostconditionTimeoutSeconds: 120,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func representativeNodeAddOperation(t *testing.T) upmoperation.Operation {
+	t.Helper()
+	planID := "plan-" + strings.Repeat("9", 64)
+	approvalID := "approval-" + strings.Repeat("a", 64)
+	scope := upmoperation.ActionNodeAdd + ":k8s-4"
+	operationID, err := admission.DeriveOperationID(planID, approvalID, "env-contract", upmoperation.ActionNodeAdd, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := contractDigest("a")
+	baseline := make([]upmoperation.BaselineVM, 0, 3)
+	for index := 1; index <= 3; index++ {
+		baseline = append(baseline, upmoperation.BaselineVM{
+			Name: fmt.Sprintf("k8s-%d", index), LibvirtUUID: fmt.Sprintf("11111111-2222-4333-8444-%012d", index),
+			Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running",
+			DisksDigest: digest, MachineDigest: digest, VMStartStaticDigest: digest, VMLifecycleStaticDigest: digest,
+		})
+	}
+	value, err := upmoperation.NewIntent(upmoperation.Operation{
+		OperationID: operationID, CreatedAt: operationContractTime.Format(time.RFC3339Nano), RequestID: "req-node-add-contract", CLIVersion: "0.1.0-test",
+		PlanBinding: upmoperation.PlanBinding{PlanID: planID, PlanDigest: digest}, ApprovalBinding: upmoperation.ApprovalBinding{ApprovalID: approvalID, ApprovalDigest: digest},
+		ClaimBinding:       upmoperation.ClaimBinding{ClaimID: "claim-" + strings.Repeat("b", 64), ClaimDigest: digest, ClaimedAt: operationContractTime.Add(time.Second).Format(time.RFC3339Nano)},
+		EnvironmentBinding: upmoperation.EnvironmentBinding{EnvironmentID: "env-contract", WorkspaceDigest: digest, ManagedEnvironmentDigest: digest},
+		Action:             upmoperation.ActionNodeAdd, Scope: scope, Target: upmoperation.Target{Name: "k8s-4", VagrantMachine: "k8s-4"},
+		Basis:    upmplan.Basis{ConfigDigest: digest, EnvironmentConfigDigest: digest, ManagedStateDigest: digest, ObservedStateDigest: digest, InventoryDigest: digest},
+		Baseline: upmoperation.BaselineSnapshot{SourcesComplete: true, SourcesDigest: digest, EnvironmentFindingsDigest: digest, VMs: baseline},
+		Fencing:  upmoperation.Fencing{LockID: "lock-" + strings.Repeat("c", 64), Token: 1},
+		Executor: upmoperation.Executor{EnvironmentBinding: &upmoperation.EnvironmentExecutionBinding{
+			VagrantExecutablePathDigest: digest, AnsibleExecutablePathDigest: digest, WorkspaceDigest: digest, RepositoryDigest: digest,
+			EnvironmentPolicy: "CLEAN_ALLOWLIST_ENVIRONMENT_V1", ProvisionExecutionTimeoutSec: 3600, CommandExecutionTimeoutSec: 1800, PostconditionTimeoutSec: 600,
+		}},
+		Workflow: []upmoperation.WorkflowStep{
+			{StepID: "environment-01", StepCode: upmoperation.StepCodeNodeAddVM, CommandKind: upmoperation.CommandVagrantStart, Resource: "k8s-4", RequiredReceipt: upmoperation.ReceiptCommand},
+			{StepID: "environment-02", StepCode: upmoperation.StepCodeNodeAddGuestBaseline, CommandKind: upmoperation.CommandVagrantGuestBaseline, Resource: "k8s-4", RequiredReceipt: upmoperation.ReceiptCommand},
+			{StepID: "environment-03", StepCode: upmoperation.StepCodeNodeAddFacts, CommandKind: upmoperation.CommandKubesprayFacts, Resource: "k8s-4", RequiredReceipt: upmoperation.ReceiptCommand},
+			{StepID: "environment-04", StepCode: upmoperation.StepCodeNodeAddScale, CommandKind: upmoperation.CommandKubesprayScale, Resource: "k8s-4", RequiredReceipt: upmoperation.ReceiptCommand},
+			{StepID: "environment-05", StepCode: upmoperation.StepCodeEnvironmentVerify, CommandKind: upmoperation.CommandEnvironmentVerify, Resource: "k8s-4", RequiredReceipt: upmoperation.ReceiptCommand},
 		},
 	})
 	if err != nil {
@@ -968,6 +1313,19 @@ func asJSONDocument(t *testing.T, value any) any {
 		t.Fatal(err)
 	}
 	return document
+}
+
+func cloneJSONDocument(t *testing.T, value any) any {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloned any
+	if err := json.Unmarshal(encoded, &cloned); err != nil {
+		t.Fatal(err)
+	}
+	return cloned
 }
 
 func validateSchemaDocument(t *testing.T, schemaName string, document any) error {

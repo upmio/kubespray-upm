@@ -1,8 +1,8 @@
 schemaVersion: upmctl.test-coverage/v1
 metadata:
   phase: phase-m1-environment-lifecycle
-  auditedAt: "2026-07-24"
-  scope: "CLI command tree, fixed VM/cluster/node execution workflows, read-only verification/reporting, Operation safety boundaries, output formats, exit codes, runtime logging, and live-test safety"
+  auditedAt: "2026-08-21"
+  scope: "CLI command tree, fixed VM/cluster/node execution workflows including node.add Guest Baseline, read-only verification/reporting, Operation safety boundaries, output formats, exit codes, runtime logging, and live-test safety"
   authority:
     - upmctl/specs/v1/cli-contract.md
     - upmctl/specs/v1/acceptance.md
@@ -15,6 +15,8 @@ metadata:
     - upmctl/internal/app/environment_apply.go
     - upmctl/internal/clusterhealth/checker.go
     - upmctl/internal/executor/environment/executor.go
+    - upmctl/specs/v1/schemas/operation.schema.json
+    - upmctl/specs/v1/schemas/operation-journal-entry.schema.json
     - upmctl/internal/app/recovery.go
     - upmctl/internal/plan/planner_vm_lifecycle.go
     - upmctl/scripts/validate-test-environment.sh
@@ -533,7 +535,7 @@ commands:
     errorExit: [4, 5, 6, 70]
     liveSafe: false
     liveSafetyCondition: "Only the next contiguous or highest ordinary Worker is eligible. A real add/remove requires explicit maintenance-window authorization; host-safe coverage uses BLOCKED plans and no mutation."
-    specialAssertion: "node.add uses fixed Vagrant no-provision plus Kubespray facts/scale; node.remove uses fresh disruption evidence, drain, Kubespray remove-node, then fixed Vagrant destroy."
+    specialAssertion: "R3 node.add is exactly Vagrant no-provision -> exact named Vagrant Guest Baseline -> Kubespray facts -> scale -> verify. When VG creation is configured, a digest-bound pre-mutation QEMU by-id storage allowlist observation must be complete before the safe-storage provisioner may touch the exact validated device array. Guest Baseline also requires a successful command receipt plus structured timezone/RTC/NTP/chronyd/swap/firewalld/required-VG evidence before facts/scale. R2 node.remove uses fresh disruption evidence, drain, Kubespray remove-node, then fixed Vagrant destroy."
     currentAutomatedEvidence: UNIT_AND_CLI_FIXTURE_APPLY_CASE
     requiredLiveCoverage: true
 
@@ -658,7 +660,7 @@ requiredTestCases:
     command: "upmctl capabilities --output json"
     setup: "No workspace and no cluster dependencies."
     expectedExit: 0
-    assertions: ["phase=phase-m1-environment-lifecycle", "plan.vm.stop and plan.vm.restart expose Phase 3a ordinary-Worker lifecycle planning", "plan.cluster.lifecycle and plan.cluster.deploy-destroy expose fixed R3 workflows", "plan.node.add-remove exposes one-tail-Worker R2 scaling", "plan.apply and vm.mutate describe only fixed approved execution boundaries", "unavailable capabilities match command tree"]
+    assertions: ["phase=phase-m1-environment-lifecycle", "plan.vm.stop and plan.vm.restart expose Phase 3a ordinary-Worker lifecycle planning", "plan.cluster.lifecycle and plan.cluster.deploy-destroy expose fixed R3 workflows", "plan.node.add-remove exposes one-tail-Worker R3 add and R2 remove", "plan.apply and vm.mutate describe only fixed approved execution boundaries", "unavailable capabilities match command tree"]
     liveSafety: SAFE
 
   - id: TC-CLI-003
@@ -857,8 +859,16 @@ requiredTestCases:
     command: "approved cluster deploy/destroy or node add/remove: preflight; apply; operation get"
     setup: "Disposable fixture with a digest-bound managed workspace, valid human Approval, exact inventory/config basis, and a scripted fixed executor."
     expectedExit: [0, 3, 4, 5, 6]
-    assertions: ["cluster and node workflows persist Claim before the first executor call", "fixed Vagrant/Kubespray argv only", "each step has receipt and postcondition evidence", "Managed State compare-and-replace accepts legacy default-status encoding but rejects drift", "PARTIAL/INTERRUPTED never blind-replay a completed external step"]
+    assertions: ["cluster and node workflows persist Claim before the first executor call", "new node.add Plan and Operation use exactly five ordered steps including NODE_ADD_GUEST_BASELINE and risk R3", "Guest Baseline invokes only exact named provisioners", "configured VG creation records complete pre-mutation QEMU by-id allowlist evidence before the safe-storage provisioner mutates the exact validated array", "Guest Baseline records complete structured post-evidence before facts/scale", "a failed, timed out, signaled, unknown, or incomplete storage precondition or baseline terminates PARTIAL with MAY_HAVE_STARTED and zero facts/scale calls", "fixed Vagrant/Kubespray argv only", "each step has receipt and postcondition evidence", "Managed State compare-and-replace accepts legacy default-status encoding but rejects drift", "PARTIAL/INTERRUPTED never blind-replay a completed external step"]
     liveSafety: REQUIRES_EXPLICIT_TARGET_MUTATION_AUTHORIZATION
+
+  - id: TC-EXEC-003A
+    story: US-EXEC-01
+    command: "read an historical four-step node.add Operation; reject or replace an unclaimed stale four-step Plan"
+    setup: "Immutable compatibility fixtures created by the pre-Guest-Baseline contract; no target mutation."
+    expectedExit: [0, 3]
+    assertions: ["operation get preserves historical four-step Operation and journal readability", "historical readability does not synthesize guestBaseline evidence", "the current creation/publication gate cannot create a four-step Operation", "a stale unclaimed Plan cannot gain the new execution contract and must be regenerated from fresh state"]
+    liveSafety: SAFE_ON_DISPOSABLE_COPY
 
   - id: TC-EXEC-004
     story: US-EXEC-01
@@ -900,7 +910,7 @@ requiredTestCases:
 releaseGate:
   verdict: NOT_READY_FOR_FULL_ADMINISTRATOR_OPERATIONS
   reasons:
-    - "Fixed cluster deploy/destroy/lifecycle and node add/remove execution is implemented and fixture-tested, but authorized real destructive E2E evidence is still pending."
+    - "The five-step node.add Guest Baseline workflow is implemented and locally fixture/schema tested, but a new Linux amd64 candidate has not yet completed authorized real add/remove E2E on 192.168.20.91; pre-change four-step evidence is historical only."
     - "Addon lifecycle, MCP writes, direct VM control, and arbitrary Vagrant or Kubespray argument execution remain unavailable."
     - "Host-safe coverage exercises only zero-target-mutation cases. Human TTY approval and every valid Apply, cancel, resume, or ACTION_REQUIRED Plan story still require an explicitly authorized disposable or maintenance-window fixture."
     - "An all-running environment cannot produce the stopped-Worker vm.start ACTION_REQUIRED case, and a Phase 3a lifecycle ACTION_REQUIRED case requires complete inventory, disruption, identity, boot-ID, and schedulability evidence."

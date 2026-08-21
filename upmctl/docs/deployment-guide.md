@@ -11,7 +11,7 @@
 - 为 `vm start/stop/restart` 生成不可变 Plan，读取和校验 Plan，并运行只读 Preflight；
 - 由本机控制 TTY 上的人类创建或撤销受支持普通Worker R1 `vm.start`及R2 `vm.stop`/`vm.restart`的Approval，及只读查询Approval；
 - 对受支持普通Worker `k8s-3..k8s-8`执行固定的R1 `vm.start`或R2 lifecycle Apply：stop为`cordon -> drain -> halt`，restart在此前三步后执行`start -> health/new boot ID verification -> uncordon`；
-- 对固定拓扑执行 R3 `cluster.deploy/destroy/start/stop/restart`，以及对连续尾部普通 Worker 执行 R2 `node.add/remove`；这些动作均必须经过 Plan、fresh Preflight、Approval、Claim 和 Operation；
+- 对固定拓扑执行 R3 `cluster.deploy/destroy/start/stop/restart`，对下一个连续尾部普通 Worker 执行 R3 `node.add`，对当前尾部 Worker 执行 R2 `node.remove`；`node.add` 固定执行 VM 创建、命名 Guest Baseline provisioner、安全数据盘前置检查、Kubespray facts/scale 和最终验证，这些动作均必须经过 Plan、fresh Preflight、Approval、Claim 和 Operation；
 - 对终态`PARTIAL`/`INTERRUPTED` node Operation，仅可使用显式R2 `plan node recover-add|recover-remove --operation-id`生成独立恢复Plan；它仍需新的人工Approval、fresh READY、Claim和Operation，绝不是旧Operation resume或底层命令重放；
 - 读取Operation；cancel只阻止未开始步骤，观察式resume适用于`vm.start`和固定cluster start/stop/restart的receipt-bound恢复；普通Worker vm.stop/vm.restart、node及environment Operation不支持resume。唯一内部例外是已Claim普通`node.remove`成功destroy receipt后的四文件publication崩溃续接：管理员只能重复同一Apply，CLI只收敛allowlist本地文件和缺失journal/只读verify，不重放外部mutation、不创建新授权工件。
 
@@ -71,6 +71,26 @@ kubectl version --client
 ```
 
 `vagrant plugin list`应包含`vagrant-libvirt`。Vagrant、插件、OpenSSH、libvirt和kubectl版本应记录在测试环境验证报告或组织批准的兼容矩阵中；`release-manifest.json`只声明本CLI制品自身，不伪造外部依赖版本。
+
+`node.add` 不接受调用者指定的 provisioner。当前二进制固定先运行
+`vagrant up NODE --provider=libvirt --no-provision`，再以 `--provision-with` 精确选择
+`upmctl-rocky-network,upmctl-disable-swap,upmctl-disable-firewalld,upmctl-set-rtc-utc,upmctl-set-timezone`；
+当 `createVolumeGroup=true` 时，在 network 后插入 `upmctl-safe-storage-vg`。它不会选择泛化
+`shell` 或 Vagrant `ansible` provisioner。
+
+数据盘 VG 初始化前，CLI 先通过固定只读 `vagrant ssh` 观察并把
+`STORAGE_PRECONDITION` / `storagePrecondition` 写入 Operation journal。只允许声明数量的
+`/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-N` 连续映射；数量、唯一性、
+精确字节容量、非 root、未挂载、无签名、无已有 PV/VG 且目标 VG 不存在必须全部成立。
+Vagrantfile 在 mutation 前复核同一条件，只对精确 allowlist 设备数组执行
+`pvcreate`/`vgcreate`；不扫描其他非 root 磁盘，不使用 `--force` 或 wipe。任一前置检查失败都
+必须在 facts/scale 前以 `ENVIRONMENT_STORAGE_PRECONDITION_FAILED` 终止。
+
+命名 provisioner receipt 后，CLI 以固定只读 `vagrant ssh` 探针生成 Guest Baseline 后置
+证据；Kubespray facts/scale 只能在存储前置证据（配置要求时）和 Guest 后置证据都完整后
+开始。交付前必须审阅 companion 中上述全部命名 provisioner，且工作区 Vagrantfile 与被测
+companion 的 commit 和 archive 摘要一致。
+上述 argv 只用于审阅封闭执行边界；部署或恢复时不得绕开 Plan/Approval/Operation 手工运行。
 
 ## 3. Release tarball 安装
 
@@ -399,6 +419,23 @@ Approval/Revocation 是本机人工意图的审计证据，不是强身份认证
 - Plan/Approval 标识、风险、状态和到期时间；
 - 明确声明目标 VM/Kubernetes **未发生变更**。
 
+若维护窗口包含真实 `node.add`，记录中还必须保存新五步 Plan、ApplyResult、完整
+OperationInspection 和 journal，并单独核对 `NODE_ADD_GUEST_BASELINE` 的 command receipt 与
+后置 `guestBaseline`：`complete=true`、观察时区等于 `expectedTimeZone`、`localRTC=no`、NTP
+启用且同步、chronyd active/enabled、swap disabled、firewalld inactive，以及配置要求时
+`expectedVolumeGroup` 出现在 `observedVolumeGroups`。同时保存最终 VM UUID、Node UID、
+InternalIP、boot ID、Ready/CNI/关键 DaemonSet、`verify` 和 `report` 证据。
+
+若 `createVolumeGroup=true`，还必须证明命令 receipt 之前恰有一份
+`phase=STORAGE_PRECONDITION` 且 `storagePrecondition.complete=true` 的 journal 观察；其
+`expectedCount`、`expectedSizeBytes`、`expectedVolumeGroup` 必须与 typed 配置一致，
+`matchedStableIdCount` 和 devices 数量必须等于声明数量，所有 stable ID 都属于受管连续
+by-id allowlist，所有设备必须非 root、未挂载、无签名、无已有 PV/VG，且 findings 为空。
+
+目前此五步 Guest Baseline 改动只有本地自动化/fixture 证据；新的 Linux amd64 候选尚未在
+`192.168.20.91` 完成这条真实链路。不得用改动前的四步 `node.add` 记录、直接执行 shell
+provisioner 的诊断结果或现有节点健康状态替代新候选验收。
+
 不要收集 kubeconfig 内容、私钥、Vagrant SSH 私钥、令牌或未脱敏的凭据。
 
 ## 6. Codex Skill 安装
@@ -498,6 +535,12 @@ sudo mv /usr/local/bin/upmctl.new /usr/local/bin/upmctl
 ```
 
 升级后重新运行版本、能力、显式工作区发现和只读状态验证。确认 `apiVersion`、能力变化及旧 Plan/Approval 的读取行为符合 Release 说明。不要假设新旧二进制可以双向读取所有控制工件。
+
+本版本仍允许读取旧四步 `node.add` Operation，以保留历史 journal 审计；这只表示工件可读，
+不表示旧 Operation 具备 Guest Baseline 证据。新二进制只创建五步 `node.add` Operation，且不应
+执行升级前遗留的未 Claim 四步 Plan。升级时列出所有未 Claim `node.add` Plan，保留其原始
+文件用于审计但停止使用；从当前现场重新规划并由人类重新 Approval。不要修改旧 Plan 的
+steps 或摘要以强行通过校验。
 
 ## 9. 回滚
 

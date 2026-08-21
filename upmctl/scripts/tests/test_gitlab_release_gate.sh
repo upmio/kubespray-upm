@@ -91,6 +91,26 @@ catalog = {
       noSecretsInCommittedArtifacts
     ],
   },
+  "groups" => {
+    "G0" => "VERIFIED_READ_ONLY",
+    "G1" => "VERIFIED_READ_ONLY",
+    "G2" => "VERIFIED_READ_ONLY",
+    "G3" => "VERIFIED_READ_ONLY",
+    "G4" => "VERIFIED_REAL_E2E",
+    "G5" => "VERIFIED_REAL_E2E",
+    "G6" => "VERIFIED_REAL_E2E",
+    "G7" => "VERIFIED_READ_ONLY",
+    "G8" => "REFUSAL_ONLY",
+  }.map do |group_id, status|
+    {
+      "id" => group_id,
+      "defaultStatus" => status,
+      "cases" => [{
+        "id" => "#{group_id}-fixture",
+        "destructive" => %w[G4 G5 G6].include?(group_id),
+      }],
+    }
+  end,
   "latestRun" => {
     "runId" => "release-gate-fixture-v0.1.2",
     "verdict" => "PASS",
@@ -221,6 +241,10 @@ mutations = {
       .fetch("testedArtifacts").fetch("upmctlLinuxAmd64Archive")["sourceCommit"] =
       "83f23da16314ed6c2ef183f64de07408e5a957bf"
   end,
+  "pending-current-case" => lambda do |value|
+    group = value.fetch("groups").find { |candidate| candidate.fetch("id") == "G6" }
+    group.fetch("cases").first["status"] = "PENDING_AUTHORIZED_E2E"
+  end,
 }
 mutations.each do |name, mutate|
   value = Marshal.load(Marshal.dump(catalog))
@@ -250,7 +274,7 @@ for case_name in blocked unknown-status missing-group empty-statuses \
 	missing-bootstrap-archive-sha missing-bootstrap-archive-commit \
 	malformed-bootstrap-archive-commit \
 	archive-digest-not-in-checksums ci-prefixed-artifact-version \
-	missing-policy-requirement runtime-drift; do
+	missing-policy-requirement runtime-drift pending-current-case; do
 	set +e
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
 		--catalog "$fixture_dir/$case_name.yaml" --require-complete \

@@ -29,7 +29,7 @@ upmctl/
     ├── plan/         # 不可变Plan、存储、读取、校验和只读preflight
     ├── readiness/    # 执行前basis比较、审批投影和固定安全检查
     ├── approval/     # 人工审批、撤销、Admission槽和只读状态
-    ├── operation/    # 后续阶段：journal和状态机
+    ├── operation/    # durable journal、状态机、投影和历史工件兼容读取
     └── adapters/     # Kubespray、Kubernetes、Helm、host
 ```
 
@@ -62,6 +62,27 @@ upmctl/
 Legacy 工作区只能被动发现文件布局并报告；只有本地人类控制TTY完成`environment adopt`、生成带文件/机器摘要和人机审计证据的不可变Managed State后，才允许加载摘要绑定的Vagrantfile或kubeconfig进行只读观察。Adopt本身不得执行外部命令或目标环境变更。
 
 “只读观察”不等于可以加载任意工作区代码。Vagrant会执行Vagrantfile/config.rb，kubectl可能执行kubeconfig credential plugin，因此只有`managed-environment.schema.json`验证通过、工作区身份一致且相关文件摘要匹配时，CLI才允许执行这些外部观察命令。Legacy或损坏工作区只允许被动context报告。
+
+## 当前 M1 执行链路
+
+当前实现不再停留在下述Phase 2历史规划阶段。受支持动作的运行时链路固定为：
+
+```text
+Plan(current executable contract)
+-> local human TTY Approval
+-> fresh Preflight READY
+-> workspace lock + one-time Claim
+-> durable Operation intent/journal
+-> fixed executor argv + receipt
+-> fresh postcondition observation
+-> verify/report
+```
+
+Plan合同分为两个独立边界：当前精确合同可进入Approval/Claim/Apply；仅精确匹配历史四步
+`node.add`的工件可由`plan get`审计读取，但validate/Preflight返回
+`UPMCTL_PLAN_CONTRACT_STALE`且不能获批或执行。摘要完整但不属于这两类的未知workflow必须拒绝。
+Operation journal已经是变更事实来源；node、environment和普通Worker lifecycle不支持resume，
+node恢复必须生成绑定旧终态Operation的新 recovery Plan 并重新审批。
 
 ## Phase 2b2a计划与审批链路
 

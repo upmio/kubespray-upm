@@ -215,6 +215,8 @@ func EnvironmentStepPostcondition(intent Operation, step WorkflowStep, observati
 		return intent.Action == ActionClusterDestroy && target.Name == "cluster" && environmentTargetAbsent(target)
 	case StepCodeNodeAddVM:
 		return intent.Action == ActionNodeAdd && target.LibvirtUUID != nil && *target.LibvirtUUID != "" && target.VagrantState == "running" && target.SSHState == "reachable"
+	case StepCodeNodeAddGuestBaseline:
+		return intent.Action == ActionNodeAdd && target.LibvirtUUID != nil && *target.LibvirtUUID != "" && target.VagrantState == "running" && target.SSHState == "reachable" && guestBaselineComplete(target.GuestBaseline)
 	case StepCodeNodeAddFacts:
 		return intent.Action == ActionNodeAdd && target.LibvirtUUID != nil && *target.LibvirtUUID != "" && target.VagrantState == "running"
 	case StepCodeNodeAddScale:

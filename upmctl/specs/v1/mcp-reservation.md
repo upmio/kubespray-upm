@@ -30,7 +30,9 @@ upm_generate_report
 - 任意vagrant、virsh、kubectl或helm参数透传。
 - 直接create/destroy VM。
 - 绕过plan、risk和approval。
-- 创建、覆盖、续期或撤销Approval，以及创建Plan Claim。
+- 创建、覆盖、续期或撤销Approval；暴露独立Plan Claim API、由MCP伪造/覆盖Claim，或绕过
+  Application Service的原子Claim。未来`upm_apply_plan`只能在当前执行合同、人类Approval和
+  fresh READY均成立时调用现有Apply用例，由该用例在锁内创建一次性Claim。
 - 读取或返回私钥、默认密码和未脱敏日志。
 
 首版Schema使用`upmctl.upm.io/v1alpha1`；与CLI Envelope和错误字段保持一致。

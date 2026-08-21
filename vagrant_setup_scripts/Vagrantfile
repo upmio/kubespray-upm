@@ -145,6 +145,28 @@ def convert_disk_size_for_provider(size_str, provider)
   end
 end
 
+# Convert the configured data-disk size to the exact byte count used by the
+# fail-closed VolumeGroup provisioner. Libvirt/QEMU size suffixes are binary
+# units, so this deliberately uses powers of 1024 rather than SI units.
+def disk_size_in_bytes(size_str)
+  value = size_str.is_a?(String) ? size_str : "#{size_str}G"
+  match = /\A(\d+)([KMGT]?)\z/i.match(value)
+  raise "Invalid disk size format: #{size_str}. Use format like '200G' or '200'" unless match
+
+  number = match[1].to_i
+  raise "Disk size must be greater than zero" unless number.positive?
+
+  unit = match[2].upcase
+  unit = 'G' if unit.empty?
+  multiplier = {
+    'K' => 1024,
+    'M' => 1024**2,
+    'G' => 1024**3,
+    'T' => 1024**4,
+  }.fetch(unit)
+  number * multiplier
+end
+
 # Virtualization Configuration
 $libvirt_nested ||= false                      # Enable nested virtualization
 
@@ -572,7 +594,9 @@ def configure_rocky_network(node)
     sudo systemctl restart NetworkManager
   SHELL
 
-  node.vm.provision "shell", inline: network_script
+  node.vm.provision "shell",
+                    name: "upmctl-rocky-network",
+                    inline: network_script
 end
 
 # Configure Ansible provisioner
@@ -710,48 +734,102 @@ Vagrant.configure("2") do |config|
       if $kube_node_instances_with_disks && i > node_instances_begin
         # Configure VolumeGroup for additional disks if enabled
         if $kube_node_instances_create_vg
-          node.vm.provision "shell", inline: <<-SHELL
-            echo "INFO: Configuring VolumeGroup #{$kube_node_instances_volume_group} for additional disks..."
-            # check util-linux and lvm2 package installed
-            rpm -q util-linux lvm2 >/dev/null 2>&1 || sudo dnf install -y util-linux lvm2
-            # Wait for disks to be available
-            sleep 5
+          expected_disk_count = Integer($kube_node_instances_with_disks_number)
+          raise "Additional disk count must be greater than zero" unless expected_disk_count.positive?
 
-            # Find additional disk devices (excluding system disk)
-            DISK_DEVICES=$(lsblk -dpno NAME,TYPE | grep disk | grep -v $(lsblk -no PKNAME $(findmnt -n -o SOURCE /) | head -1) | awk '{print $1}' | sort)
+          expected_disk_size_bytes = disk_size_in_bytes($kube_node_instances_with_disks_size)
+          volume_group = $kube_node_instances_volume_group.to_s
+          unless /\A[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}\z/.match?(volume_group)
+            raise "Invalid VolumeGroup name: #{volume_group}"
+          end
 
-            if [ -z "$DISK_DEVICES" ]; then
-              echo "WARNING: No additional disk devices found for VolumeGroup creation"
-              exit 0
-            fi
+          node.vm.provision "shell",
+                            name: "upmctl-safe-storage-vg",
+                            privileged: true,
+                            inline: <<-SHELL
+            set -euo pipefail
 
-            echo "INFO: Found additional disk devices: $DISK_DEVICES"
+            readonly mapping_prefix='/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-'
+            readonly expected_count=#{expected_disk_count}
+            readonly expected_size_bytes=#{expected_disk_size_bytes}
+            readonly volume_group='#{volume_group}'
 
-            # Create physical volumes
-            for disk in $DISK_DEVICES; do
-              echo "INFO: Creating physical volume on $disk"
-              sudo pvcreate $disk 2>/dev/null || echo "WARNING: Failed to create PV on $disk (may already exist)"
+            fail() {
+              printf 'ERROR: upmctl safe storage baseline: %s\n' "$*" >&2
+              exit 1
+            }
+
+            for command in blockdev findmnt lsblk pvcreate pvs readlink udevadm vgcreate vgs wipefs; do
+              command -v "$command" >/dev/null 2>&1 || fail "required command is unavailable: $command"
             done
 
-            # Create volume group if it doesn't exist
-            if ! sudo vgdisplay #{$kube_node_instances_volume_group} >/dev/null 2>&1; then
-              echo "INFO: Creating VolumeGroup #{$kube_node_instances_volume_group}"
-              sudo vgcreate #{$kube_node_instances_volume_group} $DISK_DEVICES
-              echo "INFO: VolumeGroup #{$kube_node_instances_volume_group} created successfully"
-            else
-              echo "INFO: VolumeGroup #{$kube_node_instances_volume_group} already exists"
-              # Extend existing VG with new disks
-              for disk in $DISK_DEVICES; do
-                if ! sudo pvdisplay $disk | grep -q "#{$kube_node_instances_volume_group}"; then
-                  echo "INFO: Extending VolumeGroup #{$kube_node_instances_volume_group} with $disk"
-                  sudo vgextend #{$kube_node_instances_volume_group} $disk 2>/dev/null || echo "WARNING: Failed to extend VG with $disk"
-                fi
-              done
-            fi
+            # The image must already contain the required tools. Installing a
+            # package here would mutate the guest before the disk safety checks.
+            udevadm settle --timeout=30 || fail "udev did not settle"
 
-            # Display VolumeGroup information
-            echo "INFO: VolumeGroup #{$kube_node_instances_volume_group} status:"
-            sudo vgdisplay #{$kube_node_instances_volume_group}
+            shopt -s nullglob
+            mapped_links=("${mapping_prefix}"*)
+            shopt -u nullglob
+            (( ${#mapped_links[@]} == expected_count )) ||
+              fail "stable disk mapping count ${#mapped_links[@]} does not equal declared count $expected_count"
+
+            root_source=$(findmnt -nro SOURCE /) || fail "cannot resolve the root filesystem source"
+            root_source=${root_source%%\[*}
+            root_ancestry=$(lsblk -snrpo NAME "$root_source") || fail "cannot inspect the root device ancestry"
+
+            declare -a disk_devices=()
+            declare -A seen_devices=()
+            for ((index = 0; index < expected_count; index++)); do
+              mapping="${mapping_prefix}${index}"
+              [[ -L "$mapping" ]] || fail "missing stable disk mapping: $mapping"
+              device=$(readlink -e -- "$mapping") || fail "cannot resolve stable disk mapping: $mapping"
+              [[ -b "$device" ]] || fail "stable disk mapping is not a block device: $mapping"
+              [[ -z "${seen_devices[$device]+present}" ]] || fail "duplicate stable disk mapping resolves to: $device"
+              seen_devices[$device]=1
+
+              device_type=$(lsblk -dnro TYPE "$device") || fail "cannot inspect device type: $device"
+              [[ "$device_type" == "disk" ]] || fail "mapped device is not a whole disk: $device"
+
+              actual_size_bytes=$(blockdev --getsize64 "$device") || fail "cannot inspect device size: $device"
+              [[ "$actual_size_bytes" == "$expected_size_bytes" ]] ||
+                fail "device $device has $actual_size_bytes bytes; expected $expected_size_bytes"
+
+              while IFS= read -r root_device; do
+                [[ -n "$root_device" ]] || continue
+                canonical_root_device=$(readlink -e -- "$root_device") ||
+                  fail "cannot resolve root ancestry device: $root_device"
+                [[ "$canonical_root_device" != "$device" ]] || fail "refusing root device: $device"
+              done <<<"$root_ancestry"
+
+              mountpoints=$(lsblk -nrpo MOUNTPOINTS "$device") ||
+                fail "cannot inspect device mountpoints: $device"
+              if grep -q '[^[:space:]]' <<<"$mountpoints"; then
+                fail "device or a child device is mounted: $device"
+              fi
+
+              signatures=$(wipefs --no-act --noheadings --output TYPE "$device") ||
+                fail "cannot inspect filesystem signatures: $device"
+              [[ -z "$signatures" ]] || fail "device contains an existing filesystem or signature: $device"
+
+              pv_matches=$(pvs --readonly --noheadings -o pv_name --select "pv_name=$device") ||
+                fail "cannot safely determine LVM physical-volume state for: $device"
+              [[ -z "${pv_matches//[[:space:]]/}" ]] ||
+                fail "device is already an LVM physical volume: $device"
+
+              disk_devices+=("$device")
+            done
+
+            vg_matches=$(vgs --readonly --noheadings -o vg_name --select "vg_name=$volume_group") ||
+              fail "cannot safely determine target VolumeGroup state: $volume_group"
+            [[ -z "${vg_matches//[[:space:]]/}" ]] ||
+              fail "target VolumeGroup already exists: $volume_group"
+
+            # All checks above are observation-only. These are the only two
+            # storage mutations and both receive the exact validated array.
+            pvcreate "${disk_devices[@]}"
+            vgcreate "$volume_group" "${disk_devices[@]}"
+            printf 'INFO: Created VolumeGroup %s from %d validated disk(s).\n' \
+              "$volume_group" "${#disk_devices[@]}"
           SHELL
         end
         # Libvirt
@@ -835,7 +913,9 @@ Vagrant.configure("2") do |config|
       end
 
       # Disable swap for each vm
-      node.vm.provision "shell", inline: "swapoff -a"
+      node.vm.provision "shell",
+                        name: "upmctl-disable-swap",
+                        inline: "swapoff -a"
 
       # Set password for vagrant user
       node.vm.provision "shell", inline: "echo 'vagrant:#{$vagrant_pwd}' | sudo chpasswd"
@@ -858,11 +938,11 @@ Vagrant.configure("2") do |config|
 
       # Keep the guest RTC in UTC so it matches the libvirt domain clock contract.
       node.vm.provision "shell", inline: "timedatectl set-local-rtc 0",
-                        name: "Set hardware clock to UTC"
+                        name: "upmctl-set-rtc-utc"
 
       # Set system timezone
       node.vm.provision "shell", inline: "timedatectl set-timezone #{$time_zone}",
-                        name: "Set timezone to #{$time_zone}"
+                        name: "upmctl-set-timezone"
 
       host_vars[vm_name] = {
         "ip": ip,
@@ -939,6 +1019,6 @@ def configure_os_specific_settings(node, config)
   if rhel_based_os.include?($os)
     node.vm.provision "shell",
                       inline: "systemctl stop firewalld 2>/dev/null || true; systemctl disable firewalld 2>/dev/null || true",
-                      name: "Disable firewalld service"
+                      name: "upmctl-disable-firewalld"
   end
 end

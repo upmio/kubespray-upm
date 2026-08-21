@@ -30,7 +30,7 @@
 - 设置代理时会修改全局 Git proxy。
 - 两个脚本会把各自日志文件权限设置为 `0666`，日志中可能包含代理、地址和拓扑信息。
 - Bridge 模式会创建 `br0` 并把选定物理接口加入 bridge，可能导致当前 SSH 会话断开。
-- 默认附加磁盘初始化会在 guest 内扫描全部非根磁盘并执行 `pvcreate`/`vgcreate`/`vgextend`，不能用于包含重要数据的磁盘。
+- 默认附加磁盘初始化只允许配置声明的连续 QEMU 稳定 by-id 映射；数量、唯一性、逐字节容量、非 root、未挂载、无签名/PV/VG 且目标 VG 不存在全部成立后，才对精确设备数组执行 `pvcreate`/`vgcreate`。不会扫描其他非 root 磁盘，也不会 force/wipe/`vgextend`；任何不确定状态都会终止 provisioning。
 - UPM Platform 安装会给 `upm-system/default` ServiceAccount 授予 `cluster-admin`。
 - `--config_nginx` 会备份后完整覆盖宿主机 `/etc/nginx/nginx.conf`。
 
@@ -540,9 +540,14 @@ cd "$REPO_ROOT/vagrant_setup_scripts"
 
 ### 9.3 附加磁盘
 
-默认对索引大于 control-plane/etcd 边界的 VM 添加一块 200 GiB 磁盘，因此默认是 `k8s-2` 到 `k8s-5`。guest provisioning 会尝试建立 `local_vg_dev`。
+默认对索引大于 control-plane/etcd 边界的 VM 添加一块 200 GiB 磁盘，因此默认是 `k8s-2` 到 `k8s-5`。guest provisioning 通过 `upmctl-safe-storage-vg` 命名 provisioner 尝试建立 `local_vg_dev`。
 
-当前 libvirt 分支没有使用模板中的 `$kube_node_instances_with_disk_dir`，不要依赖该变量决定宿主机磁盘文件位置。更重要的是，guest 内的初始化逻辑会枚举全部非根磁盘；如 VM 中还挂载了其他数据盘，应先禁用：
+当前 libvirt 分支没有使用模板中的 `$kube_node_instances_with_disk_dir`，不要依赖该变量决定宿主机磁盘文件位置。Guest 只接受
+`/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-N`（N从0连续编号到声明count-1），
+且实际稳定映射数量必须恰好等于声明数量；存在缺失、额外、重复、容量不符、root/mounted、
+签名/文件系统、已有PV/VG或目标VG时都会fail-closed，不会改用`/dev/sdX`或扫描其他磁盘。
+若现有VM不满足这一声明，先停止流程并由存储负责人确认现场；不能通过force/wipe绕过。
+若本次不需要数据盘，应在首次创建前禁用：
 
 ```ruby
 $kube_node_instances_with_disks = false

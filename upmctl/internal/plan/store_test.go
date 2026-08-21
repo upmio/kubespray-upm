@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-const storeTestDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
 func TestStoreSaveAndRead(t *testing.T) {
 	workspace := t.TempDir()
 	store := NewStore(workspace)
@@ -46,6 +44,57 @@ func TestStoreSaveAndRead(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read() = %#v, want %#v", got, want)
+	}
+}
+
+func TestStoreReadsExactHistoricalNodeAddButNeverPublishesIt(t *testing.T) {
+	historical := historicalNodeAddPlan(t)
+	workspace := t.TempDir()
+	if _, err := NewStore(workspace).Save(historical); err == nil || !strings.Contains(err.Error(), "current action contract") {
+		t.Fatalf("Save(historical) error = %v, want current-contract rejection", err)
+	}
+	if _, err := os.Lstat(filepath.Join(workspace, ".upmctl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Save(historical) created control state: %v", err)
+	}
+
+	readWorkspace := t.TempDir()
+	encoded, err := json.Marshal(historical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStoredPlan(t, readWorkspace, historical.PlanID, encoded, storeFileMode)
+	got, err := NewStore(readWorkspace).Read(historical.PlanID)
+	if err != nil {
+		t.Fatalf("Read(historical) error = %v", err)
+	}
+	if !reflect.DeepEqual(got, historical) {
+		t.Fatalf("Read(historical) = %#v, want %#v", got, historical)
+	}
+}
+
+func TestStoreReadRejectsDigestValidUnknownWorkflow(t *testing.T) {
+	candidate := validStoredPlan(t)
+	candidate.Steps[1].Code = "UNKNOWN_RECOMPUTED_WORKFLOW"
+	var err error
+	candidate.PlanDigest, err = candidate.ExpectedDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.PlanID, err = candidate.ExpectedID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(candidate); err != nil {
+		t.Fatalf("unknown workflow should remain digest-valid: %v", err)
+	}
+	workspace := t.TempDir()
+	encoded, err := json.Marshal(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStoredPlan(t, workspace, candidate.PlanID, encoded, storeFileMode)
+	if _, err := NewStore(workspace).Read(candidate.PlanID); err == nil || !strings.Contains(err.Error(), "supported historical action contract") {
+		t.Fatalf("Read(unknown workflow) error = %v", err)
 	}
 }
 
@@ -358,47 +407,7 @@ func TestStoreReadRejectsUnsafeOrMismatchedFile(t *testing.T) {
 
 func validStoredPlan(t *testing.T) Plan {
 	t.Helper()
-	createdAt := time.Date(2026, 7, 17, 4, 0, 0, 0, time.UTC)
-	plan := Plan{
-		APIVersion:    APIVersion,
-		Kind:          Kind,
-		EnvironmentID: "env-store-test",
-		Action:        ActionVMStart,
-		Disposition:   DispositionActionRequired,
-		CreatedAt:     createdAt.Format(time.RFC3339Nano),
-		ExpiresAt:     createdAt.Add(DefaultTTL).Format(time.RFC3339Nano),
-		RiskLevel:     "R1",
-		Basis: Basis{
-			ConfigDigest:        storeTestDigest,
-			ManagedStateDigest:  storeTestDigest,
-			ObservedStateDigest: storeTestDigest,
-		},
-		Target:            Target{Kind: "VirtualMachine", Name: "k8s-3"},
-		AffectedResources: []string{"k8s-3"},
-		Preconditions:     []string{"MANAGED_ENVIRONMENT_VALID"},
-		ApprovalScope:     "vm.start:k8s-3",
-		AcceptanceRefs:    []string{"AC-PLAN-002"},
-		Steps: []Step{{
-			ID:             "vm-start-01",
-			Code:           "VAGRANT_UP_NO_PROVISION",
-			Resource:       "k8s-3",
-			Postconditions: []string{"LIBVIRT_RUNNING"},
-			AcceptanceRefs: []string{"AC-PLAN-002"},
-		}},
-	}
-	var err error
-	plan.PlanDigest, err = plan.ExpectedDigest()
-	if err != nil {
-		t.Fatalf("ExpectedDigest() error = %v", err)
-	}
-	plan.PlanID, err = plan.ExpectedID()
-	if err != nil {
-		t.Fatalf("ExpectedID() error = %v", err)
-	}
-	if err := Validate(plan); err != nil {
-		t.Fatalf("test plan is invalid: %v", err)
-	}
-	return plan
+	return mustNewWorkerStartPlan(t, time.Date(2026, 7, 17, 4, 0, 0, 0, time.UTC))
 }
 
 func createStoreDirectories(t *testing.T, workspace string) string {

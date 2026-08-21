@@ -82,6 +82,7 @@ const (
 	CodeCheckPassed                = "UPMCTL_CHECK_PASSED"
 	CodeCheckSkipped               = "UPMCTL_CHECK_SKIPPED"
 	CodePlanTampered               = "UPMCTL_PLAN_TAMPERED"
+	CodePlanContractStale          = "UPMCTL_PLAN_CONTRACT_STALE"
 	CodePlanExpired                = "UPMCTL_PLAN_EXPIRED"
 	CodePlanTimeInvalid            = "UPMCTL_PLAN_TIME_INVALID"
 	CodeEnvironmentMismatch        = "UPMCTL_ENVIRONMENT_MISMATCH"

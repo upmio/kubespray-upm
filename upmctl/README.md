@@ -86,11 +86,11 @@ Adopt不会从legacy `config.rb`静默生成声明式配置。接管完成后，
 - `BLOCKED`：安全条件不满足，不写Plan文件。
 - `ACTION_REQUIRED`：在 `<workspace>/.upmctl/plans/` 原子保存30分钟有效的不可变Plan。
 
-三种结果都包含 `planId` 和 `planDigest`。普通Worker start为R1，`k8s-1`/`k8s-2` start为R2；普通Worker stop/restart和tail-worker node add/remove为R2，固定cluster deploy/start/stop/restart/destroy为R3。写入 `.upmctl/plans/` 只是 `upmctl` 控制面状态，不会执行Vagrant、virsh、kubectl或SSH变更命令。固定workflow只有在fresh Preflight通过且经本机人类TTY Approval后才能进入Apply；`k8s-1`始终拒绝单节点lifecycle，`k8s-2`仍是只读单节点Plan-only范围。
+三种结果都包含 `planId` 和 `planDigest`。普通Worker start为R1，`k8s-1`/`k8s-2` start为R2；普通Worker stop/restart、tail-worker node remove和node recovery为R2；包含Guest Baseline和可选数据盘初始化的tail-worker node add，以及固定cluster deploy/start/stop/restart/destroy为R3。写入 `.upmctl/plans/` 只是 `upmctl` 控制面状态，不会执行Vagrant、virsh、kubectl或SSH变更命令。固定workflow只有在fresh Preflight通过且经本机人类TTY Approval后才能进入Apply；`k8s-1`始终拒绝单节点lifecycle，`k8s-2`仍是只读单节点Plan-only范围。
 
 `plan get`安全读取并校验持久化Plan；`plan validate`只校验Plan工件、TTL及Environment、Config和Managed State绑定，不重新观察现场。`preflight --plan-id`会重新运行既有只读观察并比较Plan中的三个basis摘要。三个命令都不写文件。
 
-未批准或发生漂移的Plan会返回阻断结果。只有已批准的受支持Plan才可能在fresh Preflight后返回READY：普通Worker R1 `vm.start`、普通Worker`k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R2 node add/remove workflow，以及满足终态失败证据约束的R2 node recovery workflow。
+未批准或发生漂移的Plan会返回阻断结果。只有已批准的受支持Plan才可能在fresh Preflight后返回READY：普通Worker R1 `vm.start`、普通Worker`k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R3 node add、R2 node remove，以及满足终态失败证据约束的R2 node recovery workflow。
 
 ```text
 preflightStatus=PASSED
@@ -99,7 +99,7 @@ executionAvailable=true
 approvalStatus=APPROVED
 ```
 
-正常的`approval grant/revoke`只能由人类直接在本地控制TTY运行。grant只接受`--plan-id`，revoke只接受`APPROVAL_ID`；reason与typed challenge从控制TTY读取，UID、用户名、主机名和终端由OS观察，不接受subject/reason/actor参数。记录的OS和TTY证据用于审计，不代表独立强身份认证。可获批范围是普通Worker R1 `vm.start`、普通Worker`k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R2 node add/remove workflow和满足终态证据约束的R2 node recovery workflow；每个Plan最多一个Approval，有效期为10分钟且不超过Plan过期时间。
+正常的`approval grant/revoke`只能由人类直接在本地控制TTY运行。grant只接受`--plan-id`，revoke只接受`APPROVAL_ID`；reason与typed challenge从控制TTY读取，UID、用户名、主机名和终端由OS观察，不接受subject/reason/actor参数。记录的OS和TTY证据用于审计，不代表独立强身份认证。可获批范围是普通Worker R1 `vm.start`、普通Worker`k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R3 node add、R2 node remove和满足终态证据约束的R2 node recovery workflow；每个Plan最多一个Approval，有效期为10分钟且不超过Plan过期时间。
 
 开发/测试流水线可使用显式隔离的自动批准路径，但不能伪造人类TTY：只有用`-tags upmctl_test`构建的测试候选制品，且同时设置`UPMCTL_TEST_AUTO_APPROVAL=1`、`UPMCTL_TEST_ENVIRONMENT_ID=<精确环境ID>`，并传入`--test-auto --log-file PATH`时才允许执行。该路径生成`test-auto-approval-v1`、`test-automation`、`non-interactive-test`和`automated-audit`标签，仍执行完整fresh Preflight、Plan绑定、单次原子发布和Approval TTL；正常发布构建或环境ID不匹配时固定拒绝。测试候选制品不得部署到生产环境。
 
@@ -135,7 +135,7 @@ tail -n 20 "$HOME/.local/state/upmctl/runtime.jsonl"
 
 出现`UPMCTL_LOG_OPEN_FAILED`时，依次确认父目录存在且不是symlink、日志目标是普通文件、权限为`0600`，以及运行用户有写权限。出现`UPMCTL_LOG_WRITE_FAILED`时，检查磁盘空间、文件系统只读状态和配额。显式请求日志后，日志不可安全写入会令命令失败，不会静默转为无日志运行。
 
-M1 已开放环境变更工作流：`cluster deploy/destroy` 通过固定 Vagrant；`node add` 通过固定 Vagrant + Kubespray facts/scale；`node remove` 通过固定 drain + Kubespray remove-node + Vagrant destroy。每一步都会写入 Claim、Operation journal、命令摘要和新鲜 postcondition，发生失败、超时或状态不确定时返回 `FAILED`、`PARTIAL` 或 `INTERRUPTED`，不自动重放。普通Worker lifecycle仍按固定 `cordon -> drain -> halt` / `... -> start -> health/new boot ID -> uncordon` 执行。固定拓扑 cluster start/stop/restart同样使用受控 Vagrant workflow 和 full verify。所有变更都必须经过本机人类TTY Approval、fresh Preflight 和显式 Apply；Addon、MCP、任意参数透传以及直接 VM 生命周期命令仍不支持。
+M1 已开放环境变更工作流：`cluster deploy/destroy` 通过固定 Vagrant；R3 `node add` 固定执行 Vagrant no-provision 创建、精确命名 provisioner 的 Guest Baseline、Kubespray facts/scale 和最终 verify；R2 `node remove` 通过固定 drain + Kubespray remove-node + Vagrant destroy。Guest Baseline 只选择 `upmctl-rocky-network`、按配置可选的 `upmctl-safe-storage-vg`、`upmctl-disable-swap`、`upmctl-disable-firewalld`、`upmctl-set-rtc-utc` 和 `upmctl-set-timezone`，不执行泛化 `shell` 或 Ansible provisioner。配置要求创建数据盘VG时，CLI会在任何 baseline mutation 前把稳定 `/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-N` allowlist、数量、字节容量、root/mount/signature/PV/VG 状态保存到 journal；只有完整安全的前置证据才允许脚本对同一精确设备数组执行 `pvcreate`/`vgcreate`。Guest Baseline 随后还必须以结构化观察证明 typed 时区、`LocalRTC=no`、NTP/chronyd、swap、firewalld 和数据盘 VG，不能只依赖命令退出 0 或 Node Ready。每一步都会写入 Claim、Operation journal、命令摘要和新鲜 postcondition，发生失败、超时或状态不确定时返回 `FAILED`、`PARTIAL` 或 `INTERRUPTED`，不自动重放。普通Worker lifecycle仍按固定 `cordon -> drain -> halt` / `... -> start -> health/new boot ID -> uncordon` 执行。固定拓扑 cluster start/stop/restart同样使用受控 Vagrant workflow 和 full verify。所有变更都必须经过本机人类TTY Approval、fresh Preflight 和显式 Apply；Addon、MCP、任意参数透传以及直接 VM 生命周期命令仍不支持。
 
 ## 构建、发布与安装
 

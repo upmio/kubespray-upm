@@ -545,7 +545,7 @@ func TestPhase3aLifecycleHelpStatesExecutionBoundary(t *testing.T) {
 			args: []string{"help", "plan"},
 			want: []string{
 				"upmctl plan vm stop --node k8s-N", "upmctl plan vm restart --node k8s-N",
-				"R2 safety-assessed lifecycle Plan", "can subsequently enter",
+				"R2 safety-assessed lifecycle Plan", "R3 add, R2 remove", "can subsequently enter",
 			},
 		},
 		{
@@ -554,7 +554,7 @@ func TestPhase3aLifecycleHelpStatesExecutionBoundary(t *testing.T) {
 		},
 		{
 			args: []string{"help", "apply"},
-			want: []string{"cordon -> drain -> halt", "k8s-1 and k8s-2 lifecycle Plans are rejected"},
+			want: []string{"cordon -> drain -> halt", "R3 node add is exactly", "storage precondition", "Complete structured Guest evidence", "k8s-1 and k8s-2 lifecycle Plans are rejected"},
 		},
 		{
 			args: []string{"help", "operation"},

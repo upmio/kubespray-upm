@@ -2,7 +2,7 @@
 
 本手册面向运行和支持 `upmctl` M1 的工程师。当前版本提供环境发现、配置初始化/校验、VM 与 Kubernetes 节点观察、Plan、Preflight、本地人工 Approval，以及 VM、cluster 和 node 的固定执行器 Apply/Operation 闭环，同时提供 verify/report 只读结果。R2 Worker lifecycle 仅面向受管 libvirt 普通 Worker `k8s-3..k8s-8`；`k8s-1`始终拒绝，R3 `k8s-2`、范围外、漂移或不安全目标不执行。Addon、MCP 和任意参数透传仍不支持。
 
-> 重要：`preflightStatus=PASSED` 或 `approvalStatus=APPROVED` 本身都不表示可以执行变更。只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R2 node add/remove workflow或满足终态证据约束的R2 node recovery workflow，同时满足fresh Preflight `applyDecision=READY` / `executionAvailable=true`、有效人类Approval和明确用户请求时才可Apply。固定工作流不得被参数、底层命令或重试替代；`UPMCTL_PLAN_ONLY_CAPABILITY`只适用于R3 `k8s-2`等范围外lifecycle Plan。
+> 重要：`preflightStatus=PASSED` 或 `approvalStatus=APPROVED` 本身都不表示可以执行变更。只有受支持普通Worker R1 `vm.start`或R2 `vm.stop`/`vm.restart`、固定R3 cluster workflow、连续尾Worker R3 node add、R2 node remove或满足终态证据约束的R2 node recovery workflow，同时满足fresh Preflight `applyDecision=READY` / `executionAvailable=true`、有效人类Approval和明确用户请求时才可Apply。固定工作流不得被参数、底层命令或重试替代；`UPMCTL_PLAN_ONLY_CAPABILITY`只适用于R3 `k8s-2`等范围外lifecycle Plan。
 
 ## 1. 运行时记录模型
 
@@ -323,6 +323,128 @@ kubectl --kubeconfig "$KUBECONFIG" get nodes -o json
 - `KUBERNETES_API_UNAVAILABLE`：使用发现到的 kubeconfig 直接运行上述 `kubectl` 命令，检查 API 可达性、证书和认证。
 - `KUBERNETES_NODE_OUTPUT_INVALID`：保存原始 JSON，确认命令没有被 wrapper/alias 改写且输出是 Kubernetes NodeList。
 
+### 4.3 node.add Guest Baseline
+
+当前 `node.add` 的唯一有效顺序是：
+
+```text
+NODE_ADD_VM
+-> NODE_ADD_GUEST_BASELINE
+-> NODE_ADD_FACTS
+-> NODE_ADD_SCALE
+-> ENVIRONMENT_VERIFY
+```
+
+`NODE_ADD_GUEST_BASELINE` 只选择受管 Vagrantfile 中的固定命名 provisioner：
+`upmctl-rocky-network`、按配置可选的 `upmctl-safe-storage-vg`、`upmctl-disable-swap`、
+`upmctl-disable-firewalld`、`upmctl-set-rtc-utc`、`upmctl-set-timezone`，随后通过独立只读探针
+记录结构化后置证据。它不运行泛化 `shell` 或 Vagrant `ansible` provisioner，也不接受用户
+提供的 provisioner、argv 或 shell。journal 中的 receipt 必须绑定这组精确名称；argv 只用于
+审计，不能作为手工恢复命令。先读取 Operation；以下查询必须至少返回一份 `complete=true`
+的 Guest Baseline 观察：
+
+```bash
+upmctl operation get "$OPERATION_ID" --workspace "$WORKSPACE" --output json \
+  > /tmp/upmctl-operation.json
+
+jq '
+  .data.journal.entries[]
+  | select(.type == "OBSERVATION_RECORDED")
+  | .payload.target.guestBaseline?
+  | select(. != null)
+' /tmp/upmctl-operation.json
+```
+
+完整证据必须满足：观察时区等于 `expectedTimeZone`、`localRTC=no`、`ntp=true`、
+`ntpSynchronized=true`、`chronydActive=true`、`chronydEnabled=true`、`swapDisabled=true`、
+`firewalldInactive=true`；当 `volumeGroupRequired=true` 时还必须有
+`volumeGroupReady=true`，且 `expectedVolumeGroup` 出现在 `observedVolumeGroups`。
+`findings` 必须为空。runtime JSONL、Vagrant 退出 0、VM running 或 Node Ready 均不能替代
+这些字段。
+
+配置要求创建数据盘 VG 时，命名 provisioner 运行前还必须存在一份
+`phase=STORAGE_PRECONDITION` 的只读 journal 观察：
+
+```bash
+jq '
+  .data.journal.entries[]
+  | select(.type == "OBSERVATION_RECORDED")
+  | select(.payload.phase == "STORAGE_PRECONDITION")
+  | .payload.target.storagePrecondition?
+  | select(. != null)
+' /tmp/upmctl-operation.json
+```
+
+完整证据要求 `complete=true`、`matchedStableIdCount=expectedCount`、devices 数量等于
+`expectedCount`、`targetVolumeGroupExists=false` 且 findings 为空。每个 device 的 stableId
+必须属于连续的
+`/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-N` allowlist，真实 device
+必须存在且唯一，`sizeBytes=expectedSizeBytes`，并且 `rootDevice`、`mounted`、`hasSignature`、
+`existingPV` 都为 false、`existingVG` 为空。expected count/size/VG 还必须与 typed 配置一致。
+
+出现 `ENVIRONMENT_STORAGE_PRECONDITION_FAILED` 时不要手工运行 pvcreate/vgcreate、wipefs、
+泛化 Vagrant provision 或扫描其他磁盘。保存 journal 后只读核对 by-id 链接、blockdev 字节
+容量、findmnt/lsblk、wipefs、pvs/vgs 和 libvirt disk alias；修复 companion/config/VM 磁盘
+声明后通过独立 recover-add 清理 partial tail，再从 fresh 现场生成新的 R3 node.add Plan。
+
+若要区分 Vagrant shell 配置失败与结构化观察不满足，可由工程师使用同一非 root 用户在同一
+工作区执行下列**只读**诊断；不要运行 `vagrant provision`：
+
+```bash
+cd "$WORKSPACE"
+vagrant ssh "$NODE" -c \
+  'timedatectl show -p Timezone -p LocalRTC -p NTP -p NTPSynchronized; \
+   systemctl is-active chronyd; systemctl is-enabled chronyd; \
+   swapon --noheadings; systemctl is-active firewalld; \
+   sudo vgs --noheadings -o vg_name'
+```
+
+处理规则：
+
+1. 若 shell command receipt 失败或结果未知，按 `PARTIAL`/`INTERRUPTED` 和
+   `MAY_HAVE_STARTED` 处理；不得假定 provision 没有产生副作用。
+2. 若 receipt 成功但 `guestBaseline.complete=false`，Operation 应以
+   `ENVIRONMENT_GUEST_BASELINE_FAILED` 终止；facts/scale 不得开始。
+3. 保存 Plan、Approval、Operation、完整 journal、requestId、typed 配置摘要、companion
+   archive/commit 摘要和上述只读输出；不要手工编辑 `.upmctl`、inventory 或 `config.rb`。
+4. 不重复原 Apply，不直接执行 Vagrant/Ansible/Kubespray 补偿。对已进入允许恢复终态、且
+   现场仍严格匹配的 partial add，使用 `plan node recover-add --operation-id` 创建新 Plan，
+   重新完成 TTY Approval 和 fresh Preflight，只清理失败残留；然后重新生成新的五步 add Plan。
+
+旧四步 `node.add` Operation 仍可读取，以保留历史审计，但其中没有 Guest Baseline receipt 和
+结构化观察。它不是新版本验收证据，也不能 resume/replay；升级前未 Claim 的四步 Plan 必须
+从当前现场重新生成。`plan get` 仍可读取原工件；`plan validate` 和 Preflight 固定返回
+`UPMCTL_PLAN_CONTRACT_STALE`，Approval、Claim 和 Apply 均阻断。不要编辑旧 Plan workflow、
+planDigest 或文件内容；从 fresh 现场生成新五步 Plan 并重新进行人工审批。
+
+Guest Baseline 对 NTP/chronyd 等可能短暂收敛的状态采用有界轮询；每次轮询只重复固定的
+只读 `vagrant ssh NODE -c <probe>` 观察，绝不重放 `vagrant provision`。最终观察中的 finding
+code 对应以下处置：
+
+| finding | 含义 | 首选处置 |
+| --- | --- | --- |
+| `STORAGE_PRECONDITION_DEVICE_COUNT_INVALID` | 期望设备记录数量不符 | 核对 typed count 和连续 by-id allowlist，不扫描或纳入其他磁盘 |
+| `STORAGE_PRECONDITION_OBSERVATION_FAILED` | 只读探针、必需命令或权限边界失败，无法形成可信证据 | 保留 Operation 和 runtime 日志，修复 guest 内 `sudo`/LVM/util-linux 可用性后通过新的 recovery/Plan 处理；不得把“无法观察”解释为“磁盘为空” |
+| `STORAGE_PRECONDITION_EXPECTED_SIZE_INVALID` | 探针回显的声明字节容量与受管配置不一致 | 视为配置或执行边界漂移；废弃当前 Plan，从 fresh 配置重新生成，不接受近似容量 |
+| `STORAGE_PRECONDITION_STABLE_ID_MAPPING_INVALID` | 实际稳定映射数不等于声明数 | 核对 libvirt alias/serial 与 guest by-id；缺失或额外都拒绝 |
+| `STORAGE_PRECONDITION_STABLE_ID_MISSING_OR_UNEXPECTED` | 声明槽位缺失或映射越界 | 修复 companion/VM 磁盘声明后重新创建候选，不使用 `/dev/sdX` 绕过 |
+| `STORAGE_PRECONDITION_DUPLICATE_DEVICE` | 多个 stable ID 指向同一设备 | 停止扩容，修复 libvirt 磁盘映射 |
+| `STORAGE_PRECONDITION_DEVICE_SIZE_MISMATCH` | 设备字节容量与声明不符 | 核对 typed size 与 libvirt volume，禁止接受近似容量 |
+| `STORAGE_PRECONDITION_ROOT_DEVICE` | allowlist 错误指向 root 设备 | 立即停止，修复磁盘 alias；不得 force |
+| `STORAGE_PRECONDITION_DEVICE_MOUNTED` | 设备或子设备已挂载 | 视为已有数据，停止并由存储负责人调查 |
+| `STORAGE_PRECONDITION_DEVICE_SIGNATURE_PRESENT` | 设备含已有签名/文件系统 | 视为已有数据，停止；upmctl 不 wipe |
+| `STORAGE_PRECONDITION_FOREIGN_LVM_PRESENT` | 设备已是 PV 或属于 VG | 视为已有数据，停止；upmctl 不复用/扩展 VG |
+| `STORAGE_PRECONDITION_TARGET_VG_EXISTS` | 目标 VG 已存在 | 停止并调查现场漂移，不自动 vgextend |
+| `GUEST_BASELINE_TIMEZONE_MISMATCH` | Guest 时区不等于 typed 配置 | 核对配置与命名 provisioner，不手工改 Guest 后冒充验收 |
+| `GUEST_BASELINE_LOCAL_RTC_INVALID` | RTC 不是 UTC (`LocalRTC=no`) | 检查时钟 provisioner 和 companion 版本绑定 |
+| `GUEST_BASELINE_NTP_INACTIVE` | timedatectl 报告 NTP 未启用 | 检查 chronyd/timedatectl 状态并保留最终探针 |
+| `GUEST_BASELINE_NTP_UNSYNCHRONIZED` | NTP 尚未同步 | 等待有界只读轮询；超时后按 partial add 恢复，不重放 provision |
+| `GUEST_BASELINE_CHRONYD_INACTIVE` | chronyd 未运行 | 检查命名 provisioner receipt 和 guest systemd 日志 |
+| `GUEST_BASELINE_CHRONYD_DISABLED` | chronyd 未启用开机启动 | 修复 companion/source 后重新生成候选，不手工修补验收现场 |
+| `GUEST_BASELINE_SWAP_ACTIVE` | Guest 仍有 swap | 停止扩容并检查 baseline provisioner |
+| `GUEST_BASELINE_FIREWALLD_ACTIVE` | firewalld 仍处于 active | 停止扩容并检查 baseline provisioner |
+| `GUEST_BASELINE_VOLUME_GROUP_MISSING` | 配置要求的数据盘 VG 不存在 | 核对数据盘/VG typed 配置、allowlist 和 safe-storage provisioner；不得继续 scale |
+
 ## 5. 超时、中断和时钟
 
 固定 cluster stop/restart 同时存在三层有界窗口：kubelet graceful node shutdown 为 60 秒，
@@ -454,7 +576,10 @@ CLI 退出码契约为：`0` 表示 SUCCEEDED/NOOP/ACTION_REQUIRED 或可信的 
 | `UPMCTL_LOG_WRITE_FAILED` | 70 | JSONL 事件追加、短写或同步到文件失败 | 检查可写性、磁盘空间、inode/配额、只读文件系统和 I/O 错误；不要将显式日志请求静默降级为无日志运行 |
 | `UPMCTL_NOT_IMPLEMENTED` | 3 | 调用直接 VM 生命周期、Addon、MCP 或其他当前未开放命令 | 运行 `capabilities`；不要回退到 legacy 脚本由 agent 自动执行 |
 | `UPMCTL_PLAN_ONLY_CAPABILITY` | 3 | 尝试 Approval 或 Apply 一个不在 M1 精确执行范围内的 `vm.stop` / `vm.restart` Plan（例如 R3 `k8s-2`） | 保存安全 Plan、Approval 和 Preflight；不得以底层命令绕过范围边界 |
+| `UPMCTL_PLAN_CONTRACT_STALE` | 3 | 升级前遗留的未 Claim 四步 `node.add` Plan 缺少 Guest Baseline，已不属于当前执行合同 | `plan get` 仅用于审计；重新观察现场并生成新五步 Plan、新的人类 Approval，不编辑或复用旧工件 |
 | `UPMCTL_ENVIRONMENT_COMMAND_OUTCOME_UNKNOWN` / `UPMCTL_ENVIRONMENT_POSTCONDITION_UNKNOWN` | 6/5 | cluster/node 固定命令超时、被取消或执行后现场无法证明 | 读取 `operation get`；保留 `PARTIAL`/`INTERRUPTED` 现场，不重放命令，按 Operation journal 进行人工恢复 |
+| `UPMCTL_NODE_ADD_PRECONDITION_FAILED` | 3 | 新 VM receipt/身份/SSH 不完整，或 facts/scale 试图绕过 Guest Baseline receipt | 停止当前动作并读取 Operation；不得直接 provision/scale，按 partial node.add 的独立 recovery Plan 处理 |
+| Operation terminal reason `ENVIRONMENT_GUEST_BASELINE_FAILED` | 5 | Guest Baseline 命令失败、超时、被信号终止、结果未知，或命令成功但时区/RTC/NTP/chronyd/swap/firewalld/VG 的结构化后置证据不完整；终态必须为 `PARTIAL/MAY_HAVE_STARTED` | 先检查 journal 的 Guest Baseline `COMMAND_COMPLETED` outcome；仅当命令 exit 0 时才会有 `target.guestBaseline` 后置证据。不得进入 facts/scale，使用新的 recover-add Plan 清理后重新规划 |
 | `UPMCTL_LIFECYCLE_RESUME_UNAVAILABLE` | 3 | 对已开始或终态的普通Worker vm.stop/vm.restart、node 或 environment Operation 请求resume | 读取immutable Operation journal；不得重放或补偿cordon、drain、halt、start、uncordon或环境步骤 |
 | `UPMCTL_LIFECYCLE_SCHEDULING_STATE_UNSUPPORTED` / `UPMCTL_LIFECYCLE_BOOT_ID_UNAVAILABLE` | 3 | 节点已cordoned，或fresh Node boot ID不足以安全执行 | 保留现场并修复观察/选择新的维护窗口；不要自动uncordon或重复Apply |
 | `UPMCTL_KUBECONFIG_INVALID` | 3 | 绑定 kubeconfig 缺失、不是安全普通文件，或在 canonicalization 中身份变化 | 恢复 digest-bound kubeconfig；不要手工改写 Plan 或绕过到裸 kubectl |

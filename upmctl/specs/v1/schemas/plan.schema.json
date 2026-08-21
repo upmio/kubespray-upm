@@ -298,6 +298,44 @@
       }
     },
     {
+      "if": { "properties": { "action": { "const": "node.add" } }, "required": ["action"] },
+      "then": {
+        "oneOf": [
+          {
+            "properties": {
+              "riskLevel": { "const": "R3" },
+              "steps": {
+                "minItems": 5, "maxItems": 5,
+                "prefixItems": [
+                  { "properties": { "code": { "const": "VAGRANT_UP_NO_PROVISION" } } },
+                  { "properties": { "code": { "const": "VAGRANT_GUEST_BASELINE" } } },
+                  { "properties": { "code": { "const": "KUBESPRAY_FACTS" } } },
+                  { "properties": { "code": { "const": "KUBESPRAY_SCALE" } } },
+                  { "properties": { "code": { "const": "VERIFY_NODE_ADD" } } }
+                ],
+                "items": false
+              }
+            }
+          },
+          {
+            "properties": {
+              "riskLevel": { "const": "R2" },
+              "steps": {
+                "minItems": 4, "maxItems": 4,
+                "prefixItems": [
+                  { "properties": { "code": { "const": "VAGRANT_UP_NO_PROVISION" } } },
+                  { "properties": { "code": { "const": "KUBESPRAY_FACTS" } } },
+                  { "properties": { "code": { "const": "KUBESPRAY_SCALE" } } },
+                  { "properties": { "code": { "const": "VERIFY_NODE_ADD" } } }
+                ],
+                "items": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "if": {
         "properties": {
           "action": { "enum": ["node.add.recover", "node.remove.recover"] }

@@ -72,6 +72,49 @@ else
   end
 end
 
+# A group-level PASS from an older test run must never conceal a newly added
+# or explicitly pending case in the canonical catalog. Complete publication
+# therefore requires every current case to resolve to a terminal evidence
+# status; destructive cases require matching-scope real E2E evidence.
+complete_case_statuses = %w[
+  VERIFIED_REAL_E2E
+  VERIFIED_READ_ONLY
+  VERIFIED_LOCAL
+  REFUSAL_ONLY
+]
+groups = catalog["groups"]
+if !groups.is_a?(Array) || groups.empty?
+  errors << "groups must be a non-empty array"
+else
+  seen_case_ids = {}
+  groups.each do |group|
+    unless group.is_a?(Hash) && group["id"].is_a?(String) && group["cases"].is_a?(Array) && !group["cases"].empty?
+      errors << "each release group must contain an id and non-empty cases"
+      next
+    end
+    default_status = group["defaultStatus"]
+    group["cases"].each do |test_case|
+      unless test_case.is_a?(Hash) && test_case["id"].is_a?(String)
+        errors << "release case must contain an id"
+        next
+      end
+      case_id = test_case["id"]
+      if seen_case_ids[case_id]
+        errors << "duplicate release case id: #{case_id}"
+        next
+      end
+      seen_case_ids[case_id] = true
+      effective_status = test_case.key?("status") ? test_case["status"] : default_status
+      unless complete_case_statuses.include?(effective_status)
+        errors << "#{case_id}=#{effective_status.inspect} is not complete"
+      end
+      if test_case["destructive"] == true && effective_status != "VERIFIED_REAL_E2E"
+        errors << "#{case_id} destructive case requires VERIFIED_REAL_E2E"
+      end
+    end
+  end
+end
+
 required_policy = %w[
   localEvidence
   matchingScopeRealEvidence

@@ -289,6 +289,46 @@ func TestDecodeReportsConditionalSemanticFindings(t *testing.T) {
 	}
 }
 
+func TestVolumeGroupNameContractBoundaries(t *testing.T) {
+	base, err := DecodeJSON([]byte(validConfigJSON))
+	if err != nil {
+		t.Fatalf("DecodeJSON() setup error = %v", err)
+	}
+	tests := []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{name: "63 characters", value: strings.Repeat("a", 63), valid: true},
+		{name: "64 characters", value: strings.Repeat("a", 64), valid: true},
+		{name: "127 characters", value: strings.Repeat("a", 127), valid: true},
+		{name: "128 characters", value: strings.Repeat("a", 128)},
+		{name: "leading plus", value: "+vg.data-1", valid: true},
+		{name: "leading underscore", value: "_vg.data-1", valid: true},
+		{name: "leading hyphen", value: "-vg"},
+		{name: "leading dot", value: ".vg"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := base
+			sizeGiB := 200
+			volumeGroup := test.value
+			candidate.Spec.Virtualization.DataDisks = DataDisks{
+				Enabled: true, CountPerWorker: 1, SizeGiB: &sizeGiB,
+				VolumeGroup: &volumeGroup, CreateVolumeGroup: true,
+			}
+			err := Validate(candidate)
+			if test.valid {
+				if err != nil {
+					t.Fatalf("Validate(%q) error = %v", test.value, err)
+				}
+				return
+			}
+			requireFinding(t, err, "PATTERN", "/spec/virtualization/dataDisks/volumeGroup")
+		})
+	}
+}
+
 func TestConfigDigestChangesForMeaningfulConfigurationChange(t *testing.T) {
 	config, err := DecodeJSON([]byte(validConfigJSON))
 	if err != nil {

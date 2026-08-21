@@ -158,7 +158,8 @@ vm.stop -> VirtualMachine/k8s-1 ... k8s-8 (R2 only for eligible ordinary Workers
 vm.restart -> VirtualMachine/k8s-1 ... k8s-8 (R2 only for eligible ordinary Workers)
 cluster deploy|destroy -> fixed Cluster (R3)
 cluster start|stop|restart -> fixed Cluster (R3)
-node add|remove -> one contiguous tail Worker (R2)
+node add -> next contiguous tail Worker (R3)
+node remove -> current tail Worker (R2)
 node recover-add|recover-remove -> one terminal partial/interrupted node Operation (R2)
 ```
 
@@ -171,6 +172,48 @@ node recover-add|recover-remove -> one terminal partial/interrupted node Operati
 | `ACTION_REQUIRED` | 需要后续变更 | 是，保存 30 分钟 | 否 |
 
 Plan 包含 Environment、Config、Managed State 和 Observed State 摘要，且绑定创建时间和过期时间。普通 Worker start 为 R1；`k8s-1` 和 `k8s-2` start 为 R2。stop/restart 还绑定最终 Kubespray inventory、Node UID/boot ID 和结构化 Pod/PDB/PV/PVC/StorageClass/VolumeAttachment disruption 证据；普通 Worker 风险为 R2、`k8s-2` 为 R3，`k8s-1` 单节点生命周期固定 BLOCKED。
+
+新生成的 `node.add` Plan 必须固定为以下五步，不能删除、换序或传入其他 provisioner：
+
+```text
+VAGRANT_UP_NO_PROVISION
+-> VAGRANT_GUEST_BASELINE
+-> KUBESPRAY_FACTS
+-> KUBESPRAY_SCALE
+-> VERIFY_NODE_ADD
+```
+
+第二步在 Operation 中记为 `NODE_ADD_GUEST_BASELINE` / `VAGRANT_LIBVIRT_GUEST_BASELINE`。
+`node.add` 是 R3。执行器只允许以下固定命名 provisioner，且不执行泛化 `shell` 或 `ansible`
+provisioner：
+
+```text
+upmctl-rocky-network
+upmctl-safe-storage-vg       # 仅 createVolumeGroup=true 时选择
+upmctl-disable-swap
+upmctl-disable-firewalld
+upmctl-set-rtc-utc
+upmctl-set-timezone
+```
+
+启用数据盘 VG 时，封闭 argv 精确为
+`vagrant provision NODE --provision-with upmctl-rocky-network,upmctl-safe-storage-vg,upmctl-disable-swap,upmctl-disable-firewalld,upmctl-set-rtc-utc,upmctl-set-timezone`；
+未启用时精确省略 `upmctl-safe-storage-vg`。该 argv 是不可传参的实现契约，不是建议管理员
+手工执行的恢复命令。
+
+当 `createVolumeGroup=true` 时，在 provision 命令前先执行固定只读 SSH 观察，并把
+`storagePrecondition` 持久化到 `NODE_ADD_GUEST_BASELINE` journal。它只接受声明数量的
+`/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-N`（N 从 0 连续编号）映射，
+并验证唯一性、精确字节容量、非 root、未挂载、无签名/文件系统、不是已有 PV/VG、目标 VG
+尚不存在；缺失、额外或任一不安全结果都以
+`ENVIRONMENT_STORAGE_PRECONDITION_FAILED` 和 `PARTIAL/MAY_HAVE_STARTED` 停止，facts/scale
+不会执行。Vagrant provisioner 随后对同一 allowlist 做 fail-closed 复核，只对精确设备数组
+执行 `pvcreate`/`vgcreate`，不扫描其他非 root 磁盘、不使用 force/wipe。
+
+命名 provisioner receipt 成功后再执行只读 Guest 探针。只有探针同时证明 typed 配置要求的
+时区、`LocalRTC=no`、NTP 已启用并同步、chronyd active/enabled、swap 已关闭、firewalld
+inactive，以及配置要求的数据盘 VG 已存在，才会进入 Kubespray facts/scale。命令退出 0
+不能替代前置存储证据或结构化后置证据。
 
 `vm.stop` / `vm.restart` 的 `ACTION_REQUIRED` 只表示证据和计划已经固定，绝不是立即停机授权。仅当目标是普通Worker `k8s-3..k8s-8`、fresh Preflight为`READY`并且人类在本机控制TTY完成Approval时，才可进入Apply。stop固定执行 `cordon -> drain -> halt`；restart固定执行 `cordon -> drain -> halt -> start -> 验证健康和新boot ID -> uncordon`。用户不能向这些工作流传入额外kubectl、Vagrant或virsh电源参数。
 
@@ -198,7 +241,7 @@ executionAvailable=true
 
 Approval 是对某个不可变 Plan 的本机人工意图证据。它绑定 Plan 摘要、Environment、action、target、risk、basis、reason、OS actor 观察和 typed challenge。
 
-- 可申请人工审批的范围是普通 Worker R1 `vm.start`、普通 Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`，固定 topology 的 R3 cluster deploy/destroy/start/stop/restart、R2 tail-worker node add/remove，以及满足终态证据约束的R2 node recovery；
+- 可申请人工审批的范围是普通 Worker R1 `vm.start`、普通 Worker `k8s-3..k8s-8` 的R2 `vm.stop` / `vm.restart`，固定 topology 的 R3 cluster deploy/destroy/start/stop/restart、R3 tail-worker node add、R2 tail-worker node remove，以及满足终态证据约束的R2 node recovery；
 - 每个 Plan 最多一个 Approval，不能覆盖、续期或重复批准；
 - Approval 有效期最长 10 分钟，且不会超过 Plan 的过期时间；
 - Revocation 不修改原 Approval，而是创建独立 Admission 工件；
@@ -814,6 +857,86 @@ jq -e --arg operation_id "$OPERATION_ID" '
   .data.journal.integrity == "VALID"
 ' /tmp/upmctl-operation.json
 ```
+
+对于 `node.add`，还必须从不可变 journal 检查 Guest Baseline 的结构化观察；不能只检查最终
+Node Ready，也不能把 runtime JSONL 当作这份证据：
+
+```bash
+jq -e '
+  [ .data.journal.entries[]
+    | select(.type == "OBSERVATION_RECORDED")
+    | .payload.target.guestBaseline?
+    | select(. != null and .complete == true)
+  ] as $b |
+  ($b | length) >= 1 and
+  $b[-1] as $g |
+  ($g.timeZone == $g.expectedTimeZone) and
+  ($g.localRTC == "no") and
+  ($g.ntp == true) and
+  ($g.ntpSynchronized == true) and
+  ($g.chronydActive == true) and
+  ($g.chronydEnabled == true) and
+  ($g.swapDisabled == true) and
+  ($g.firewalldInactive == true) and
+  (($g.volumeGroupRequired == false) or
+    ($g.volumeGroupReady == true and
+     ($g.observedVolumeGroups | index($g.expectedVolumeGroup)) != null)) and
+  (($g.findings | length) == 0)
+' /tmp/upmctl-operation.json
+```
+
+若配置要求创建数据盘 VG，还必须检查在命名 provisioner receipt 之前持久化的只读
+`STORAGE_PRECONDITION` 证据。下面的查询要求 exactly one complete allowlist witness；实际
+验收还应把 `expectedCount`、`expectedSizeBytes` 和 `expectedVolumeGroup` 与 typed 配置逐项核对：
+
+```bash
+jq -e '
+  [ .data.journal.entries[]
+    | select(.type == "OBSERVATION_RECORDED")
+    | select(.payload.phase == "STORAGE_PRECONDITION")
+    | .payload.target.storagePrecondition?
+    | select(. != null and .complete == true)
+  ] as $s |
+  ($s | length) == 1 and
+  $s[0] as $p |
+  ($p.expectedCount > 0) and
+  ($p.matchedStableIdCount == $p.expectedCount) and
+  (($p.devices | length) == $p.expectedCount) and
+  ($p.targetVolumeGroupExists == false) and
+  (($p.findings | length) == 0) and
+  (all($p.devices[];
+    (.stableId | test("^/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-[0-7]$")) and
+    (.device | test("^/dev/")) and
+    (.sizeBytes == $p.expectedSizeBytes) and
+    (.rootDevice == false) and
+    (.mounted == false) and
+    (.hasSignature == false) and
+    (.existingPV == false) and
+    (.existingVG == "")
+  ))
+' /tmp/upmctl-operation.json
+```
+
+若存储前置、Guest Baseline 命令、结果或结构化观察失败/未知/不完整，Operation 必须终止为
+`PARTIAL`/`INTERRUPTED`，不得继续 facts/scale。保留 Plan、Approval、Operation、journal、
+requestId 和现场只读证据；不要重复旧 Apply，也不要直接运行 `vagrant provision`、Ansible
+或 Kubespray“补齐”。在 Operation 已进入允许恢复的终态且 CLI 只读重观察证明边界满足时，
+生成独立恢复 Plan：
+
+```bash
+upmctl plan node recover-add --operation-id "$OPERATION_ID" \
+  --workspace "$WORKSPACE" --output json
+```
+
+该恢复 Plan 需要新的人工 Approval 和 fresh READY，只清理被失败 `node.add` 留下的严格绑定
+资源；清理完成后，从当前现场重新生成新的五步 `node.add` Plan。
+
+升级兼容边界：旧版本创建的四步 `node.add` Operation 仍可通过 `operation get` 读取和审计，
+但它没有 `NODE_ADD_GUEST_BASELINE` 及 `guestBaseline` 证据，不能据此宣称当前 Guest Baseline
+通过，也不能由新二进制重放。升级前尚未 Claim 的旧四步 Plan 必须废弃，并从当前现场重新
+生成五步 Plan 和新的 Approval。具体地，`plan get` 保持可读；`plan validate` 和 Preflight
+返回 `UPMCTL_PLAN_CONTRACT_STALE`，Approval、Claim 和 Apply 均被阻断。不得手改旧 Plan 的
+workflow 或摘要来“升级”它。
 
 `PARTIAL` 或 `INTERRUPTED` 绝不是成功。不要重复 Apply、不要直接运行 Vagrant/virsh/kubectl。普通Worker lifecycle、node和environment Operation会保留现场且不支持 `operation resume`；固定 cluster start/stop/restart 只有在 durable step receipt、fresh identity/topology observation和同一环境fencing都成立时才可通过 action-specific `operation resume`继续，未知回执、漂移或不完整观察必须停止，不得猜测、重放或自动补偿任一步骤。`operation cancel`只在第一个 `STEP_RUNNING` 前可用；Skill 不得自动调用cancel/resume。
 

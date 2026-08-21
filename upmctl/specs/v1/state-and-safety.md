@@ -6,10 +6,10 @@
 | --- | --- | --- |
 | R0 | discover/status/inspect/verify/report | 不需要 |
 | R1 | 启动已停止的普通Worker VM | 人工批准 |
-| R2 | `k8s-1`/`k8s-2` start、Worker stop/restart、node add、Addon install | 人工批准 |
-| R3 | cluster stop/restart/destroy、node remove、Bridge、磁盘初始化、`k8s-2` stop/restart | 明确人工批准 |
+| R2 | `k8s-1`/`k8s-2` start、Worker stop/restart、node remove/recovery、Addon install | 人工批准 |
+| R3 | cluster deploy/start/stop/restart/destroy、node add（含可选数据盘初始化）、Bridge、`k8s-2` stop/restart | 明确人工批准 |
 
-> 当前源代码交付阶段为M1 environment lifecycle：受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定拓扑R3 cluster deploy/start/stop/restart/destroy、尾部Worker R2 node add/remove已可在本地人类TTY Approval、fresh Preflight和Apply门禁后执行固定workflow；`verify`/`report`为只读能力。`k8s-1`始终拒绝单节点lifecycle，R3 `k8s-2`单节点和非allowlist目标仍不能进入执行；固定cluster start/stop/restart支持按durable step receipt和fresh identity/topology observation执行action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。真实破坏性E2E与正式Release证据仍待完成。下列Phase 2小节保留为历史演进记录；若与Phase 3a/3c及`cli-contract.md`冲突，以后者为准。
+> 当前源代码交付阶段为M1 environment lifecycle：受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`/`vm.restart`、固定拓扑R3 cluster deploy/start/stop/restart/destroy、尾部Worker R3 node add和R2 node remove已可在本地人类TTY Approval、fresh Preflight和Apply门禁后执行固定workflow；`verify`/`report`为只读能力。R3 node.add只允许固定命名Guest provisioner；配置要求VG时先持久化受管QEMU by-id allowlist的mutation前证据，禁止扫描其他磁盘或force/wipe。`k8s-1`始终拒绝单节点lifecycle，R3 `k8s-2`单节点和非allowlist目标仍不能进入执行；固定cluster start/stop/restart支持按durable step receipt和fresh identity/topology observation执行action-specific resume，普通Worker lifecycle、node和environment Operation不支持resume。真实破坏性E2E与正式Release证据仍待完成。下列Phase 2小节保留为历史演进记录；若与Phase 3a/3c及`cli-contract.md`冲突，以后者为准。
 
 从Phase 2b2a开始，所有会改变目标环境的R1、R2、R3 Plan均必须由人类批准。不存在“低风险自动批准”；Skill、MCP、后台进程和非交互调用都不能创建或撤销审批。
 
@@ -284,7 +284,7 @@ recovery fencing的`RECOVERY`观察，禁止`STEP_RUNNING`和`COMMAND_COMPLETED`
 
 ## Phase 3a：普通Worker lifecycle执行边界
 
-Phase 3a仅允许受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`和`vm.restart`进入单VM执行；Phase 3c及后续environment mutation阶段还允许固定拓扑R3 cluster deploy/start/stop/restart/destroy和尾部Worker R2 node add/remove。各Plan分别绑定inventory、disruption或拓扑、VM UUID、Node UID/InternalIP、boot ID和初始状态；本地人类TTY Approval与fresh Preflight均为必经门槛。`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`单节点和非精确allowlist目标保留只读Plan/`UPMCTL_PLAN_ONLY_CAPABILITY`边界。
+Phase 3a仅允许受管libvirt普通Worker `k8s-3..k8s-8`的R2 `vm.stop`和`vm.restart`进入单VM执行；Phase 3c及后续environment mutation阶段还允许固定拓扑R3 cluster deploy/start/stop/restart/destroy、尾部Worker R3 node add和R2 node remove。各Plan分别绑定inventory、disruption或拓扑、VM UUID、Node UID/InternalIP、boot ID和初始状态；本地人类TTY Approval与fresh Preflight均为必经门槛。`k8s-1`单节点lifecycle始终拒绝，R3 `k8s-2`单节点和非精确allowlist目标保留只读Plan/`UPMCTL_PLAN_ONLY_CAPABILITY`边界。
 
 Apply在Environment锁内重新验证所有绑定，先持久化Operation intent、Claim、Claim receipt、pre-execution observation和每个`STEP_RUNNING`，再执行唯一固定workflow：stop为`cordon -> drain -> halt`；restart在前三步完整后追加`start -> health/new boot ID verification -> uncordon`。每步均需命令receipt和fresh postcondition才能`STEP_COMPLETED`。stop成功后保持cordon；restart只在同UUID、同Node UID/InternalIP、新boot ID、Node Ready、CNI和关键DaemonSet健康的journal证据完整时uncordon。
 

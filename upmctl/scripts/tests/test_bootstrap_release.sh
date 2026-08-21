@@ -60,6 +60,101 @@ validate_guest_clock_contract() {
 	[ "$guest_clock_contract_failed" -eq 0 ]
 }
 
+validate_guest_baseline_provisioner_contract() {
+	vagrantfile=$1
+	contract_failed=0
+	volume_group_pattern='\A[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}\z'
+
+	grep -F "unless /$volume_group_pattern/.match?(volume_group)" "$vagrantfile" >/dev/null || {
+		echo "bootstrap Vagrantfile must enforce the canonical 127-character safe VolumeGroup contract" >&2
+		contract_failed=1
+	}
+	if command -v ruby >/dev/null 2>&1; then
+		ruby -e '
+			pattern = /\A[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}\z/
+			valid = ["a" * 63, "a" * 64, "a" * 127, "+vg.data-1", "_vg.data-1"]
+			invalid = ["", "a" * 128, "-vg", ".vg"]
+			exit(valid.all? { |value| pattern.match?(value) } && invalid.none? { |value| pattern.match?(value) } ? 0 : 1)
+		' || {
+			echo "bootstrap VolumeGroup regex failed its 63/64/127/128 or leading-character boundary cases" >&2
+			contract_failed=1
+		}
+	else
+		echo "ruby is required to validate the bootstrap Vagrantfile VolumeGroup contract" >&2
+		contract_failed=1
+	fi
+
+	for provisioner in \
+		upmctl-rocky-network \
+		upmctl-safe-storage-vg \
+		upmctl-disable-swap \
+		upmctl-disable-firewalld \
+		upmctl-set-rtc-utc \
+		upmctl-set-timezone; do
+		count=$(grep -F -c "name: \"$provisioner\"" "$vagrantfile" || true)
+		if [ "$count" -ne 1 ]; then
+			echo "bootstrap Vagrantfile must define exactly one named $provisioner provisioner" >&2
+			contract_failed=1
+		fi
+	done
+
+	storage_script="$temp/upmctl-safe-storage-vg.sh"
+	awk '
+		/name: "upmctl-safe-storage-vg"/ { named = 1; next }
+		named && /inline: <<-SHELL/ { capture = 1; next }
+		capture && /^[[:space:]]*SHELL[[:space:]]*$/ { complete = 1; exit }
+		capture { print }
+		END { if (!complete) exit 1 }
+	' "$vagrantfile" |
+		sed \
+			-e 's/#{expected_disk_count}/2/g' \
+			-e 's/#{expected_disk_size_bytes}/214748364800/g' \
+			-e 's/#{volume_group}/local_vg_dev/g' \
+			>"$storage_script" || {
+		echo "bootstrap Vagrantfile safe storage provisioner could not be extracted" >&2
+		contract_failed=1
+	}
+
+	if [ -s "$storage_script" ]; then
+		bash -n "$storage_script" || {
+			echo "bootstrap Vagrantfile safe storage provisioner is not valid bash" >&2
+			contract_failed=1
+		}
+
+		grep -F "readonly mapping_prefix='/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-'" \
+			"$storage_script" >/dev/null || {
+			echo "safe storage provisioner must use the exact libvirt stable disk mapping prefix" >&2
+			contract_failed=1
+		}
+		grep -F '(( ${#mapped_links[@]} == expected_count ))' "$storage_script" >/dev/null &&
+			grep -F '[[ -z "${seen_devices[$device]+present}" ]]' "$storage_script" >/dev/null || {
+			echo "safe storage provisioner must reject extra and duplicate stable disk mappings" >&2
+			contract_failed=1
+		}
+		grep -F 'blockdev --getsize64 "$device"' "$storage_script" >/dev/null &&
+			grep -F 'lsblk -snrpo NAME "$root_source"' "$storage_script" >/dev/null &&
+			grep -F 'mountpoints=$(lsblk -nrpo MOUNTPOINTS "$device")' "$storage_script" >/dev/null &&
+			grep -F 'wipefs --no-act --noheadings --output TYPE "$device"' "$storage_script" >/dev/null &&
+			grep -F 'pvs --readonly --noheadings -o pv_name --select "pv_name=$device"' "$storage_script" >/dev/null &&
+			grep -F 'vgs --readonly --noheadings -o vg_name --select "vg_name=$volume_group"' "$storage_script" >/dev/null || {
+			echo "safe storage provisioner is missing a required read-only safety check" >&2
+			contract_failed=1
+		}
+		grep -F 'pvcreate "${disk_devices[@]}"' "$storage_script" >/dev/null &&
+			grep -F 'vgcreate "$volume_group" "${disk_devices[@]}"' "$storage_script" >/dev/null || {
+			echo "safe storage provisioner must mutate only the exact validated disk array" >&2
+			contract_failed=1
+		}
+		if grep -E 'lsblk[[:space:]]+-d[^[:space:]]*[[:space:]]+NAME,TYPE|vgextend|pvcreate[^\n]*(--force|[[:space:]]-f([[:space:]]|$))|wipefs[^\n]*(--all|[[:space:]]-a([[:space:]]|$))' \
+			"$storage_script" >/dev/null; then
+			echo "safe storage provisioner contains a broad scan, extension, force, or wipe mutation" >&2
+			contract_failed=1
+		fi
+	fi
+
+	[ "$contract_failed" -eq 0 ]
+}
+
 bootstrap_contract_failed=0
 halt_timeout=$(
 	awk '
@@ -90,6 +185,9 @@ if [ -n "$halt_timeout" ] && {
 	bootstrap_contract_failed=1
 fi
 if ! validate_guest_clock_contract "$root/Vagrantfile"; then
+	bootstrap_contract_failed=1
+fi
+if ! validate_guest_baseline_provisioner_contract "$root/Vagrantfile"; then
 	bootstrap_contract_failed=1
 fi
 [ "$bootstrap_contract_failed" -eq 0 ] || exit 1

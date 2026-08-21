@@ -68,6 +68,9 @@ func (s *Store) Save(plan Plan) (string, error) {
 	if err := Validate(plan); err != nil {
 		return "", fmt.Errorf("validate plan before saving: %w", err)
 	}
+	if err := ValidateActionContract(plan); err != nil {
+		return "", fmt.Errorf("validate current action contract before saving: %w", err)
+	}
 
 	contents, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
@@ -343,6 +346,9 @@ func readPlanFile(path, expectedPlanID string) (Plan, error) {
 	}
 	if err := Validate(plan); err != nil {
 		return Plan{}, fmt.Errorf("validate stored plan: %w", err)
+	}
+	if err := ValidateReadableActionContract(plan); err != nil {
+		return Plan{}, fmt.Errorf("validate stored Plan action contract: %w", err)
 	}
 	return plan, nil
 }

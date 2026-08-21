@@ -30,6 +30,61 @@ func ValidateActionContract(p Plan) error {
 	}
 }
 
+// ValidateReadableActionContract limits persisted Plan inspection to the
+// contracts this binary can identify unambiguously. Current contracts remain
+// executable only through ValidateActionContract. The sole read-only
+// compatibility exception is the exact four-step node.add contract published
+// before the Guest Baseline boundary was introduced.
+func ValidateReadableActionContract(p Plan) error {
+	if err := Validate(p); err != nil {
+		return err
+	}
+	if err := ValidateActionContract(p); err == nil {
+		return nil
+	}
+	if IsHistoricalNodeAddContract(p) {
+		return nil
+	}
+	return fmt.Errorf("Plan does not match a current or supported historical action contract")
+}
+
+// IsHistoricalNodeAddContract reports whether p is the one historical Plan
+// shape retained for audit compatibility. It is deliberately exact: accepting
+// an arbitrary digest-valid workflow here would turn plan get into an
+// unbounded compatibility surface.
+func IsHistoricalNodeAddContract(p Plan) bool {
+	if err := Validate(p); err != nil {
+		return false
+	}
+	if p.Action != ActionNodeAdd || p.Disposition != DispositionActionRequired ||
+		p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) ||
+		p.RiskLevel != "R2" || p.ApprovalScope != ActionNodeAdd+":"+p.Target.Name ||
+		!digestPattern.MatchString(p.Basis.InventoryDigest) || p.Basis.DisruptionDigest != "" ||
+		p.Maintenance != nil || p.RecoveryOfOperationID != "" {
+		return false
+	}
+	wantAcceptance := []string{"AC-M1-ENV-001", "AC-M1-ENV-002", "AC-M1-ENV-003"}
+	wantSteps := make([]Step, 0, 4)
+	for index, code := range []string{"VAGRANT_UP_NO_PROVISION", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "VERIFY_NODE_ADD"} {
+		wantSteps = append(wantSteps, Step{
+			ID:             fmt.Sprintf("%s-%02d", ActionNodeAdd, index+1),
+			Code:           code,
+			Resource:       p.Target.Name,
+			Postconditions: []string{"fixed executor boundary completed and fresh postcondition was observed"},
+			AcceptanceRefs: append([]string(nil), wantAcceptance...),
+		})
+	}
+	return reflect.DeepEqual(p.AffectedResources, []string{p.Target.Name}) &&
+		reflect.DeepEqual(p.Preconditions, []string{"MANAGED_ENVIRONMENT_VALID", "CONFIG_SAFE_COMPLETE", "FIXED_LIBVIRT_TOPOLOGY", "NO_CONCURRENT_OPERATION", "PLAN_DIGESTS_UNCHANGED_AT_APPLY"}) &&
+		reflect.DeepEqual(p.Blockers, []string{}) &&
+		reflect.DeepEqual(p.RejectionConditions, []string{"CONFIG_DRIFT", "MANAGED_STATE_DRIFT", "OBSERVED_STATE_DRIFT", "TOPOLOGY_DRIFT", "UNSAFE_WORKLOAD_OR_STORAGE_STATE", "CONCURRENT_OPERATION"}) &&
+		reflect.DeepEqual(p.IrreversibleActions, []string{}) &&
+		reflect.DeepEqual(p.DataImpact, []string{"managed Vagrant/Kubespray topology changes for one tail Worker"}) &&
+		reflect.DeepEqual(p.ExpectedDisruption, []string{"managed environment topology changes"}) &&
+		reflect.DeepEqual(p.AcceptanceRefs, wantAcceptance) &&
+		reflect.DeepEqual(p.Steps, wantSteps)
+}
+
 // validateEnvironmentMutationContract is the closed M1 contract for cluster
 // provisioning/destruction and tail-worker scaling.  It intentionally keeps
 // the command sequence in the Plan model; the executor may only consume this
@@ -41,7 +96,10 @@ func validateEnvironmentMutationContract(p Plan) error {
 	if (p.Action == ActionClusterDeploy || p.Action == ActionClusterDestroy) && (p.Target.Kind != "Cluster" || p.Target.Name != "cluster" || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":cluster") {
 		return fmt.Errorf("cluster mutation target contract is invalid")
 	}
-	if (p.Action == ActionNodeAdd || p.Action == ActionNodeRemove || p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || p.RiskLevel != "R2" || p.ApprovalScope != p.Action+":"+p.Target.Name) {
+	if p.Action == ActionNodeAdd && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || p.RiskLevel != "R3" || p.ApprovalScope != p.Action+":"+p.Target.Name) {
+		return fmt.Errorf("node add target contract is invalid")
+	}
+	if (p.Action == ActionNodeRemove || p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && (p.Target.Kind != "Node" || !workerPattern.MatchString(p.Target.Name) || p.RiskLevel != "R2" || p.ApprovalScope != p.Action+":"+p.Target.Name) {
 		return fmt.Errorf("node mutation target contract is invalid")
 	}
 	if (p.Action == ActionNodeAddRecovery || p.Action == ActionNodeRemoveRecovery) && !operationIDPattern.MatchString(p.RecoveryOfOperationID) {
@@ -53,7 +111,7 @@ func validateEnvironmentMutationContract(p Plan) error {
 	wantCodes := map[string][][]string{
 		ActionClusterDeploy:      {{"VAGRANT_UP_PROVISION", "VERIFY_CLUSTER"}},
 		ActionClusterDestroy:     {{"VAGRANT_DESTROY_CLUSTER", "VERIFY_CLUSTER_ABSENT"}},
-		ActionNodeAdd:            {{"VAGRANT_UP_NO_PROVISION", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "VERIFY_NODE_ADD"}},
+		ActionNodeAdd:            {{"VAGRANT_UP_NO_PROVISION", "VAGRANT_GUEST_BASELINE", "KUBESPRAY_FACTS", "KUBESPRAY_SCALE", "VERIFY_NODE_ADD"}},
 		ActionNodeRemove:         {{"KUBECTL_DRAIN_NODE", "KUBESPRAY_REMOVE_NODE", "VAGRANT_DESTROY_NODE", "VERIFY_NODE_REMOVE"}},
 		ActionNodeAddRecovery:    {{"VAGRANT_DESTROY_NODE_RECOVERY", "VERIFY_NODE_ADD_RECOVERY"}},
 		ActionNodeRemoveRecovery: {{"RECONCILE_NODE_REMOVE_TOPOLOGY", "VERIFY_NODE_REMOVE_RECOVERY"}},

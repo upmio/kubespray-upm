@@ -41,7 +41,7 @@
 - `plan cluster deploy|destroy|start|stop|restart`、`plan node add|remove`；
 - `preflight`；
 - `approval grant/get/list/revoke`；
-- 受限普通Worker `k8s-3..k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`，以及 R3 cluster 和 R2 tail-worker node 的 `apply`、`operation get/cancel`；观察式 resume 适用于 `vm.start`和固定 cluster start/stop/restart 的 action-specific receipt-bound 恢复；其它 lifecycle Operation 不支持 resume；
+- 受限普通Worker `k8s-3..k8s-8`的R1 `vm.start`和R2 `vm.stop`/`vm.restart`，以及 R3 cluster、R3 tail-worker node.add、R2 node.remove/recovery 的 `apply`、`operation get/cancel`；观察式 resume 适用于 `vm.start`和固定 cluster start/stop/restart 的 action-specific receipt-bound 恢复；其它 lifecycle Operation 不支持 resume；
 - text、JSON、JSONL 输出和显式 `--log-file` 运行日志；
 - Release 安装、升级、回滚和卸载操作流程。
 
@@ -101,17 +101,17 @@ executionAvailable=true
 
 | 项目 | 本轮取值 |
 | --- | --- |
-| 测试主机 | `192.168.21.95` |
+| 测试主机 | `192.168.20.91` |
 | 操作系统 | Rocky Linux/RHEL 9 系列，实际版本写入证据 |
 | 架构 | `linux/amd64` |
-| 登录用户 | `root`，仅用于当前专用测试环境；凭据由带外渠道管理 |
-| 精确工作区 | `/root/kubespray-upm-current/vagrant_setup_scripts/kubespray-upm` |
+| 登录用户 | `upmops` 非 root 操作员；仅对预先批准的宿主机依赖使用最小化 `sudo` |
+| 精确工作区 | 最终 bootstrap companion 由 `upmops` 解包并拥有的绝对 workspace；每次 run 写入元数据，不复用其他 checkout |
 | Provider | libvirt，URI 预期为 `qemu:///system` |
 | VM | `k8s-1..k8s-5`，实际数量和状态以测试开始时证据为准 |
 | Kubernetes | 对应 Node 身份和 Ready 状态以绑定 kubeconfig 的实时查询为准 |
 | 安装路径 | `/usr/local/bin/upmctl` |
 | 运行日志 | `/var/log/upmctl/runtime.jsonl` 或本次证据目录中的私有日志 |
-| 证据根目录 | `/var/lib/upmctl/validation/<run-id>` |
+| 证据根目录 | `/home/upmops/upmctl-validation/<run-id>/evidence`，目录 `0700`、文件 `0600` |
 
 不得改用 `/root/mg-95node/kubespray-upm` 或其他相邻 checkout。所有环境相关命令必须显式传递上述 `--workspace`。
 

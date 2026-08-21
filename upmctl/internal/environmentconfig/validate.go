@@ -13,7 +13,7 @@ import (
 var (
 	environmentIDPattern = regexp.MustCompile(`^env-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	timeZonePattern      = regexp.MustCompile(`^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)+$`)
-	volumeGroupPattern   = regexp.MustCompile(`^[A-Za-z0-9_+.-]{1,127}$`)
+	volumeGroupPattern   = regexp.MustCompile(`^[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}$`)
 	interfacePattern     = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,15}$`)
 	poolNamePattern      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?$`)
 	secretKeyPattern     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,127}$`)

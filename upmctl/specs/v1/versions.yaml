@@ -1,9 +1,9 @@
-spec_version: 1.1.0
+spec_version: 1.1.1
 api_version: upmctl.upm.io/v1alpha1
 product_status: m1-release-candidate
 
 api_compatibility:
-  current_phase: M1 complete (canonical human-TTY destructive release gate PASS; formal publication remains artifact-gated)
+  current_phase: M1 source complete; v0.1.2 five-step node.add candidate requires matching-scope human-TTY destructive E2E before release PASS
   v1_frozen: false
   rc_extension_exception: true
   exception_scope:
@@ -14,6 +14,8 @@ api_compatibility:
     - durable_operation_and_single_use_claim_semantics_added
     - operation_baseline_recovery_fencing_cancel_and_observation_resume_added
     - phase3a_r2_worker_vm_stop_restart_apply_operation_semantics_added
+    - node_add_guest_baseline_step_command_kind_and_structured_observation_added
+    - legacy_four_step_node_add_artifacts_readable_but_not_currently_executable
   forbidden_under_exception:
     - remove_existing_field
     - rename_existing_field

@@ -151,13 +151,34 @@ func ValidateIntegrity(o Operation) error {
 	return nil
 }
 
+// ValidateCurrentContract is the creation/publication gate for new Operation
+// intents. ValidateIntegrity deliberately remains backward compatible so old
+// four-step node.add Operations stay readable, while this function prevents a
+// current binary from creating or publishing one without Guest Baseline.
+func ValidateCurrentContract(o Operation) error {
+	if o.Action == ActionNodeAdd && (len(o.Workflow) != 5 || o.Workflow[1].StepCode != StepCodeNodeAddGuestBaseline || o.Workflow[1].CommandKind != CommandVagrantGuestBaseline) {
+		return fmt.Errorf("node.add Operation uses a stale workflow contract; generate a new Plan")
+	}
+	return ValidateIntegrity(o)
+}
+
 func validateEnvironmentOperationIntegrity(o Operation) error {
 	if o.Target.Kind == "Cluster" {
 		if o.Target.Name != "cluster" || o.Target.Role != "cluster" || o.RiskLevel != RiskR3 || o.Scope != o.Action+":cluster" {
 			return fmt.Errorf("environment cluster target or scope is invalid")
 		}
 	} else if o.Target.Kind == "Node" {
-		if !workerPattern.MatchString(o.Target.Name) || o.Target.Role != "worker" || o.RiskLevel != RiskR2 || o.Scope != o.Action+":"+o.Target.Name {
+		expectedRisk := RiskR2
+		if o.Action == ActionNodeAdd {
+			// The exact historical four-step node.add intent was published as
+			// R2. The current five-step intent adds the destructive Guest
+			// Baseline storage boundary and is therefore R3. Keep both exact
+			// combinations readable, but never accept a cross-combination.
+			if len(o.Workflow) == 5 {
+				expectedRisk = RiskR3
+			}
+		}
+		if !workerPattern.MatchString(o.Target.Name) || o.Target.Role != "worker" || o.RiskLevel != expectedRisk || o.Scope != o.Action+":"+o.Target.Name {
 			return fmt.Errorf("environment node target or scope is invalid")
 		}
 		if o.Target.VagrantMachine != "" && o.Target.VagrantMachine != o.Target.Name {
@@ -458,7 +479,7 @@ func validatePayload(payload JournalPayload) error {
 		_, err := canonicalTime("payload.claimedAt", p.ClaimedAt)
 		return err
 	case StepRunning:
-		if p.Type != PayloadStepRunning || !stepIDPattern.MatchString(p.StepID) || !oneOf(p.StepCode, StepCodeVMStartNoProvision, StepCodeVMStopGraceful, StepCodeNodeCordon, StepCodeNodeDrain, StepCodeNodeUncordon, StepCodeClusterHalt, StepCodeClusterUp, StepCodeClusterProvision, StepCodeClusterDestroy, StepCodeNodeAddVM, StepCodeNodeAddFacts, StepCodeNodeAddScale, StepCodeNodeRemoveKubespray, StepCodeNodeRemoveVM, StepCodeNodeAddRecoveryVM, StepCodeNodeRemoveRecoveryTopology, StepCodeEnvironmentVerify) {
+		if p.Type != PayloadStepRunning || !stepIDPattern.MatchString(p.StepID) || !oneOf(p.StepCode, StepCodeVMStartNoProvision, StepCodeVMStopGraceful, StepCodeNodeCordon, StepCodeNodeDrain, StepCodeNodeUncordon, StepCodeClusterHalt, StepCodeClusterUp, StepCodeClusterProvision, StepCodeClusterDestroy, StepCodeNodeAddVM, StepCodeNodeAddGuestBaseline, StepCodeNodeAddFacts, StepCodeNodeAddScale, StepCodeNodeRemoveKubespray, StepCodeNodeRemoveVM, StepCodeNodeAddRecoveryVM, StepCodeNodeRemoveRecoveryTopology, StepCodeEnvironmentVerify) {
 			return fmt.Errorf("STEP_RUNNING payload is invalid")
 		}
 		_, err := canonicalTime("payload.startedAt", p.StartedAt)
@@ -497,7 +518,7 @@ func validatePayload(payload JournalPayload) error {
 		_, err := canonicalTime("payload.completedAt", p.CompletedAt)
 		return err
 	case ObservationRecorded:
-		if p.Type != PayloadObservation || !oneOf(p.Phase, "PRE_EXECUTION", "POST_EXECUTION", "RECOVERY") || !digestPattern.MatchString(p.ObservedStateDigest) {
+		if p.Type != PayloadObservation || !oneOf(p.Phase, "PRE_EXECUTION", "STORAGE_PRECONDITION", "POST_EXECUTION", "RECOVERY") || !digestPattern.MatchString(p.ObservedStateDigest) {
 			return fmt.Errorf("OBSERVATION_RECORDED payload is invalid")
 		}
 		if p.TopologyPublicationDigest != nil && (p.Phase != "POST_EXECUTION" || !digestPattern.MatchString(*p.TopologyPublicationDigest)) {
@@ -550,6 +571,18 @@ func validatePayload(payload JournalPayload) error {
 				return fmt.Errorf("target.internalIP is invalid")
 			}
 		}
+		if err := validateGuestBaselineObservation(t.GuestBaseline); err != nil {
+			return err
+		}
+		if err := validateStoragePreconditionObservation(t.StoragePrecondition); err != nil {
+			return err
+		}
+		if t.StoragePrecondition != nil && p.Phase != "STORAGE_PRECONDITION" {
+			return fmt.Errorf("target.storagePrecondition is only valid on STORAGE_PRECONDITION observation")
+		}
+		if t.StoragePrecondition != nil && p.ObservationComplete != t.StoragePrecondition.Complete {
+			return fmt.Errorf("target.storagePrecondition complete state does not match observationComplete")
+		}
 	case OperationTerminal:
 		if p.Type != PayloadOperationTerminal || !oneOf(p.Status, "SUCCEEDED", "BLOCKED", "FAILED", "PARTIAL", "INTERRUPTED", "CANCELLED") || !oneOf(p.SideEffectState, "NOT_STARTED", "STARTED", "MAY_HAVE_STARTED") || !reasonPattern.MatchString(p.ReasonCode) || strings.TrimSpace(p.Message) == "" || len(p.Message) > 1024 || len(p.Evidence) > 64 {
 			return fmt.Errorf("OPERATION_TERMINAL payload is invalid")
@@ -566,6 +599,113 @@ func validatePayload(payload JournalPayload) error {
 		return fmt.Errorf("unknown journal payload type %T", payload)
 	}
 	return nil
+}
+
+func validateStoragePreconditionObservation(value *StoragePreconditionObservation) error {
+	if value == nil {
+		return nil
+	}
+	if value.ExpectedCount < 1 || value.ExpectedCount > 8 || value.ExpectedSizeBytes < 1024*1024*1024 || value.ExpectedSizeBytes > 16384*1024*1024*1024 || !guestVGPattern.MatchString(value.ExpectedVolumeGroup) || value.MatchedStableIDCount < 0 || value.MatchedStableIDCount > 64 || len(value.Devices) > 8 || len(value.Findings) > 16 {
+		return fmt.Errorf("target.storagePrecondition evidence is invalid")
+	}
+	seenIDs, seenDevices, seenFindings := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
+	for _, device := range value.Devices {
+		if !storageStableIDPattern.MatchString(device.StableID) || (device.Device != "" && !storageDevicePattern.MatchString(device.Device)) || device.SizeBytes < 0 || (device.ExistingVG != "" && !guestVGPattern.MatchString(device.ExistingVG)) {
+			return fmt.Errorf("target.storagePrecondition device is invalid")
+		}
+		if _, duplicate := seenIDs[device.StableID]; duplicate {
+			return fmt.Errorf("target.storagePrecondition stable ID is duplicated")
+		}
+		seenIDs[device.StableID] = struct{}{}
+		if device.Device != "" {
+			if _, duplicate := seenDevices[device.Device]; duplicate {
+				return fmt.Errorf("target.storagePrecondition device mapping is duplicated")
+			}
+			seenDevices[device.Device] = struct{}{}
+		}
+	}
+	for _, finding := range value.Findings {
+		if !storageFindingPattern.MatchString(finding) {
+			return fmt.Errorf("target.storagePrecondition finding is invalid")
+		}
+		if _, duplicate := seenFindings[finding]; duplicate {
+			return fmt.Errorf("target.storagePrecondition finding is duplicated")
+		}
+		seenFindings[finding] = struct{}{}
+	}
+	if value.Complete && (value.ExpectedCount != len(value.Devices) || value.MatchedStableIDCount != value.ExpectedCount || value.TargetVolumeGroupExists || len(value.Findings) != 0) {
+		return fmt.Errorf("target.storagePrecondition complete evidence is inconsistent")
+	}
+	if value.Complete {
+		for index, device := range value.Devices {
+			wantID := fmt.Sprintf("/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-%d", index)
+			if device.StableID != wantID || device.Device == "" || device.SizeBytes != value.ExpectedSizeBytes || device.RootDevice || device.Mounted || device.HasSignature || device.ExistingPV || device.ExistingVG != "" {
+				return fmt.Errorf("target.storagePrecondition complete device evidence is inconsistent")
+			}
+		}
+	}
+	return nil
+}
+
+func validateGuestBaselineObservation(value *GuestBaselineObservation) error {
+	if value == nil {
+		return nil
+	}
+	if !guestTimeZonePattern.MatchString(value.ExpectedTimeZone) || !guestObservedTimeZonePattern.MatchString(value.TimeZone) || !oneOf(value.LocalRTC, "yes", "no") {
+		return fmt.Errorf("target.guestBaseline clock evidence is invalid")
+	}
+	if len(value.ObservedVolumeGroups) > 32 || len(value.Findings) > 16 {
+		return fmt.Errorf("target.guestBaseline evidence exceeds bounded limits")
+	}
+	seenGroups := map[string]struct{}{}
+	for _, group := range value.ObservedVolumeGroups {
+		if !guestVGPattern.MatchString(group) {
+			return fmt.Errorf("target.guestBaseline observed volume group is invalid")
+		}
+		if _, duplicate := seenGroups[group]; duplicate {
+			return fmt.Errorf("target.guestBaseline observed volume group is duplicated")
+		}
+		seenGroups[group] = struct{}{}
+	}
+	seenFindings := map[string]struct{}{}
+	for _, finding := range value.Findings {
+		if !guestFindingPattern.MatchString(finding) {
+			return fmt.Errorf("target.guestBaseline finding is invalid")
+		}
+		if _, duplicate := seenFindings[finding]; duplicate {
+			return fmt.Errorf("target.guestBaseline finding is duplicated")
+		}
+		seenFindings[finding] = struct{}{}
+	}
+	if value.VolumeGroupRequired {
+		if value.ExpectedVolumeGroup == nil || !guestVGPattern.MatchString(*value.ExpectedVolumeGroup) {
+			return fmt.Errorf("target.guestBaseline expected volume group is required and invalid")
+		}
+	} else if value.ExpectedVolumeGroup != nil {
+		return fmt.Errorf("target.guestBaseline expected volume group is only valid when required")
+	}
+	if value.Complete && !guestBaselineComplete(value) {
+		return fmt.Errorf("target.guestBaseline complete evidence is inconsistent")
+	}
+	return nil
+}
+
+func guestBaselineComplete(value *GuestBaselineObservation) bool {
+	if value == nil || !value.Complete || value.ExpectedTimeZone != value.TimeZone || value.LocalRTC != "no" || !value.NTP || !value.NTPSynchronized || !value.ChronydActive || !value.ChronydEnabled || !value.SwapDisabled || !value.FirewalldInactive || !value.VolumeGroupReady || len(value.Findings) != 0 {
+		return false
+	}
+	if !value.VolumeGroupRequired {
+		return value.ExpectedVolumeGroup == nil
+	}
+	if value.ExpectedVolumeGroup == nil {
+		return false
+	}
+	for _, group := range value.ObservedVolumeGroups {
+		if group == *value.ExpectedVolumeGroup {
+			return true
+		}
+	}
+	return false
 }
 
 // validateFailureSummary keeps the journal's diagnostic field deliberately
@@ -687,8 +827,11 @@ func validateEnvironmentWorkflow(action string, workflow []WorkflowStep) error {
 	want := map[string][][]struct{ code, command, resource string }{
 		ActionClusterDeploy:  {{{StepCodeClusterProvision, CommandVagrantProvision, "cluster"}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, "cluster"}}},
 		ActionClusterDestroy: {{{StepCodeClusterDestroy, CommandVagrantDestroy, "cluster"}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, "cluster"}}},
-		ActionNodeAdd:        {{{StepCodeNodeAddVM, CommandVagrantStart, ""}, {StepCodeNodeAddFacts, CommandKubesprayFacts, ""}, {StepCodeNodeAddScale, CommandKubesprayScale, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}}},
-		ActionNodeRemove:     {{{StepCodeNodeDrain, CommandKubectlDrain, ""}, {StepCodeNodeRemoveKubespray, CommandKubesprayRemoveNode, ""}, {StepCodeNodeRemoveVM, CommandVagrantDestroy, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}}},
+		ActionNodeAdd: {
+			{{StepCodeNodeAddVM, CommandVagrantStart, ""}, {StepCodeNodeAddGuestBaseline, CommandVagrantGuestBaseline, ""}, {StepCodeNodeAddFacts, CommandKubesprayFacts, ""}, {StepCodeNodeAddScale, CommandKubesprayScale, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}},
+			{{StepCodeNodeAddVM, CommandVagrantStart, ""}, {StepCodeNodeAddFacts, CommandKubesprayFacts, ""}, {StepCodeNodeAddScale, CommandKubesprayScale, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}},
+		},
+		ActionNodeRemove: {{{StepCodeNodeDrain, CommandKubectlDrain, ""}, {StepCodeNodeRemoveKubespray, CommandKubesprayRemoveNode, ""}, {StepCodeNodeRemoveVM, CommandVagrantDestroy, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}}},
 		ActionNodeAddRecovery: {
 			{{StepCodeNodeAddRecoveryVM, CommandVagrantDestroy, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}},
 			{{StepCodeNodeRemoveKubespray, CommandKubesprayRemoveNode, ""}, {StepCodeNodeAddRecoveryVM, CommandVagrantDestroy, ""}, {StepCodeEnvironmentVerify, CommandEnvironmentVerify, ""}},
