@@ -54,10 +54,17 @@ mkdir -p "$stage"
 
 (
 	cd "$project_dir"
-	CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
-		-trimpath -buildvcs=false \
-		-ldflags "-s -w -X $buildinfo_package.Version=$version -X $buildinfo_package.GitCommit=$commit -X $buildinfo_package.BuildDate=$build_date" \
-		-o "$stage/upmctl" ./cmd/upmctl
+	if [ "$goarch" = amd64 ]; then
+		CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOAMD64=v1 go build \
+			-trimpath -buildvcs=false \
+			-ldflags "-s -w -X $buildinfo_package.Version=$version -X $buildinfo_package.GitCommit=$commit -X $buildinfo_package.BuildDate=$build_date" \
+			-o "$stage/upmctl" ./cmd/upmctl
+	else
+		CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+			-trimpath -buildvcs=false \
+			-ldflags "-s -w -X $buildinfo_package.Version=$version -X $buildinfo_package.GitCommit=$commit -X $buildinfo_package.BuildDate=$build_date" \
+			-o "$stage/upmctl" ./cmd/upmctl
+	fi
 )
 
 cp "$project_dir/README.md" "$stage/README.md"

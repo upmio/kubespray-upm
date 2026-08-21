@@ -14,7 +14,9 @@ CI artifact 保留期。
 
 1. `upmctl/.go-version` 和 `upmctl/go.mod` 的 `toolchain` 固定发布工具链为 Go `1.26.5`。
    所有 CI Job 先运行 `scripts/check-go-toolchain.sh`，`make release` 也强制执行同一门禁；
-   `go 1.24.0` 仍表示最低语言/模块兼容版本。
+   `go 1.24.0` 仍表示最低语言/模块兼容版本。所有名为 `linux_amd64` 的正式制品和测试
+   二进制同时固定 `GOAMD64=v1`，不得继承构建主机的微架构级别；该文件名因此始终表示
+   Go 支持的通用 amd64 基线，而不是仅适用于 Runner CPU 的 v2/v3/v4 变体。
 2. `release-candidate` 生成并验证三个upmctl平台archive，以及一个Linux amd64
    `kubespray-upm-bootstrap_<version>_linux_amd64.tar.gz` companion archive；后者把宿主机
    bootstrap脚本、Vagrantfile、网络模板、运维文档和回归入口作为正式资产交付。仅匹配
@@ -34,8 +36,8 @@ CI artifact 保留期。
 
 ## 后果
 
-- 同一源码、版本、commit、构建时间和 Go 工具链会得到可复现的发布输入；升级工具链必须显式
-  修改 `.go-version`、`go.mod`、文档并重新验证。
+- 同一源码、版本、commit、构建时间、Go 工具链和目标平台会得到可复现的发布输入；升级工具链
+  或 amd64 微架构基线必须显式修改 `.go-version`、`go.mod`、构建脚本、文档并重新验证。
 - GitLab 项目必须允许 Job Token 写入 Package Registry，并保护 `upmctl-v*` Tag。
 - 已有 v0.1.0 的手工资产保持不变；后续 Tag 自动拥有长期资产链接。
 - bootstrap companion 与upmctl平台包绑定同一版本和commit，但只声明Linux amd64

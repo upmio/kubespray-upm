@@ -66,6 +66,7 @@ test-release-gate-docs:
 
 test-release-packaging:
 	./scripts/tests/test_build_metadata.sh
+	./scripts/tests/test_release_amd64_baseline.sh
 	./scripts/tests/test_test_candidate_partition.sh
 	./scripts/tests/test_bootstrap_release.sh
 	./scripts/tests/test_release_smoke_companion.sh
@@ -88,14 +89,14 @@ build:
 
 build-linux-amd64:
 	mkdir -p $$(dirname $(BINARY))
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GO_BUILD_FLAGS) -o $(BINARY)-linux-amd64 ./cmd/upmctl
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build $(GO_BUILD_FLAGS) -o $(BINARY)-linux-amd64 ./cmd/upmctl
 
 # Test candidate only: the upmctl_test build tag compiles the explicit,
 # environment-gated non-interactive Approval path. It is not part of release
 # archives and must never replace the normal binary in production.
 build-linux-amd64-test:
 	mkdir -p $$(dirname $(BINARY))
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags upmctl_test $(GO_BUILD_FLAGS) -o $(BINARY)-linux-amd64-test ./cmd/upmctl
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -tags upmctl_test $(GO_BUILD_FLAGS) -o $(BINARY)-linux-amd64-test ./cmd/upmctl
 
 # Build release archives through a recursive target so dist is cleaned exactly
 # once before the platform targets are allowed to run in parallel.
