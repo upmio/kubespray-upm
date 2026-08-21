@@ -49,7 +49,6 @@ func podListJSON() string {
 	return `{"apiVersion":"v1","kind":"PodList","items":[
 {"metadata":{"name":"cilium-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
 {"metadata":{"name":"kube-proxy-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
-{"metadata":{"name":"etcd-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-etcd"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
 {"metadata":{"name":"kube-apiserver-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-apiserver"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
 {"metadata":{"name":"kube-controller-manager-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-controller"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
 {"metadata":{"name":"kube-scheduler-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-scheduler"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
@@ -62,6 +61,10 @@ func podListJSON() string {
 
 func endpointJSON() string {
 	return `{"apiVersion":"v1","kind":"Endpoints","subsets":[{"addresses":[{"ip":"10.96.0.10"}]}]}`
+}
+
+func readyzOutput(etcdLine string) string {
+	return "[+]ping ok\n" + etcdLine + "\n[+]informer-sync ok\nreadyz check passed\n"
 }
 
 func TestCheckNodeRequiresOnlyBoundReadOnlyKubectlAndReportsHealthy(t *testing.T) {
@@ -245,11 +248,50 @@ func TestCheckNodeAcceptsHealthyRequiredStaticMirrorPodsWithoutReadyCondition(t 
 	}
 }
 
+func TestCheckNodeRequiresEtcdReadyzWhenRequested(t *testing.T) {
+	kubectl, kubeconfig := checkerFixture(t)
+	nodePods := `{"apiVersion":"v1","kind":"PodList","items":[
+{"metadata":{"name":"cilium-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"cilium"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"kube-proxy-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"kube-apiserver-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-apiserver"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-controller-manager-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-controller"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+{"metadata":{"name":"kube-scheduler-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-scheduler"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}}
+]}`
+	checkerRun := &checkerRunner{results: map[string]runner.Result{
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A --field-selector spec.nodeName=k8s-1 -o json]": {Started: true, ExitCode: 0, Stdout: nodePods},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                                {Started: true, ExitCode: 0, Stdout: readyzOutput("[-]etcd failed: reason withheld")},
+	}}
+	checker, err := New(checkerRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, checkErr := checker.CheckNode(context.Background(), NodeRequest{
+		KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Node: "k8s-1",
+		CriticalDaemonSets: []string{"cilium", "kube-proxy"},
+		RequiredStaticPods: RequiredM1StaticPodsForNode("k8s-1"),
+		RequireEtcdReadyz:  true,
+		Timeout:            time.Second,
+	})
+	if checkErr != nil {
+		t.Fatalf("CheckNode() error = %v", checkErr)
+	}
+	if result.Complete || result.NodesHealthy {
+		t.Fatalf("CheckNode() = %#v, want unhealthy etcd readyz to block", result)
+	}
+	for _, finding := range result.Findings {
+		if finding.Code == EtcdUnavailable && finding.Resource == "etcd" {
+			return
+		}
+	}
+	t.Fatalf("etcd readiness finding missing: %#v", result.Findings)
+}
+
 func TestCheckClusterReportsMissingCNIAndDNS(t *testing.T) {
 	kubectl, kubeconfig := checkerFixture(t)
 	pods := `{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"kube-proxy-k8s-1","namespace":"kube-system","ownerReferences":[{"kind":"DaemonSet","name":"kube-proxy"}]},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`
 	checkerRun := &checkerRunner{results: map[string]runner.Result{
 		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: pods},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                     {Started: true, ExitCode: 0, Stdout: readyzOutput("[+]etcd ok")},
 		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 0, Stdout: `{"subsets":[]}`},
 	}}
 	checker, _ := New(checkerRun)
@@ -276,6 +318,7 @@ func TestCheckClusterFallsBackToCorednsServiceName(t *testing.T) {
 	kubectl, kubeconfig := checkerFixture(t)
 	runnerFixture := &checkerRunner{results: map[string]runner.Result{
 		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: podListJSON()},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                     {Started: true, ExitCode: 0, Stdout: readyzOutput("[+]etcd ok")},
 		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 1},
 		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints coredns -n kube-system -o json]":  {Started: true, ExitCode: 0, Stdout: endpointJSON()},
 	}}
@@ -290,8 +333,30 @@ func TestCheckClusterFallsBackToCorednsServiceName(t *testing.T) {
 	if checkErr != nil || !result.Complete || !result.NodesHealthy || !result.DNSHealthy {
 		t.Fatalf("coredns fallback = %#v err=%v", result, checkErr)
 	}
-	if len(runnerFixture.seen) != 3 || runnerFixture.seen[2].Args[4] != "coredns" {
+	if len(runnerFixture.seen) != 4 || runnerFixture.seen[3].Args[4] != "coredns" {
 		t.Fatalf("DNS fallback commands = %#v", runnerFixture.seen)
+	}
+}
+
+func TestDecodeEtcdReadyz(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		healthy bool
+		wantErr bool
+	}{
+		{name: "healthy", output: readyzOutput("[+]etcd ok"), healthy: true},
+		{name: "unhealthy", output: readyzOutput("[-]etcd failed: reason withheld")},
+		{name: "missing etcd check", output: "[+]ping ok\nreadyz check passed\n", wantErr: true},
+		{name: "invalid bytes", output: "[+]etcd ok\x00\n", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			healthy, err := decodeEtcdReadyz(test.output)
+			if healthy != test.healthy || (err != nil) != test.wantErr {
+				t.Fatalf("decodeEtcdReadyz() healthy=%v err=%v", healthy, err)
+			}
+		})
 	}
 }
 
@@ -303,6 +368,7 @@ func TestCheckClusterAcceptsRunningStaticMirrorPodsWithoutReadyCondition(t *test
 ]}`
 	runnerFixture := &checkerRunner{results: map[string]runner.Result{
 		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: pods},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                     {Started: true, ExitCode: 0, Stdout: readyzOutput("[+]etcd ok")},
 		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 0, Stdout: endpointJSON()},
 	}}
 	checker, err := New(runnerFixture)
@@ -323,13 +389,39 @@ func TestCheckClusterAcceptsRunningStaticMirrorPodsWithoutReadyCondition(t *test
 	}
 }
 
-func TestCheckClusterRequiresControlPlaneStaticMirrorPods(t *testing.T) {
+func TestCheckClusterAcceptsHostEtcdWithoutMirrorPod(t *testing.T) {
 	kubectl, kubeconfig := checkerFixture(t)
-	missingEtcd := `{"metadata":{"name":"etcd-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-etcd"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
-`
-	pods := strings.Replace(podListJSON(), missingEtcd, "", 1)
 	runnerFixture := &checkerRunner{results: map[string]runner.Result{
-		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: pods},
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: podListJSON()},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                     {Started: true, ExitCode: 0, Stdout: readyzOutput("[+]etcd ok")},
+		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 0, Stdout: endpointJSON()},
+	}}
+	checker, err := New(runnerFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, checkErr := checker.CheckCluster(context.Background(), ClusterRequest{
+		KubectlExecutable: kubectl, Kubeconfig: kubeconfig,
+		Nodes: []string{"k8s-1", "k8s-2", "k8s-3"}, CriticalDaemonSets: []string{"cilium", "kube-proxy"}, Timeout: time.Second,
+	})
+	if checkErr != nil {
+		t.Fatalf("CheckCluster() error = %v", checkErr)
+	}
+	if !result.Complete || !result.NodesHealthy {
+		t.Fatalf("CheckCluster() = %#v, want host etcd without mirror Pod to pass", result)
+	}
+	for _, finding := range result.Findings {
+		if finding.Code == StaticPodMissing && finding.Resource == "etcd" {
+			t.Fatalf("host etcd was incorrectly required as a mirror Pod: %#v", result.Findings)
+		}
+	}
+}
+
+func TestCheckClusterRejectsUnhealthyEtcdReadyz(t *testing.T) {
+	kubectl, kubeconfig := checkerFixture(t)
+	runnerFixture := &checkerRunner{results: map[string]runner.Result{
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: podListJSON()},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                     {Started: true, ExitCode: 0, Stdout: readyzOutput("[-]etcd failed: reason withheld")},
 		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 0, Stdout: endpointJSON()},
 	}}
 	checker, err := New(runnerFixture)
@@ -344,14 +436,46 @@ func TestCheckClusterRequiresControlPlaneStaticMirrorPods(t *testing.T) {
 		t.Fatalf("CheckCluster() error = %v", checkErr)
 	}
 	if result.Complete || result.NodesHealthy {
-		t.Fatalf("CheckCluster() = %#v, want missing etcd mirror Pod to block", result)
+		t.Fatalf("CheckCluster() = %#v, want unhealthy etcd readyz to block", result)
 	}
 	for _, finding := range result.Findings {
-		if finding.Code == StaticPodMissing && finding.Resource == "etcd" {
+		if finding.Code == EtcdUnavailable && finding.Resource == "etcd" {
 			return
 		}
 	}
-	t.Fatalf("missing etcd finding: %#v", result.Findings)
+	t.Fatalf("etcd readiness finding missing: %#v", result.Findings)
+}
+
+func TestCheckClusterRequiresControlPlaneStaticMirrorPods(t *testing.T) {
+	kubectl, kubeconfig := checkerFixture(t)
+	missingAPIServer := `{"metadata":{"name":"kube-apiserver-k8s-1","namespace":"kube-system","annotations":{"kubernetes.io/config.mirror":"mirror-apiserver"}},"spec":{"nodeName":"k8s-1"},"status":{"phase":"Running"}},
+`
+	pods := strings.Replace(podListJSON(), missingAPIServer, "", 1)
+	runnerFixture := &checkerRunner{results: map[string]runner.Result{
+		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: pods},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                     {Started: true, ExitCode: 0, Stdout: readyzOutput("[+]etcd ok")},
+		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 0, Stdout: endpointJSON()},
+	}}
+	checker, err := New(runnerFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, checkErr := checker.CheckCluster(context.Background(), ClusterRequest{
+		KubectlExecutable: kubectl, Kubeconfig: kubeconfig,
+		Nodes: []string{"k8s-1", "k8s-2", "k8s-3"}, CriticalDaemonSets: []string{"cilium", "kube-proxy"}, Timeout: time.Second,
+	})
+	if checkErr != nil {
+		t.Fatalf("CheckCluster() error = %v", checkErr)
+	}
+	if result.Complete || result.NodesHealthy {
+		t.Fatalf("CheckCluster() = %#v, want missing kube-apiserver mirror Pod to block", result)
+	}
+	for _, finding := range result.Findings {
+		if finding.Code == StaticPodMissing && finding.Resource == "kube-apiserver" {
+			return
+		}
+	}
+	t.Fatalf("missing kube-apiserver finding: %#v", result.Findings)
 }
 
 func TestCheckClusterRejectsOrdinaryRunningPodWithoutReadyCondition(t *testing.T) {
@@ -361,6 +485,7 @@ func TestCheckClusterRejectsOrdinaryRunningPodWithoutReadyCondition(t *testing.T
 ]}`
 	runnerFixture := &checkerRunner{results: map[string]runner.Result{
 		kubectl + " [--kubeconfig " + kubeconfig + " get pods -A -o json]":                           {Started: true, ExitCode: 0, Stdout: pods},
+		kubectl + " [--kubeconfig " + kubeconfig + " get --raw=/readyz?verbose]":                     {Started: true, ExitCode: 0, Stdout: readyzOutput("[+]etcd ok")},
 		kubectl + " [--kubeconfig " + kubeconfig + " get endpoints kube-dns -n kube-system -o json]": {Started: true, ExitCode: 0, Stdout: endpointJSON()},
 	}}
 	checker, err := New(runnerFixture)
@@ -400,6 +525,12 @@ func TestCheckClusterFailsClosedOnCommandFailureAndOutputLimit(t *testing.T) {
 	result, err = checker.CheckCluster(context.Background(), ClusterRequest{KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Nodes: []string{"k8s-1", "k8s-2", "k8s-3"}, CriticalDaemonSets: []string{"cilium"}, Timeout: time.Second})
 	if !errors.Is(err, ErrOutputLimitExceeded) || len(result.Findings) != 1 || result.Findings[0].Code != PodQueryFailed {
 		t.Fatalf("output limit = %#v err=%v", result, err)
+	}
+	checkerRun.results[kubectl+" [--kubeconfig "+kubeconfig+" get pods -A -o json]"] = runner.Result{Started: true, ExitCode: 0, Stdout: podListJSON()}
+	checkerRun.results[kubectl+" [--kubeconfig "+kubeconfig+" get --raw=/readyz?verbose]"] = runner.Result{Started: true, ExitCode: 1}
+	result, err = checker.CheckCluster(context.Background(), ClusterRequest{KubectlExecutable: kubectl, Kubeconfig: kubeconfig, Nodes: []string{"k8s-1", "k8s-2", "k8s-3"}, CriticalDaemonSets: []string{"cilium"}, Timeout: time.Second})
+	if !errors.Is(err, ErrQueryFailed) || len(result.Findings) != 1 || result.Findings[0].Code != EtcdQueryFailed {
+		t.Fatalf("etcd query failure = %#v err=%v", result, err)
 	}
 }
 

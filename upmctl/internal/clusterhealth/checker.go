@@ -27,6 +27,7 @@ const (
 	MaxTimeout                = 10 * time.Minute
 	NodeQueryFailed           = "CLUSTER_HEALTH_NODE_QUERY_FAILED"
 	PodQueryFailed            = "CLUSTER_HEALTH_POD_QUERY_FAILED"
+	EtcdQueryFailed           = "CLUSTER_HEALTH_ETCD_QUERY_FAILED"
 	EndpointQueryFailed       = "CLUSTER_HEALTH_DNS_QUERY_FAILED"
 	InvalidResponse           = "CLUSTER_HEALTH_RESPONSE_INVALID"
 	OutputLimitExceeded       = "CLUSTER_HEALTH_OUTPUT_LIMIT_EXCEEDED"
@@ -38,6 +39,7 @@ const (
 	StaticPodMissing          = "CLUSTER_HEALTH_STATIC_POD_MISSING"
 	StaticPodNotReady         = "CLUSTER_HEALTH_STATIC_POD_NOT_READY"
 	PodNotHealthy             = "CLUSTER_HEALTH_POD_NOT_HEALTHY"
+	EtcdUnavailable           = "CLUSTER_HEALTH_ETCD_UNAVAILABLE"
 	DNSUnavailable            = "CLUSTER_HEALTH_DNS_ENDPOINT_UNAVAILABLE"
 	UnexpectedPod             = "CLUSTER_HEALTH_UNEXPECTED_POD_NODE"
 )
@@ -84,6 +86,7 @@ type NodeRequest struct {
 	Node               string
 	CriticalDaemonSets []string
 	RequiredStaticPods []string
+	RequireEtcdReadyz  bool
 	Timeout            time.Duration
 }
 
@@ -132,6 +135,23 @@ func (c *Checker) CheckNode(ctx context.Context, request NodeRequest) (Result, e
 		return result, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
 	result = evaluateNode(request.Node, request.CriticalDaemonSets, request.RequiredStaticPods, pods)
+	if request.RequireEtcdReadyz {
+		etcd, finding, readyzErr := c.etcdReadyz(ctx, request.KubectlExecutable, request.Kubeconfig, request.Timeout)
+		if finding.Code != "" {
+			result.Findings = append(result.Findings, finding)
+		}
+		if !etcd {
+			result.NodesHealthy = false
+			result.Complete = false
+		}
+		if readyzErr != nil {
+			return result, readyzErr
+		}
+		if !etcd {
+			result.Findings = append(result.Findings, Finding{Code: EtcdUnavailable, Severity: "error", Resource: "etcd", Message: "Kubernetes API etcd readiness check did not pass"})
+		}
+		sortFindings(result.Findings)
+	}
 	return result, nil
 }
 
@@ -169,6 +189,13 @@ func (c *Checker) CheckCluster(ctx context.Context, request ClusterRequest) (Res
 		result.Findings = append(result.Findings, Finding{Code: InvalidResponse, Severity: "error", Message: "Kubernetes cluster Pod response could not be parsed"})
 		return result, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
+	etcd, finding, err := c.etcdReadyz(ctx, request.KubectlExecutable, request.Kubeconfig, request.Timeout)
+	if finding.Code != "" {
+		result.Findings = append(result.Findings, finding)
+	}
+	if err != nil {
+		return result, err
+	}
 	endpointOutput, dnsService, err := c.queryDNSEndpoints(ctx, request.KubectlExecutable, request.Kubeconfig, request.Timeout)
 	if err != nil {
 		result.Findings = append(result.Findings, Finding{Code: EndpointQueryFailed, Severity: "error", Resource: strings.Join(dnsServiceNames, ","), Message: "kube-dns/coredns endpoint query failed"})
@@ -179,8 +206,20 @@ func (c *Checker) CheckCluster(ctx context.Context, request ClusterRequest) (Res
 		result.Findings = append(result.Findings, Finding{Code: InvalidResponse, Severity: "error", Resource: dnsService, Message: dnsService + " endpoint response could not be parsed"})
 		return result, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
-	result = evaluateCluster(request.Nodes, request.CriticalDaemonSets, pods, endpoints, dnsService)
+	result = evaluateCluster(request.Nodes, request.CriticalDaemonSets, pods, etcd, endpoints, dnsService)
 	return result, nil
+}
+
+func (c *Checker) etcdReadyz(ctx context.Context, executable, kubeconfig string, timeout time.Duration) (bool, Finding, error) {
+	output, err := c.query(ctx, executable, kubeconfig, []string{"get", "--raw=/readyz?verbose"}, timeout)
+	if err != nil {
+		return false, Finding{Code: EtcdQueryFailed, Severity: "error", Resource: "etcd", Message: "Kubernetes API etcd readiness query failed"}, err
+	}
+	healthy, err := decodeEtcdReadyz(output)
+	if err != nil {
+		return false, Finding{Code: InvalidResponse, Severity: "error", Resource: "etcd", Message: "Kubernetes API etcd readiness response could not be parsed"}, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
+	}
+	return healthy, Finding{}, nil
 }
 
 func (c *Checker) queryDNSEndpoints(ctx context.Context, executable, kubeconfig string, timeout time.Duration) (string, string, error) {
@@ -278,11 +317,14 @@ func validateStaticPods(values []string) error {
 	return nil
 }
 
-func requiredStaticPodsForNode(node string) []string {
+// RequiredM1StaticPodsForNode returns the control-plane mirror Pods expected
+// by the fixed M1 topology. The supported bootstrap deploys etcd as a host
+// service, so its live health is verified through the API readyz etcd check.
+func RequiredM1StaticPodsForNode(node string) []string {
 	if node != "k8s-1" {
 		return nil
 	}
-	return []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}
+	return []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"}
 }
 
 type podList struct {
@@ -347,6 +389,26 @@ func decodeEndpoints(value string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func decodeEtcdReadyz(value string) (bool, error) {
+	if !utf8.ValidString(value) || strings.ContainsRune(value, '\x00') {
+		return false, ErrInvalidResponse
+	}
+	found := false
+	for _, line := range strings.Split(value, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "[+]etcd ok":
+			found = true
+		case strings.HasPrefix(line, "[-]etcd "):
+			return false, nil
+		}
+	}
+	if !found {
+		return false, ErrInvalidResponse
+	}
+	return true, nil
 }
 
 func evaluateNode(node string, required, requiredStatic []string, pods []pod) Result {
@@ -417,16 +479,20 @@ func evaluateNode(node string, required, requiredStatic []string, pods []pod) Re
 		}
 	}
 	result.Complete = result.CNIHealthy && result.CriticalDaemonSetsHealthy && result.NodesHealthy
-	sort.Slice(result.Findings, func(i, j int) bool {
-		if result.Findings[i].Code != result.Findings[j].Code {
-			return result.Findings[i].Code < result.Findings[j].Code
-		}
-		return result.Findings[i].Resource < result.Findings[j].Resource
-	})
+	sortFindings(result.Findings)
 	return result
 }
 
-func evaluateCluster(nodes, required []string, pods []pod, dns bool, dnsService string) Result {
+func sortFindings(findings []Finding) {
+	sort.Slice(findings, func(i, j int) bool {
+		if findings[i].Code != findings[j].Code {
+			return findings[i].Code < findings[j].Code
+		}
+		return findings[i].Resource < findings[j].Resource
+	})
+}
+
+func evaluateCluster(nodes, required []string, pods []pod, etcd, dns bool, dnsService string) Result {
 	result := Result{Complete: true, CNIHealthy: true, CriticalDaemonSetsHealthy: true, DNSHealthy: dns, NodesHealthy: true, Findings: []Finding{}}
 	knownNodes := make(map[string]struct{}, len(nodes))
 	for _, node := range nodes {
@@ -445,7 +511,7 @@ func evaluateCluster(nodes, required []string, pods []pod, dns bool, dnsService 
 				nodePods = append(nodePods, item)
 			}
 		}
-		nodeResult := evaluateNode(node, required, requiredStaticPodsForNode(node), nodePods)
+		nodeResult := evaluateNode(node, required, RequiredM1StaticPodsForNode(node), nodePods)
 		result.CNIHealthy = result.CNIHealthy && nodeResult.CNIHealthy
 		result.CriticalDaemonSetsHealthy = result.CriticalDaemonSetsHealthy && nodeResult.CriticalDaemonSetsHealthy
 		result.NodesHealthy = result.NodesHealthy && nodeResult.NodesHealthy
@@ -467,6 +533,10 @@ func evaluateCluster(nodes, required []string, pods []pod, dns bool, dnsService 
 			result.Findings = append(result.Findings, Finding{Code: PodNotHealthy, Severity: "error", Resource: item.Metadata.Namespace + "/" + item.Metadata.Name, Message: "cluster Pod is not in a healthy phase"})
 		}
 	}
+	if !etcd {
+		result.NodesHealthy = false
+		result.Findings = append(result.Findings, Finding{Code: EtcdUnavailable, Severity: "error", Resource: "etcd", Message: "Kubernetes API etcd readiness check did not pass"})
+	}
 	if !dns {
 		if dnsService == "" {
 			dnsService = strings.Join(dnsServiceNames, ",")
@@ -474,12 +544,7 @@ func evaluateCluster(nodes, required []string, pods []pod, dns bool, dnsService 
 		result.Findings = append(result.Findings, Finding{Code: DNSUnavailable, Severity: "error", Resource: dnsService, Message: dnsService + " has no ready endpoint"})
 	}
 	result.Complete = result.CNIHealthy && result.CriticalDaemonSetsHealthy && result.DNSHealthy && result.NodesHealthy
-	sort.Slice(result.Findings, func(i, j int) bool {
-		if result.Findings[i].Code != result.Findings[j].Code {
-			return result.Findings[i].Code < result.Findings[j].Code
-		}
-		return result.Findings[i].Resource < result.Findings[j].Resource
-	})
+	sortFindings(result.Findings)
 	return result
 }
 
