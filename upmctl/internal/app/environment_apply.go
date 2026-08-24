@@ -556,20 +556,17 @@ func environmentSourcesUsable(observed vm.List, action string) bool {
 // bindings, while every configured VM is still independently bound by the
 // current Vagrant workspace and libvirt inventory. It intentionally permits
 // no partial topology, unknown power state, missing metadata, duplicate UUID,
-// unexpected resource, or Kubernetes-source ambiguity. The fixed
+// unexpected resource, or Kubernetes-source ambiguity. Kubernetes may either
+// be unavailable or provide a complete Ready third identity witness. The fixed
 // cluster.destroy executor is the only caller that may consume this proof.
 func failedDeployResidualDestroySafe(runtime environmentRuntime) bool {
 	if runtime.Deployment.Status != "DESTROYED" || len(runtime.Deployment.MachineIDs) != 0 {
 		return false
 	}
 	observed := runtime.Observed
-	if observed.Sources.Vagrant != "observed" || observed.Sources.Libvirt != "observed" || observed.Sources.KubernetesAPI != "unavailable" {
+	if observed.Sources.Vagrant != "observed" || observed.Sources.Libvirt != "observed" ||
+		(observed.Sources.KubernetesAPI != "unavailable" && observed.Sources.KubernetesAPI != "reachable") {
 		return false
-	}
-	for _, finding := range observed.Findings {
-		if !finding.IndicatesKubernetesAPIUnavailable() {
-			return false
-		}
 	}
 	expected := runtime.Config.ExpectedNodes()
 	if len(expected) < 3 || len(expected) > 8 || len(observed.Machines) != len(expected) {
@@ -578,6 +575,19 @@ func failedDeployResidualDestroySafe(runtime environmentRuntime) bool {
 	expectedNames := make(map[string]struct{}, len(expected))
 	for _, node := range expected {
 		expectedNames[node.Name] = struct{}{}
+	}
+	for _, finding := range observed.Findings {
+		if observed.Sources.KubernetesAPI == "unavailable" {
+			if !finding.IndicatesKubernetesAPIUnavailable() {
+				return false
+			}
+			continue
+		}
+		// Per-machine identity findings are deliberately not duplicated at
+		// List level by vm.Service. A reachable Kubernetes observation must
+		// therefore have no independent list-level warning at all; the exact
+		// two permitted identity findings are proved on each machine below.
+		return false
 	}
 	seenNames := make(map[string]struct{}, len(observed.Machines))
 	seenUUIDs := make(map[string]struct{}, len(observed.Machines))
@@ -611,12 +621,21 @@ func failedDeployResidualDestroySafe(runtime environmentRuntime) bool {
 		default:
 			return false
 		}
+		machineFindingCounts := map[string]int{}
 		for _, finding := range machine.Findings {
 			if finding.Code != "MANAGED_UUID_MISSING" && finding.Code != "VM_IDENTITY_INCONSISTENT" {
 				return false
 			}
+			machineFindingCounts[finding.Code]++
 		}
-		if len(machine.Findings) != 2 {
+		if len(machine.Findings) != 2 || machineFindingCounts["MANAGED_UUID_MISSING"] != 1 || machineFindingCounts["VM_IDENTITY_INCONSISTENT"] != 1 {
+			return false
+		}
+		if observed.Sources.KubernetesAPI == "reachable" &&
+			(!machine.Kubernetes.Present || !machine.Kubernetes.Ready || machine.Kubernetes.State != "ready" ||
+				machine.Identity.KubernetesNode != machine.Name || machine.Identity.KubernetesNodeUID == "" ||
+				machine.Identity.KubernetesNodeUID != machine.Kubernetes.UID || machine.Network.InternalIP == "" ||
+				machine.Network.InternalIP != machine.Kubernetes.InternalIP) {
 			return false
 		}
 	}
@@ -1117,6 +1136,7 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 			runtime = updated
 		}
 		postPayload := environmentObservationPayloadWithHealth("POST_EXECUTION", runtime, step.Resource, complete, verificationHealth.CNIHealthy, verificationHealth.CriticalDaemonSetsHealthy, clock())
+		postPayload = normalizeClusterDeployObservation(postPayload, candidate, step, complete)
 		if guestBaseline != nil {
 			postPayload.Target.GuestBaseline = guestBaseline
 			baselineDigest, digestErr := upmdigest.Sum(struct {
@@ -1893,6 +1913,26 @@ func normalizeNodeRemoveAbsentObservation(payload operation.ObservationRecorded,
 	payload.Target = operation.TargetObservation{
 		Name: step.Resource, Health: "MISSING", VagrantState: "not_created", LibvirtState: "not_created",
 		SSHState: "not-applicable", KubernetesState: "missing", CNIHealthy: cni, CriticalDaemonSetsHealthy: daemons,
+	}
+	return payload
+}
+
+// normalizeClusterDeployObservation projects the already-proven expected
+// topology into the cluster-shaped journal target. During a deploy from an
+// empty or DESTROYED Managed State, each new VM is deliberately marked
+// inconsistent until finalizeEnvironmentState binds its UUID. That VM-level
+// identity status must not contradict the independent allExpectedHealthy
+// proof used to complete CLUSTER_PROVISION and ENVIRONMENT_VERIFY.
+func normalizeClusterDeployObservation(payload operation.ObservationRecorded, candidate upmplan.Plan, step operation.WorkflowStep, complete bool) operation.ObservationRecorded {
+	if !complete || candidate.Action != upmplan.ActionClusterDeploy ||
+		(step.StepCode != operation.StepCodeClusterProvision && step.StepCode != operation.StepCodeEnvironmentVerify) {
+		return payload
+	}
+	cni := payload.Target.CNIHealthy
+	daemons := payload.Target.CriticalDaemonSetsHealthy
+	payload.Target = operation.TargetObservation{
+		Name: "cluster", Health: "RUNNING_HEALTHY", VagrantState: "running", LibvirtState: "running",
+		SSHState: "reachable", KubernetesState: "ready", CNIHealthy: cni, CriticalDaemonSetsHealthy: daemons,
 	}
 	return payload
 }

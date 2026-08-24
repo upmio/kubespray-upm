@@ -122,6 +122,30 @@ func TestEnvironmentClusterDeployApplyPersistsJournalAndManagedState(t *testing.
 	}
 }
 
+func TestEnvironmentClusterDeployApplyAcceptsHealthyNewIdentitiesBeforeManagedStateBinding(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionClusterDeploy, nil)
+	empty := environmentEmptyList(fixture.workspace)
+	provisioned := environmentHealthyList(fixture.workspace, 3)
+	for index := range provisioned.Machines {
+		// A real deploy observes the new Vagrant/libvirt/Kubernetes identities
+		// before finalizeEnvironmentState can bind their UUIDs. The VM-level
+		// projection is therefore conservatively inconsistent even though the
+		// complete expected topology is running and Ready.
+		provisioned.Machines[index].Managed = false
+		provisioned.Machines[index].Health = "INCONSISTENT"
+	}
+	fixture.service.observe = sequenceObserver(t, empty, empty, empty, provisioned, provisioned, provisioned)
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-deploy-new-identities", CLIVersion: "0.1.2-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.LastCompletedStep != "environment-02" {
+		t.Fatalf("cluster deploy operation = %#v", result.Operation)
+	}
+}
+
 func TestResolveClusterDeployAnsibleExecutablePinsPyenvWorkspaceVersion(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -362,6 +386,22 @@ func TestApplyPlanClusterDestroyCleansFixedFailedDeployResidual(t *testing.T) {
 	}
 }
 
+func TestApplyPlanClusterDestroyCleansFixedFailedDeployResidualWithReachableKubernetes(t *testing.T) {
+	fixture := newFailedDeployResidualDestroyFixture(t, makeFailedDeployResidualKubernetesReachable)
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-destroy-failed-deploy-residual-ready", CLIVersion: "0.1.2-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status != "SUCCEEDED" || result.Operation.LastCompletedStep != "environment-02" {
+		t.Fatalf("recovery destroy operation = %#v", result.Operation)
+	}
+	if len(fixture.runner.calls) != 1 || !sameArgs(fixture.runner.calls[0].Args, []string{"destroy", "-f"}) {
+		t.Fatalf("recovery destroy mutation calls = %#v", fixture.runner.calls)
+	}
+}
+
 func TestPreflightPlanAllowsFixedFailedDeployResidualCleanup(t *testing.T) {
 	fixture := newFailedDeployResidualDestroyFixture(t)
 	preflight, appErr := fixture.service.PreflightPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID, fixedClock(fixture.now.Add(2*time.Minute)))
@@ -412,6 +452,20 @@ func TestApplyPlanClusterDestroyRefusesUnsafeFailedDeployResidual(t *testing.T) 
 			name: "unexpected live resource finding",
 			mutate: func(list *vm.List) {
 				list.Findings = append(list.Findings, vm.Finding{Code: "UNEXPECTED_LIBVIRT_DOMAIN", Severity: "warning", Source: "libvirt", Resource: "manual_k8s-7", Message: "outside the fixed topology"})
+			},
+		},
+		{
+			name: "reachable Kubernetes UID differs",
+			mutate: func(list *vm.List) {
+				makeFailedDeployResidualKubernetesReachable(list)
+				list.Machines[1].Kubernetes.UID = "different-node-uid"
+			},
+		},
+		{
+			name: "reachable Kubernetes identity evidence is incomplete",
+			mutate: func(list *vm.List) {
+				makeFailedDeployResidualKubernetesReachable(list)
+				list.Machines[0].Findings = list.Machines[0].Findings[:len(list.Machines[0].Findings)-1]
 			},
 		},
 	}
@@ -1848,6 +1902,20 @@ func failedDeployResidualList(workspace string, count int) vm.List {
 		}
 	}
 	return result
+}
+
+func makeFailedDeployResidualKubernetesReachable(list *vm.List) {
+	list.Sources.Kubernetes = "observed"
+	list.Sources.KubernetesAPI = "reachable"
+	list.Findings = nil
+	for index := range list.Machines {
+		machine := &list.Machines[index]
+		machine.KubernetesState = "ready"
+		machine.Kubernetes = vm.Kubernetes{
+			Present: true, Ready: true, State: "ready", UID: machine.Identity.KubernetesNodeUID,
+			InternalIP: machine.Network.InternalIP, BootID: "boot-" + machine.Name,
+		}
+	}
 }
 
 func destroyedEnvironmentList(workspace string, count int) vm.List {
