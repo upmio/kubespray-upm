@@ -23,98 +23,150 @@ policy:
     - NOT_SUPPORTED
   destructiveTestRule: "destructive=true requires humanTTY=true, requiresApproval=true, fresh preflight, and an isolated maintenance window"
 environment:
-  host: 192.168.21.95
-  workspace: /root/kubespray-upm-current/vagrant_setup_scripts/kubespray-upm
-  binary: /root/upmctl-test/bin/upmctl-v0.1.0-rc7-linux-amd64
+  host: 192.168.20.91
+  workspace: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/packages/kubespray-upm-bootstrap_0.1.2_linux_amd64/kubespray-upm
+  binary: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/packages-job1161/upmctl_0.1.2_linux_amd64/upmctl
   provider: libvirt
   topology: "k8s-1 control-plane/etcd, k8s-2 service worker, k8s-3..k8s-7 ordinary workers"
 latestRun:
-  runId: release-gate-20260806-rc7
+  runId: upmctl-v0.1.2-release-e2e-192.168.20.91-20260824
   verdict: PASS
-  binaryVersion: 0.1.0-rc7
-  binarySha256: c28d8b949ef1896f3fa761346acd2fce8933ffc38548a6296ffbbfebeadd9308
-  releaseArtifact: /root/upmctl-test/bin/upmctl-v0.1.0-rc7-linux-amd64
-  releaseArtifactSha256: c28d8b949ef1896f3fa761346acd2fce8933ffc38548a6296ffbbfebeadd9308
+  binaryVersion: 0.1.2
+  binarySha256: 160deff6ea833b775596bfb7bb9e9ffae394e43027720e51418bb40e07b1a2bf
+  releaseArtifact: upmctl_0.1.2_linux_amd64.tar.gz
+  releaseArtifactSha256: 16ac5a9e09f1a967f3a6d47d4952002e3e5869e6149a12557c0f9d3bebe997cb
   managedState: ACTIVE
-  managedStateSha256: a96bb3f30cf691a57225f5065c1177602ce648fbfa64720bdcabe38ff9a9a232
-  readOnlyReport: /root/upmctl-test/reports/release-gate-readonly-20260724T153042Z
-  hostSafeReport: /root/upmctl-test/reports/release-gate-host-safe-20260724T153820Z
+  managedStateSha256: 452ec6de4b6be789b9357cca0541beb9dba7ac25ee1c187df3c51d903a75ce7a
+  readOnlyReport: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/post-adopt-host-safe/coverage-run2
+  hostSafeReport: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/post-adopt-host-safe/delivery-run3
   realEvidence:
     releaseBinding:
-      releaseVersion: 0.1.1
-      testedSourceCommit: e0877856f278736d270e216d76bf1f6f9c76055f
-      testedBinaryVersion: 0.1.1-dev
-      testedBinarySha256: af71299f4db527070e9bef455f5bf728b327f0f9eb7ce0fb1fd15c8022b860bd
-      testRun: upmctl/doc/test-run-192.168.20.91-20260814-v0.1.1-candidate.md
+      releaseVersion: 0.1.2
+      testedArtifacts:
+        upmctlLinuxAmd64Archive:
+          archive: upmctl_0.1.2_linux_amd64.tar.gz
+          version: 0.1.2
+          sha256: 16ac5a9e09f1a967f3a6d47d4952002e3e5869e6149a12557c0f9d3bebe997cb
+          sourceCommit: 75a53fea19649e742b84542073d18ccb69898989
+        bootstrapLinuxAmd64Archive:
+          archive: kubespray-upm-bootstrap_0.1.2_linux_amd64.tar.gz
+          version: 0.1.2
+          sha256: 8e80f2bb9ae65bfb4eca18c0f3d64e24df0caeab9239a08d7c9172052737ff55
+          sourceCommit: 75a53fea19649e742b84542073d18ccb69898989
+      testRun: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       platform: linux/amd64
       validationTier: rocky9-e2e-candidate
       status: VERIFIED_REAL_E2E
-      runtimePaths:
+      releaseInputPaths:
+        - .gitlab/ci/dispatcher.yml
+        - LICENSE
         - upmctl/.go-version
+        - upmctl/Makefile
+        - upmctl/README.md
+        - upmctl/ci
+        - upmctl/cmd
+        - upmctl/docs
         - upmctl/go.mod
         - upmctl/go.sum
-        - upmctl/cmd
         - upmctl/internal
+        - upmctl/scripts
+        - upmctl/skills
         - upmctl/vendor
-    testRun: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+        - vagrant_setup_scripts
+    testRun: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
     operationIds:
-      nodeAdd: operation-800f7684cbf50600322f9f31486a7bb87980975b663878db96e38803371eb124
-      nodeRemove: operation-e1841e5a0ab8aa19bd1d26721459e595f058502763a71c9dc986623e490c20d8
-      vmStop: operation-9ed31091142790048c0d39cf5415212259db46dce3b11c284b307ccf209b4ed6
-      vmStart: operation-876cba1b713733257620047f7c3d923e2df7f143e2f2c375033970f6a96d556a
-      vmRestart: operation-a936a477781397e77d8c0cc3a889b4d216a7abcf0f64c5df97d33471bcf6ee0c
-      clusterRestart: operation-fbceca677d0ab5d33caaffa6c8f8c8c7a11702e2f78d7eac689cd0b7696f068c
-      clusterStop: operation-560c2757cea333c3b0d23f37d6977c35d43dd6cf307dd18ac1ea904d3d453d21
-      clusterStart: operation-d86f4a007d6d72d356d9702f56b124d0729cc2ee120ae7628a271078184a1f3a
-      clusterRestartHistoricalPartial: operation-f382ad785d537ce745079f1713ba386a17176dc240af3370ba89b287d9973589
+      nodeAdd: operation-19fdc74ba8fd0ed805222f68e8058ca271f2c225c10d82194bb2d377d8de14b8
+      nodeRemove: operation-c210a8fc4486ec346484992267fb6d0bc8c0956377bee36b98f0b1a8875043c1
+      vmStop: operation-eab8b72b3454635b3811333ed6af52e47626785e8cbf6e24a84dc9fd0d530329
+      vmStart: operation-3aa1fe79d923c181b0e15ce62b25782cb3243cfde045a891ca7f52ea85dffd4d
+      vmRestart: operation-c777e629c900858a3ba968ec4c08a7bd244b2b5841d3d1f3b9b7859b6126ed12
+      clusterRestart: operation-4ce7accd8ae86d212f547891a82365f0b7de857e6a15e948fc0fc6d8afaf291b
+      clusterStop: operation-a708cc173d87c542b3b965c02f4c0cbded42eb5b9e853d75943a1f4d15acc8ae
+      clusterStart: operation-5426b63883264c9e6e2d8fff6753caa5ec19b886f43207eef4c5610e0491f86f
+      clusterDestroy: operation-c971612b3257c8126694c432aea619b13b4fddd230ac2ce1795f10c3df8d97c5
+      clusterDeploy: operation-345aac2c270b8cacea4c7366c885c8ca21ee2d75d875427d9915195a4675bc3a
     planIds:
-      nodeAdd: plan-2b63240690fb6aa6b823b4b5e418f24811bcf386af672fa9f81da63329d161ff
-      nodeRemove: plan-9b040d1066122c7b4438b874ce71ad3d74cbfb99224a3de3706e85a54dacc373
-      clusterRestartPartial: plan-ed594b4d0e50e14e90e169582d9df400d9fc8ba8e246b9cd35acefb0e63254b0
-      vmStop: plan-60390d49944bd414cd4b536e91daf8f7b099ae1d47d137ffe63e85c3fdcee736
-      vmStart: plan-ff3b1d0d3ea9d50ac44d3509a3aabd48a7f1272384ec38da12897524f25fe0a4
-      vmRestart: plan-75638dc93ec19f04e7c19ee2888b27dae101b741a1bc35010b70bb0b4fb219f1
-      clusterRestart: plan-d278dc1b871c937973ae55361cfd727d4ecbc8b5a2ce339b61013404b5dc839a
-      clusterStop: plan-be8d83965ff61d003d55d4d4d73920768593919285aca1faeca01a1b226c63f1
-      clusterStart: plan-0f12f08a2b0a6ba384fce9483a21f02c10711a0f006304037bc0447da151af40
-    auditLog: /var/log/upmctl/runtime.jsonl
-    auditLogSha256: 7de8c3a144f07c7ea0a1ac0a5832e31d97ce0259de7736bdc47baf63a67f02ad
+      nodeAdd: plan-b063284dccd3e44024555a6abd66c7861f5c53dd80b3695a6033bf1f507f78a2
+      nodeRemove: plan-7babd7b39698be8188cc35b21a58f3a51f2ccedfd658e34394915fc0b31c687a
+      vmStop: plan-08288bc80f1132d8131ae5b427cf8870d637a2ff6d0608880ad96bec7b73cf98
+      vmStart: plan-5efc9873f6852bd2fa98340a9b45e6125867366c9bf3fa0ced837d3788a41b57
+      vmRestart: plan-3c1b2159a22ea0befc39adce698082f4d8424fc8e3fdb090d0e2dc04ca9ae8a0
+      clusterRestart: plan-2a3c963f49f59b7c0c1dbabc190ab9d938c61e9a049a9acb5ea578437afcb9d3
+      clusterStop: plan-8694a55be8f7387e240dda67f0167eb7f7746721e4c787449a7b7215a394309d
+      clusterStart: plan-7da329155cb34fd942891f52468c1391336836b27d02fb58adb38f6d0617668f
+      clusterDestroy: plan-48a9e677844c9df280bbaa4a47661ed9a8bdaf2fbc182c57b9d22c93d3a309df
+      clusterDeploy: plan-762931b01fedd241781264e427e08d3af05f764c629f6fe11b666923f943626c
+    publicationCheckpoints:
+      evidenceDir: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/publication-suite-job1161-75a53fea
+      evidenceManifestSha256: c00e6aeba82f58dcb2fd6c93378b0cc2adbfc8d2cad353e6a7e54456546f8ac7
+      driverLogSha256: a4fee6c9652e5ad5329e5bff0dea1309e56b6a82ddb5eb639ac3e1b36dbc7702
+      checkpoints: [PREPARED, ACTIVE_MIXED, ACTIVE_ALL_AFTER, COMMITTED_ACTIVE, COMMITTED]
+      planIds:
+        PREPARED: plan-a0b6cc5ae00bd254245826a71984fddf7207c03f475651243d5ddfd7dba1d239
+        ACTIVE_MIXED: plan-f970443b9e77590a9948af148ec2248695a06c040d438697c70fe6c4a9816f58
+        ACTIVE_ALL_AFTER: plan-67d365abd85b62e254fb3c35b59f13a4204f1d8027f770be95baccbcf7f26bfe
+        COMMITTED_ACTIVE: plan-38274262be607cd8e7c786ff8db067eaede32f1659fa029580f63c70ed5d74b0
+        COMMITTED: plan-505c0e54c28bb2ee91e0c49a9f09116ec1d79939810ffd3bbf0dc292efb96d39
+      operationIds:
+        PREPARED: operation-bc87bed822c80178f6a40bb1bf1285502e5285596e73dd9e569bec9583d6ffaf
+        ACTIVE_MIXED: operation-050288b3e30b5d16bf8952cd156db95e3142e14b68b0e0f32c153a7bab7b86ed
+        ACTIVE_ALL_AFTER: operation-a892b1b549243e5ccd9983bd2b9cc3a28076250400d20317315d6c0164c4f184
+        COMMITTED_ACTIVE: operation-50d9d5314aeb161f6308349e56830e2937b018caaca0a9f322ba83e4e21691a3
+        COMMITTED: operation-d2f70b0d80b4ddbe4c968ce4adc82e78d4de6e2b14af44644422672e6492ffcc
+      claimIds:
+        PREPARED: claim-970cb9953e459b7f52308d4de384a24a29d85ecb3ef4d8eafe92b24f36be5467
+        ACTIVE_MIXED: claim-428ac5bb115ab9fce974fd53e4a959ad9181fcd13e5a9ed92d0d3ece8551d048
+        ACTIVE_ALL_AFTER: claim-6b0ea345331b421f233f162303ac62eb05bcad1e3925096204f10a25a4127e52
+        COMMITTED_ACTIVE: claim-b1c0ef993a001b384045b1eea91f2997f497953a88e93633559d5afce1462796
+        COMMITTED: claim-260abac9a6848da6c2a1c15295cf85749ffe99e4932d6ccdea3800bf91816772
+      restorePlanIds:
+        PREPARED: plan-08a474d900b43836513b1f10d389e2205be42ef8ec64c66fb8bfebf448614bb1
+        ACTIVE_MIXED: plan-a08db102357fd8589b4f7af59e37c6f7fe8c625be1e01bd19cb86c343b05c571
+        ACTIVE_ALL_AFTER: plan-41d386b4ca63d60f61ae1fe187774d22cb54292c925642d6c52f5c8f3eb1ca08
+        COMMITTED_ACTIVE: plan-99223511ddcb2283de1af60e722463853ea892d48785bbdb32fbfd5e3456cf28
+        COMMITTED: plan-f2f4642b8f28e182f09d0c86ee166bd9571aabbf636cc73443e9ec953c8cee44
+      crashExit: 86
+      attempt: 1
+      continuation: SUCCEEDED
+      finalNodeCount: 7
+      finalVerify: VERIFIED
+      committedBlobDriftExit: 3
+      committedBlobDriftError: UPMCTL_PENDING_NODE_REMOVE_PUBLICATION_INVALID
+      captureRemediationSha256: 57ee681773fdd035e0e914ea1a79eb873335bf082a6ddf4b87edffa4edd4c394
+    auditLog: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/final-mutation-suite-job1161-75a53fea-run2/runtime.jsonl
+    auditLogSha256: 57f8023cb116fb004f6fa62bb0bc42f99b7c353e7c1af19ee7fee76badaa1b7e
     verification:
-      reportDir: /root/upmctl-test/reports/release-gate-20260806-rc7
-      verify: /root/upmctl-test/reports/release-gate-20260806-rc7/verify.json
-      verifySha256: f86e7e5bd4fae5502a8f3bcbbcb12e22907593ebd2858e17723eb94aec6379c5
-      report: /root/upmctl-test/reports/release-gate-20260806-rc7/report-generate.json
-      reportSha256: ca1fb0423dbfe97cc33d791e1fe60164c7485868a752afa5d06c6fe718af7df8
-      summary: /root/upmctl-test/reports/release-gate-20260806-rc7/summary.json
-      summarySha256: cc2885e525bfff89e1f0fd720a1c2c4fdd54ce1ef3c97d0725dc0d409487a7c5
-    remediation:
+      reportDir: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/final-mutation-suite-job1161-75a53fea-run2
+      nodeList: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/final-mutation-suite-job1161-75a53fea-run2/final-node-list.json
+      nodeListSha256: a5a18162cd87cd8d860a2d08d27572660f17032f61ec289b24c3a17fd85d5d2c
+      verify: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/final-mutation-suite-job1161-75a53fea-run2/final-verify.json
+      verifySha256: ad94fba72a47ef3826d1f1e51e63f77163e93dcc8a267bee1218b92c7d28021c
+      summary: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/final-mutation-suite-job1161-75a53fea-run2/summary.json
+      summarySha256: 2e332055cf0a3a06fc1790bafdcdefadfc34c2f87966487e713a5242609e0657
+      evidenceManifestSha256: 2bbe3ca83da17fcb6316377eb4c2cbf4756fad0458fb6f261af0ec4502c8a764
+    historicalRemediation:
       log: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/cilium-remediation-20260804.log
       logSha256: f72831d53ff8ada947959711f9c0bb0af0f765b5e7ced8a2ac8aa92de27ca0cc
       postRemediationVerify: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/verify-post-remediation.json
-    environmentMaintenance:
+    historicalEnvironmentMaintenance:
       coreDnsReportDir: /root/upmctl-test/reports/release-gate-20260806-rc7/core-dns-remediation
       coreDnsSummarySha256: 87183fa72367e1b9a8281fc0daa15ed4cc34900a25d40bbf859eee8d121d24a9
       containerdLog: /root/upmctl-test/reports/release-gate-20260806-rc7/containerd-restart-remediation.log
       containerdLogSha256: 6ae97c4202d1a97b54e020e47e89e4bd499012e2051ed77b91b3e4f2dfc7bc1c
     ciReadOnly:
-      pipelineId: 24
-      commit: 1f8d8a329422d7dc4a619694a78ea91ad8d3f26d
-      deployJobId: 182
-      cdJobId: 183
-      candidateVersion: 0.1.0-ci.7
-      candidatePlatform: linux/amd64
-      candidateSha256: 2e710da03f404c1b0f91e84a12f13a106c4b3a96162f9512e942b734bddf952b
-      deployedBinary: /var/lib/upmctl/ci/releases/1f8d8a329422d7dc4a619694a78ea91ad8d3f26d/24/upmctl
-      reportArtifact: cd-real-report-24
+      pipelineId: 123
+      commit: 75a53fea19649e742b84542073d18ccb69898989
+      cdJobId: 1149
+      cdJobName: cd-real-environment
       verdict: PASS
-      validatorExit: 0
-      snapshotObservationFailure: 0
-      snapshotComparison:
-        controlState: UNCHANGED
-        vagrant: UNCHANGED
-        libvirt: UNCHANGED
-        kubernetes: UNCHANGED
-      maintenanceBackup: /var/lib/upmctl/ci/maintenance/20260806-cd-preflight
+      scope: real-environment-read-only
+    releaseEvidenceCandidateCI:
+      pipelineId: 124
+      jobId: 1161
+      jobName: release-evidence-candidate
+      sourceCommit: 75a53fea19649e742b84542073d18ccb69898989
+      verdict: PASS
+      checksumsSha256: 3b89ce955dd2803380e4646c55dc5a75e6187a1211af50569bfb65c42f8e5eb3
     supplementalEvidence:
       v011CandidateNewHost:
         testRun: upmctl/doc/test-run-192.168.20.91-20260814-v0.1.1-candidate.md
@@ -181,15 +233,15 @@ latestRun:
     G7: VERIFIED_READ_ONLY
     G8: REFUSAL_ONLY
 latestAttempt:
-  runId: release-gate-20260806-rc7
+  runId: upmctl-v0.1.2-release-e2e-192.168.20.91-20260824
   verdict: PASS
-  testRun: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
-  binary: /root/upmctl-test/bin/upmctl-v0.1.0-rc7-linux-amd64
-  binarySha256: c28d8b949ef1896f3fa761346acd2fce8933ffc38548a6296ffbbfebeadd9308
-  operationIds: [operation-9ed31091142790048c0d39cf5415212259db46dce3b11c284b307ccf209b4ed6, operation-876cba1b713733257620047f7c3d923e2df7f143e2f2c375033970f6a96d556a, operation-a936a477781397e77d8c0cc3a889b4d216a7abcf0f64c5df97d33471bcf6ee0c, operation-560c2757cea333c3b0d23f37d6977c35d43dd6cf307dd18ac1ea904d3d453d21, operation-fbceca677d0ab5d33caaffa6c8f8c8c7a11702e2f78d7eac689cd0b7696f068c, operation-d86f4a007d6d72d356d9702f56b124d0729cc2ee120ae7628a271078184a1f3a]
+  testRun: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+  binary: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/packages-job1161/upmctl_0.1.2_linux_amd64/upmctl
+  binarySha256: 160deff6ea833b775596bfb7bb9e9ffae394e43027720e51418bb40e07b1a2bf
+  operationIds: [operation-c777e629c900858a3ba968ec4c08a7bd244b2b5841d3d1f3b9b7859b6126ed12, operation-eab8b72b3454635b3811333ed6af52e47626785e8cbf6e24a84dc9fd0d530329, operation-3aa1fe79d923c181b0e15ce62b25782cb3243cfde045a891ca7f52ea85dffd4d, operation-19fdc74ba8fd0ed805222f68e8058ca271f2c225c10d82194bb2d377d8de14b8, operation-c210a8fc4486ec346484992267fb6d0bc8c0956377bee36b98f0b1a8875043c1, operation-4ce7accd8ae86d212f547891a82365f0b7de857e6a15e948fc0fc6d8afaf291b, operation-a708cc173d87c542b3b965c02f4c0cbded42eb5b9e853d75943a1f4d15acc8ae, operation-5426b63883264c9e6e2d8fff6753caa5ec19b886f43207eef4c5610e0491f86f, operation-c971612b3257c8126694c432aea619b13b4fddd230ac2ce1795f10c3df8d97c5, operation-345aac2c270b8cacea4c7366c885c8ca21ee2d75d875427d9915195a4675bc3a]
   status: SUCCEEDED
   journalIntegrity: VALID
-  releaseImpact: "promotes G4 and G5; historical partial and interrupted attempts remain below"
+  releaseImpact: "promotes G4, G5, G6-001, G6-002, and G6-004 for the exact v0.1.2 source/artifact binding; historical attempts remain below"
 historicalAttempts:
   - runId: release-gate-20260805-rc5-cluster-start-interrupted
     verdict: NOT_RELEASE_READY
@@ -470,7 +522,8 @@ groups:
         requiresApproval: true
         expected: "every guest LocalRTC=no and Timezone=Asia/Shanghai; kubelet shutdown grace is 60s; Vagrant graceful halt is 180s; no force poweroff, boot-time 8h clock step, CreateContainerError, or reserved container name"
         evidence: [bootstrap-archive, guest-clock-state, kubelet-config, ordered-journal, vagrant-debug, libvirt-events, current-boot-journal, pod-events, verify, report]
-        status: PENDING_AUTHORIZED_E2E
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
 
   - id: G6
     name: node-scale
@@ -487,7 +540,8 @@ groups:
         requiresApproval: true
         expected: "risk R3; exact five-step no-provision → exact named Guest Baseline → facts → scale → verify; when VG creation is configured, exactly one complete pre-mutation QEMU by-id allowlist witness precedes the safe-storage provisioner and binds exact count/byte-size/VG plus clean device state; when VG creation is disabled, no storage witness is present; structured timezone/RTC/NTP/chronyd/swap/firewalld/required-VG post-evidence complete before Kubespray; node count +1; new VM/Node Ready; config/state updated"
         evidence: [plan, approval, preflight, request-ids, runtime-jsonl, operation-receipts, storage-precondition-observation, guest-baseline-observation, ordered-journal, topology-before-after, vm-identity, node-identity, cni-daemonset-health, verify, report, evidence-sha256]
-        status: PENDING_AUTHORIZED_E2E
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
         historicalEvidenceRef: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
         historicalEvidenceScope: "pre-Guest-Baseline R2 four-step node.add only; audit-readable but not current R3 acceptance evidence"
       - id: G6-002
@@ -500,7 +554,7 @@ groups:
         expected: "disruption checks; drain/remove_node.yml; then Vagrant destroy; node count -1"
         evidence: [disruption, receipts, domain-inventory, topology-before-after, verify]
         status: VERIFIED_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G6-003
         story: "越界节点、LocalPV/hostPath 不安全时阻断"
         level: HOST_SAFE_OR_FIXTURE
@@ -508,6 +562,8 @@ groups:
         destructive: false
         expected: "BLOCKED; no plan mutation or target change"
         evidence: [plan-json, blocker, snapshots]
+        status: VERIFIED_READ_ONLY
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G6-004
         story: "普通 node.remove 四文件 publication 崩溃续接"
         level: DESTRUCTIVE_FAULT_INJECTION_E2E
@@ -517,7 +573,8 @@ groups:
         requiresApproval: true
         expected: "same Claim/Operation converges local publication and journal suffix; no Vagrant/Kubespray/Ansible/kubectl mutation replay"
         evidence: [candidate-digest, plan, approval, claim, operation-journal, publication-manifest, fencing, command-audit, topology-before-after, verify]
-        status: PENDING_AUTHORIZED_E2E
+        status: VERIFIED_REAL_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
 
   - id: G7
     name: verification-delivery
