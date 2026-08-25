@@ -11,6 +11,12 @@ v012_release_note=$project_dir/docs/releases/upmctl-v0.1.2.md
 v013_release_note=$project_dir/docs/releases/upmctl-v0.1.3.md
 corrective_adr=$project_dir/specs/v1/adr/0008-v013-corrective-release-and-candidate-binding.md
 human_tty_runbook=$project_dir/docs/release-human-tty-e2e-runbook.md
+go_version_file=$project_dir/.go-version
+go_module=$project_dir/go.mod
+versions_spec=$project_dir/specs/v1/versions.yaml
+requirements_spec=$project_dir/specs/v1/requirements.md
+acceptance_spec=$project_dir/specs/v1/acceptance.md
+traceability_spec=$project_dir/specs/v1/traceability.yaml
 
 required='README.md functional-classification.md release-test-catalog.yaml source-map.md test-run-template.md'
 for file in $required; do
@@ -30,15 +36,66 @@ done
 	exit 1
 }
 
-for file in "$release_version" "$v012_release_note" "$v013_release_note" "$corrective_adr" "$human_tty_runbook"; do
+for file in "$release_version" "$v012_release_note" "$v013_release_note" "$corrective_adr" "$human_tty_runbook" \
+	"$go_version_file" "$go_module" "$versions_spec"; do
 	[ -f "$file" ] || {
 		echo "corrective-release governance document is missing: $file" >&2
 		exit 1
 	}
 done
 
+for file in "$requirements_spec" "$acceptance_spec" "$traceability_spec"; do
+	[ -f "$file" ] || {
+		echo "release toolchain governance document is missing: $file" >&2
+		exit 1
+	}
+done
+
 [ "$(tr -d '\n' < "$release_version")" = 0.1.3 ] || {
 	echo "RELEASE_VERSION must allocate v0.1.3 to the corrective release" >&2
+	exit 1
+}
+
+command -v ruby >/dev/null 2>&1 || {
+	echo "ruby is required to validate release documents" >&2
+	exit 2
+}
+
+ruby - "$go_version_file" "$go_module" "$versions_spec" "$v013_release_note" <<'RUBY'
+go_version_path, go_module_path, versions_spec_path, release_note_path = ARGV
+
+go_version_bytes = File.binread(go_version_path)
+abort ".go-version must contain exactly one numeric patch version and a trailing newline" unless
+  go_version_bytes.match?(/\A\d+\.\d+\.\d+\n\z/)
+go_version = go_version_bytes.strip
+
+module_versions = File.read(go_module_path).scan(/^toolchain go(\d+\.\d+\.\d+)$/).flatten
+abort "go.mod must contain exactly one numeric toolchain directive" unless module_versions.length == 1
+
+spec_versions = File.read(versions_spec_path)
+  .scan(/^  release_toolchain: "(\d+\.\d+\.\d+)"$/).flatten
+abort "versions.yaml must contain exactly one quoted release_toolchain" unless spec_versions.length == 1
+
+pins = [go_version, module_versions.fetch(0), spec_versions.fetch(0)]
+abort "release toolchain pins disagree: #{pins.join(', ')}" unless pins.uniq == [go_version]
+
+release_note = File.read(release_note_path)
+abort "v0.1.3 release note is missing the pinned toolchain upgrade" unless
+  release_note.include?("精确的 `#{go_version}`") && release_note.include?("`.go-version`")
+
+puts "release toolchain pins validated: go#{go_version}"
+RUBY
+
+grep -F '| UPMCTL-REL-005 | MUST |' "$requirements_spec" >/dev/null || {
+	echo "release toolchain requirement UPMCTL-REL-005 is missing" >&2
+	exit 1
+}
+grep -F '| AC-REL-005 |' "$acceptance_spec" >/dev/null || {
+	echo "release toolchain acceptance AC-REL-005 is missing" >&2
+	exit 1
+}
+grep -F '  UPMCTL-REL-005:' "$traceability_spec" >/dev/null || {
+	echo "release toolchain traceability UPMCTL-REL-005 is missing" >&2
 	exit 1
 }
 
@@ -69,11 +126,6 @@ for marker in releaseCandidateId releaseCandidateVersion releaseCandidateSourceC
 		exit 1
 	}
 done
-command -v ruby >/dev/null 2>&1 || {
-	echo "ruby is required to validate release documents" >&2
-	exit 2
-}
-
 ruby - "$doc_dir/test-run-template.md" <<'RUBY'
 require "json"
 

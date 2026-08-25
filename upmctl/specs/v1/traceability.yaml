@@ -397,6 +397,13 @@ requirements:
     implementation: [upmctl/scripts/tests/evaluate-release-gate.sh, upmctl/ci/gitlab-ci.yml, upmctl/doc/release-test-catalog.yaml, upmctl/docs/release-human-tty-e2e-runbook.md]
     tests: [upmctl/scripts/tests/test_gitlab_release_gate.sh, upmctl/scripts/tests/test-release-gate-docs.sh, upmctl/scripts/tests/test_release_evidence_commit.sh]
 
+  UPMCTL-REL-005:
+    status: implemented
+    specifications: [requirements.md, versions.yaml, acceptance.md, adr/0007-reproducible-release-pipeline.md]
+    acceptance: [AC-REL-005]
+    implementation: [upmctl/.go-version, upmctl/go.mod, upmctl/scripts/check-go-toolchain.sh, upmctl/Makefile, upmctl/ci/gitlab-ci.yml]
+    tests: [upmctl/scripts/tests/test-release-gate-docs.sh]
+
   UPMCTL-SKILL-001:
     status: verified
     specifications: [codex-skill.md]

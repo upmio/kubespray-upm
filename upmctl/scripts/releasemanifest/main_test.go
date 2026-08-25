@@ -77,14 +77,14 @@ func TestSupportFilesRejectsSymlink(t *testing.T) {
 func TestBootstrapManifestGenerateAndVerify(t *testing.T) {
 	root := t.TempDir()
 	for path, contents := range map[string]string{
-		"README.md":                    "bootstrap\n",
-		"README_libvirt.md":            "libvirt\n",
-		"Vagrantfile":                  "Vagrant.configure(\"2\") {}\n",
-		"containerd-example.yml":       "containerd: {}\n",
-		"LICENSE":                      "license\n",
-		"libvirt_kubespray_setup.sh":   "#!/bin/sh\n",
-		"tests/test_network_wizard.sh": "#!/bin/sh\n",
-		"upm_setup.sh":                 "#!/bin/sh\n",
+		"README.md":                               "bootstrap\n",
+		"README_libvirt.md":                       "libvirt\n",
+		"Vagrantfile":                             "Vagrant.configure(\"2\") {}\n",
+		"containerd-example.yml":                  "containerd: {}\n",
+		"LICENSE":                                 "license\n",
+		"libvirt_kubespray_setup.sh":              "#!/bin/sh\n",
+		"tests/test_network_wizard.sh":            "#!/bin/sh\n",
+		"upm_setup.sh":                            "#!/bin/sh\n",
 		"vagrant-config/bridge_network-config.rb": "bridge = true\n",
 		"vagrant-config/nat_network-config.rb":    "nat = true\n",
 	} {

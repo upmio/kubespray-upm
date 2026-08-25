@@ -10,7 +10,7 @@
 - 使用专用的非 root Shell Runner，标签为 `upmctl-test`，并将 `concurrent` 设置为 `1`。
 - Runner 不加入 Docker socket，不使用 privileged executor，不以 GitLab 实例管理员身份运行。
 - 普通验证 Job 只运行 Go 单测、race、vet、`fmt-check`、契约审计、交付脚本 fixture 和交叉构建；所有 Job
-  先执行 `scripts/check-go-toolchain.sh`，要求 Runner 使用仓库 `.go-version` 声明的 Go `1.26.5`；
+  先执行 `scripts/check-go-toolchain.sh`，要求 Runner 使用仓库 `.go-version` 声明的 Go `1.26.7`；
   正式 CI 同时清除仅供 fixture 使用的 `UPMCTL_VALIDATOR` override。
 - `deploy-test-artifact` 是默认分支或 Tag 上的受保护手动 Job；在正式 Tag Pipeline 中它是
   `gitlab-release` 的阻塞门禁。它把 Linux amd64 候选二进制复制到
@@ -147,7 +147,7 @@ CI artifact 保留期。项目必须允许 Job Token 写入 Package Registry，�
 ## 常用排查
 
 - Pipeline `pending`：确认 Runner 在线、标签完全匹配 `upmctl-test`，并确认 Runner 没有被锁定到其他项目。
-- `check-go-toolchain.sh` 失败：在 Runner 主机安装并选择仓库 `.go-version` 中声明的 Go `1.26.5`；
+- `check-go-toolchain.sh` 失败：在 Runner 主机安装并选择仓库 `.go-version` 中声明的 Go `1.26.7`；
   不要通过关闭 `GOTOOLCHAIN=local` 或下载未审计二进制绕过门禁。
 - `gitlab-release` 失败：先检查同一 Pipeline 的 `release-candidate` artifact、外层
   `SHA256SUMS`、Job Token 对 Generic Package Registry/Release API 的权限，以及 Tag 是否受保护；

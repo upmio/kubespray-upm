@@ -166,6 +166,7 @@
 | AC-REL-002 | 相同版本、runtime提交、`SHA256SUMS`和archive字节产生相同`candidateId`；任一输入变化、缺失、符号链接、清单篡改或实际摘要不一致均使验证失败；最终清单作为独立长期Release资产发布并由描述记录其SHA-256 |
 | AC-REL-003 | 发布流程只创建新的`upmctl-v0.1.3`纠正发布，不移动、覆盖或复用v0.1.2 Tag、Release或Registry资产，且候选中不包含顺延至v0.1.4的产品功能 |
 | AC-REL-004 | 完整门禁逐项接受授权执行与reviewer复核后提交的`human-local-tty` attestation，并拒绝test-auto伪提升、待补证状态、候选身份/提交/archive漂移及仅修改组级汇总的绕过；机器门禁验证attestation的结构、覆盖和绑定，不把未提交私有证据、真实TTY或reviewer身份宣称为机器已认证；门禁成功前不得创建v0.1.3 Tag或Release |
+| AC-REL-005 | `.go-version`、`go.mod toolchain`和`versions.yaml release_toolchain`各自仅声明一次且均为`1.26.7`；固定工具链下的check、单元测试、race、vet、测试标签构建及发布脚本门禁全部通过，实际Go版本不一致时在构建archive前失败关闭 |
 
 ## 发布门禁
 
@@ -180,7 +181,7 @@
 - Preflight只有在APPROVED及全部执行能力门槛满足时才可报告READY/true；`approvalStatus`只能是MISSING、APPROVED、CLAIMED、REVOKED、EXPIRED或INVALID。
 - Plan审计、approval get/list和Preflight前后的控制面状态不得发生变化；adopt、grant、revoke只能写各自规定的单个本地控制面工件。
 - 正常自动化、Skill和MCP不能写审批；本地OS和TTY观察证据不得被描述为独立强认证。为开发/测试流水线保留一个显式隔离的例外：仅`upmctl_test`构建、精确`UPMCTL_TEST_ENVIRONMENT_ID`、`UPMCTL_TEST_AUTO_APPROVAL=1`和强制`--log-file`可以写入带`test-auto-approval-v1`/`automated-audit`标签的测试Approval；该路径不得进入正常发布制品或生产环境。
-- v0.1.3发布还必须满足AC-REL-001至AC-REL-004；`RELEASE_VERSION`或`ReleaseCandidate`都不能替代逐case真实验收。
+- v0.1.3发布还必须满足AC-REL-001至AC-REL-005；`RELEASE_VERSION`或`ReleaseCandidate`都不能替代逐case真实验收。
 
 ## 测试分层
 

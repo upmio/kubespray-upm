@@ -16,6 +16,8 @@ v0.1.3 是发布资格纠正版本。它不增加 onboarding、最小操作系�
   手工启动，部署前必须重新验证 `ReleaseCandidate`，只读 CD 只能消费该专用部署。
 - 修正 Tag 场景的部署 provenance：部署与只读验收校验 release archive 内嵌的 runtime
   source commit，不再把 evidence-only Tag commit 误当成 runtime commit。
+- 将可复现发布工具链从 Go `1.26.5` 更新到精确的 `1.26.7`，纳入 Go `1.26.6` 的安全修复和
+  Go `1.26.7` 的 `net/http` 修复；`.go-version`、`go.mod` 与发布规格继续保持同一精确值。
 - v0.1.2 的 Tag、Release 与 Registry 资产保持不变；其当前发布资格已撤回，不进行覆盖、
   移动或复用。
 
