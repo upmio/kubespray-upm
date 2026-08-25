@@ -108,6 +108,9 @@ catalog = {
       "cases" => [{
         "id" => "#{group_id}-fixture",
         "destructive" => %w[G4 G5 G6].include?(group_id),
+        "humanTTY" => %w[G4 G5 G6].include?(group_id),
+        "requiresApproval" => %w[G4 G5 G6].include?(group_id),
+        "approvalEvidenceMode" => %w[G4 G5 G6].include?(group_id) ? "human-local-tty" : nil,
       }],
     }
   end,
@@ -245,6 +248,10 @@ mutations = {
     group = value.fetch("groups").find { |candidate| candidate.fetch("id") == "G6" }
     group.fetch("cases").first["status"] = "PENDING_AUTHORIZED_E2E"
   end,
+  "test-auto-destructive-case" => lambda do |value|
+    group = value.fetch("groups").find { |candidate| candidate.fetch("id") == "G4" }
+    group.fetch("cases").first["approvalEvidenceMode"] = "test-auto"
+  end,
 }
 mutations.each do |name, mutate|
   value = Marshal.load(Marshal.dump(catalog))
@@ -274,7 +281,8 @@ for case_name in blocked unknown-status missing-group empty-statuses \
 	missing-bootstrap-archive-sha missing-bootstrap-archive-commit \
 	malformed-bootstrap-archive-commit \
 	archive-digest-not-in-checksums ci-prefixed-artifact-version \
-	missing-policy-requirement runtime-drift pending-current-case; do
+	missing-policy-requirement runtime-drift pending-current-case \
+	test-auto-destructive-case; do
 	set +e
 	"$project_dir/scripts/tests/evaluate-release-gate.sh" \
 		--catalog "$fixture_dir/$case_name.yaml" --require-complete \

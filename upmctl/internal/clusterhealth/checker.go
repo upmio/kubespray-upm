@@ -134,7 +134,7 @@ func (c *Checker) CheckNode(ctx context.Context, request NodeRequest) (Result, e
 		result.Findings = append(result.Findings, Finding{Code: InvalidResponse, Severity: "error", Resource: request.Node, Message: "Kubernetes pod response could not be parsed"})
 		return result, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
-	result = evaluateNode(request.Node, request.CriticalDaemonSets, request.RequiredStaticPods, pods)
+	result = evaluateNode(request.Node, request.CriticalDaemonSets, request.RequiredStaticPods, pods, false)
 	if request.RequireEtcdReadyz {
 		etcd, finding, readyzErr := c.etcdReadyz(ctx, request.KubectlExecutable, request.Kubeconfig, request.Timeout)
 		if finding.Code != "" {
@@ -411,7 +411,7 @@ func decodeEtcdReadyz(value string) (bool, error) {
 	return true, nil
 }
 
-func evaluateNode(node string, required, requiredStatic []string, pods []pod) Result {
+func evaluateNode(node string, required, requiredStatic []string, pods []pod, includeWorkloads bool) Result {
 	result := Result{Complete: true, CNIHealthy: true, CriticalDaemonSetsHealthy: true, NodesHealthy: true, Findings: []Finding{}}
 	foundCNI := false
 	found := map[string]bool{}
@@ -430,7 +430,7 @@ func evaluateNode(node string, required, requiredStatic []string, pods []pod) Re
 		if item.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		if podUnhealthy(item) {
+		if includeWorkloads && podUnhealthy(item) {
 			result.NodesHealthy = false
 			result.Findings = append(result.Findings, Finding{Code: PodNotHealthy, Severity: "error", Resource: item.Metadata.Namespace + "/" + item.Metadata.Name, Message: "node Pod is not in a healthy phase"})
 		}
@@ -511,7 +511,7 @@ func evaluateCluster(nodes, required []string, pods []pod, etcd, dns bool, dnsSe
 				nodePods = append(nodePods, item)
 			}
 		}
-		nodeResult := evaluateNode(node, required, RequiredM1StaticPodsForNode(node), nodePods)
+		nodeResult := evaluateNode(node, required, RequiredM1StaticPodsForNode(node), nodePods, true)
 		result.CNIHealthy = result.CNIHealthy && nodeResult.CNIHealthy
 		result.CriticalDaemonSetsHealthy = result.CriticalDaemonSetsHealthy && nodeResult.CriticalDaemonSetsHealthy
 		result.NodesHealthy = result.NodesHealthy && nodeResult.NodesHealthy

@@ -19,6 +19,11 @@
 | validation tier | `rocky9-e2e-candidate` |
 | maintenance window | `yes`；允许真实 VM、Kubernetes node 和 cluster lifecycle Apply |
 
+> 2026-08-25 发布门禁更正：本次变更套件使用带 `upmctl_test` 标签的测试候选生成
+> `test-auto` Approval，不满足 catalog 对破坏性发布案例的 `human-local-tty` 证据要求。
+> 下述运行结果和摘要继续作为真实环境功能证据保留，但不得单独把 G5/G6 提升为
+> `VERIFIED_REAL_E2E`，也不得作为重新发布 `0.1.2` 的完整证据。
+
 ## Linux amd64 发布 archive 绑定
 
 以下摘要来自候选 Job 1161 的同一份顶层 `SHA256SUMS`，不是解包后二进制摘要。
@@ -229,8 +234,8 @@ managed state 摘要为 `452ec6de4b6be789b9357cca0541beb9dba7ac25ee1c187df3c51d9
 | G2 | `VERIFIED_READ_ONLY` | host-safe run2 |
 | G3 | `VERIFIED_READ_ONLY` | host-safe run2 / mutation journals |
 | G4 | `VERIFIED_REAL_E2E` | final mutation suite |
-| G5 | `VERIFIED_REAL_E2E` | G5-004 / final mutation suite |
-| G6 | `VERIFIED_REAL_E2E` | G6-001 / G6-002 / publication checkpoints |
+| G5 | `PENDING_AUTHORIZED_E2E` | G5-004 / final mutation suite 仅为 test-auto 功能证据；G5-003 另有历史 human-TTY 证据 |
+| G6 | `PENDING_AUTHORIZED_E2E` | G6-001 / G6-002 / publication checkpoints 仅为 test-auto 功能证据 |
 | G7 | `VERIFIED_READ_ONLY` | delivery run3 / verify/report |
 | G8 | `REFUSAL_ONLY` | host-safe run2 |
 
@@ -242,5 +247,5 @@ managed state 摘要为 `452ec6de4b6be789b9357cca0541beb9dba7ac25ee1c187df3c51d9
 annotated tag、Tag Pipeline、artifact gate、Package Registry 和 GitLab Release 全部成功，
 才可宣布 `upmctl-v0.1.2` 已发布。
 
-最终状态：`PASS`。此结论表示真实环境发布验收门禁已满足，不表示 Tag/GitLab Release
-已在本记录生成时完成。
+运行状态：`PASS`；发布门禁状态：`NOT_RELEASE_READY`。前者只表示本次 test-auto
+真实环境功能套件完成，后者表示仍缺少与待发布源码和制品绑定的 human-TTY 破坏性验收。

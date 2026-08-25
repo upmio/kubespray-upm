@@ -583,6 +583,55 @@ func TestEnvironmentNodeAddStopsBeforeKubesprayWhenGuestBaselineIsIncomplete(t *
 	}
 }
 
+func TestEnvironmentNodeAddGuestBaselineProbeUsesTotalDeadline(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionNodeAdd, nil)
+	fixture.service.postconditionTimeout = 10 * time.Minute
+	probeHadDeadline := false
+	fixture.service.environmentGuestBaseline = func(ctx context.Context, _, _, _ string, expectation getenvironment.GuestBaselineExpectation, _ getenvironment.Environment) (getenvironment.GuestBaselineState, error) {
+		_, probeHadDeadline = ctx.Deadline()
+		return getenvironment.GuestBaselineState{
+			Complete: true, TimeZone: expectation.TimeZone, LocalRTC: "no", NTP: true, NTPSynchronized: true,
+			ChronydActive: true, ChronydEnabled: true, SwapDisabled: true, FirewalldInactive: true,
+			VolumeGroupReady: true, ObservedVolumeGroups: []string{expectation.VolumeGroup},
+		}, nil
+	}
+
+	result, appErr := fixture.service.ApplyPlan(context.Background(), fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-node-add-baseline-deadline", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil || result.Operation.Status != "SUCCEEDED" {
+		t.Fatalf("ApplyPlan() = %#v, %#v", result, appErr)
+	}
+	if !probeHadDeadline {
+		t.Fatal("Guest Baseline probe did not inherit the fixed total deadline")
+	}
+}
+
+func TestEnvironmentNodeAddCancellationDoesNotPublishManagedState(t *testing.T) {
+	fixture := newEnvironmentApplyFixture(t, upmplan.ActionNodeAdd, nil)
+	applyContext, cancel := context.WithCancel(context.Background())
+	fixture.runner.onRun = func(runner.Command) {
+		if len(fixture.runner.calls) == 1 {
+			cancel()
+		}
+	}
+
+	result, appErr := fixture.service.ApplyPlan(applyContext, fixture.workspace, fixture.workspace, fixture.plan.PlanID,
+		ApplyRequest{RequestID: "req-environment-node-add-cancel-before-publication", CLIVersion: "0.1.0-test"}, fixedClock(fixture.now.Add(3*time.Minute)))
+	if appErr != nil {
+		t.Fatalf("ApplyPlan() error = %#v", appErr)
+	}
+	if result.Operation.Status == "SUCCEEDED" {
+		t.Fatalf("canceled ApplyPlan() operation = %#v", result.Operation)
+	}
+	state, err := readManagedStateForTest(fixture.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Machines) != 3 || state.Machines["k8s-4"] != "" {
+		t.Fatalf("canceled ApplyPlan() published Managed State = %#v", state.Machines)
+	}
+}
+
 func TestEnvironmentNodeAddClassifiesIndeterminateGuestBaselineAsPartial(t *testing.T) {
 	tests := []struct {
 		name        string

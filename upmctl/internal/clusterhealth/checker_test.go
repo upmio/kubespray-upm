@@ -89,12 +89,11 @@ func TestCheckNodeRequiresOnlyBoundReadOnlyKubectlAndReportsHealthy(t *testing.T
 	}
 }
 
-func TestCheckNodeReportsNonTerminatingUnhealthyPod(t *testing.T) {
+func TestCheckNodeBootGateIgnoresBusinessWorkloadHealth(t *testing.T) {
 	tests := []struct {
-		name       string
-		metadata   string
-		status     string
-		wantHealth bool
+		name     string
+		metadata string
+		status   string
 	}{
 		{name: "failed", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Failed"}`},
 		{name: "unknown", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Unknown"}`},
@@ -102,9 +101,9 @@ func TestCheckNodeReportsNonTerminatingUnhealthyPod(t *testing.T) {
 		{name: "empty phase", metadata: `{"name":"workload","namespace":"default"}`, status: `{}`},
 		{name: "running without ready", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Running"}`},
 		{name: "running ready false", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Running","conditions":[{"type":"Ready","status":"False"}]}`},
-		{name: "succeeded is healthy", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Succeeded"}`, wantHealth: true},
-		{name: "terminating pending is ignored", metadata: `{"name":"workload","namespace":"default","deletionTimestamp":"2026-08-21T00:00:00Z"}`, status: `{"phase":"Pending"}`, wantHealth: true},
-		{name: "running static mirror without ready is healthy", metadata: `{"name":"workload","namespace":"default","annotations":{"kubernetes.io/config.mirror":"mirror-workload"}}`, status: `{"phase":"Running"}`, wantHealth: true},
+		{name: "succeeded", metadata: `{"name":"workload","namespace":"default"}`, status: `{"phase":"Succeeded"}`},
+		{name: "terminating pending", metadata: `{"name":"workload","namespace":"default","deletionTimestamp":"2026-08-21T00:00:00Z"}`, status: `{"phase":"Pending"}`},
+		{name: "running static mirror without ready", metadata: `{"name":"workload","namespace":"default","annotations":{"kubernetes.io/config.mirror":"mirror-workload"}}`, status: `{"phase":"Running"}`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -135,14 +134,8 @@ func TestCheckNodeReportsNonTerminatingUnhealthyPod(t *testing.T) {
 					break
 				}
 			}
-			if test.wantHealth {
-				if !result.Complete || !result.NodesHealthy || found {
-					t.Fatalf("CheckNode() = %#v, want healthy ignored/special Pod", result)
-				}
-				return
-			}
-			if result.Complete || result.NodesHealthy || !found {
-				t.Fatalf("CheckNode() = %#v, want PodNotHealthy", result)
+			if !result.Complete || !result.NodesHealthy || found {
+				t.Fatalf("CheckNode() = %#v, want business workload ignored by boot gate", result)
 			}
 		})
 	}

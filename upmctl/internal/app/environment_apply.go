@@ -1013,7 +1013,7 @@ func (s *Service) continueEnvironmentApply(ctx context.Context, cwd string, cand
 		// A successful add VM creates a new identity before Kubespray scale. Bind
 		// it immediately so all subsequent observations are managed and strict.
 		if step.StepCode == operation.StepCodeNodeAddVM && command.successfulExit() {
-			addedMachine, err := s.bindAddedMachine(runtime.Deployment, candidate, runtime.Config.NodeCount+1)
+			addedMachine, err := s.bindAddedMachine(ctx, runtime.Deployment, candidate, runtime.Config.NodeCount+1)
 			if err != nil {
 				return s.terminalAfterIntent(request, requestedAt, store, intent, &claim, "PARTIAL", "MAY_HAVE_STARTED", "MANAGED_STATE_UPDATE_FAILED", err.Error(), []string{"the new VM may exist; do not replay the Vagrant step"}, clock)
 			}
@@ -1640,20 +1640,26 @@ func (s *Service) observeEnvironmentStoragePrecondition(ctx context.Context, run
 // probe. It never replays the shell provisioner, so transient chronyd/NTP
 // convergence cannot create a second guest mutation boundary.
 func (s *Service) waitForEnvironmentGuestBaseline(ctx context.Context, runtime environmentRuntime, node string, env getenvironment.Environment) (*operation.GuestBaselineObservation, error) {
-	current, lastErr := s.observeEnvironmentGuestBaseline(ctx, runtime, node, env)
+	timeout, interval := s.postconditionTimeout, s.postconditionInterval
+	probeContext := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		probeContext, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	current, lastErr := s.observeEnvironmentGuestBaseline(probeContext, runtime, node, env)
 	if lastErr == nil && current != nil && current.Complete {
 		return current, nil
 	}
-	timeout, interval := s.postconditionTimeout, s.postconditionInterval
 	if timeout <= 0 || interval <= 0 || s.postconditionNow == nil || s.postconditionWait == nil {
 		return current, lastErr
 	}
 	deadline := s.postconditionNow().Add(timeout)
 	for s.postconditionNow().Before(deadline) {
-		if err := s.postconditionWait(ctx, interval); err != nil {
+		if err := s.postconditionWait(probeContext, interval); err != nil {
 			return current, err
 		}
-		observed, err := s.observeEnvironmentGuestBaseline(ctx, runtime, node, env)
+		observed, err := s.observeEnvironmentGuestBaseline(probeContext, runtime, node, env)
 		if observed != nil {
 			current = observed
 		}
@@ -2370,13 +2376,19 @@ func (s *Service) updateEnvironmentNodeCount(deployment upmcontext.Deployment, c
 	return "sha256:" + hex.EncodeToString(updatedDigest[:]), nil
 }
 
-func (s *Service) bindAddedMachine(deployment upmcontext.Deployment, candidate upmplan.Plan, expectedCount int) (vm.Machine, error) {
+func (s *Service) bindAddedMachine(ctx context.Context, deployment upmcontext.Deployment, candidate upmplan.Plan, expectedCount int) (vm.Machine, error) {
+	if err := ctx.Err(); err != nil {
+		return vm.Machine{}, err
+	}
 	validation := upmconfig.ParseFile(deployment.ConfigFile)
 	if !validation.Safe || !validation.Valid || !validation.Complete || validation.Config.NodeCount != expectedCount {
 		return vm.Machine{}, fmt.Errorf("new node config is not safe and complete")
 	}
-	observed, err := s.observe(context.Background(), deployment, validation.Config)
+	observed, err := s.observe(ctx, deployment, validation.Config)
 	if err != nil {
+		return vm.Machine{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return vm.Machine{}, err
 	}
 	machine, found := findMachine(observed, candidate.Target.Name)
@@ -2395,6 +2407,9 @@ func (s *Service) bindAddedMachine(deployment upmcontext.Deployment, candidate u
 	next.Machines[candidate.Target.Name] = strings.ToLower(machine.Identity.LibvirtUUID)
 	next.Status = "ACTIVE"
 	next.Files["vagrant/config.rb"] = validation.Digest
+	if err := ctx.Err(); err != nil {
+		return vm.Machine{}, err
+	}
 	_, err = store.Replace(expected, next)
 	if err != nil {
 		return vm.Machine{}, err

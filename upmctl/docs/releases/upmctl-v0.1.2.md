@@ -22,8 +22,13 @@
 - 每次只读 Kubernetes Node inventory 观察增加固定 30 秒子超时。Apply 保留 admission、
   Claim 及每个 workflow step 前后的全部 fresh observation，不缓存或删减安全边界；失败或
   已销毁集群的 API 不可达时不再让每次查询消耗整个父 Operation 超时。
+- Guest Baseline 的 10 分钟后置条件总 deadline 现在覆盖第一次及后续所有只读探针；底层
+  30 分钟单命令预算不能再绕过 Operation 的总收敛窗口。
+- `node.add` 在 Vagrant 创建 VM 后继续沿用调用方 context 观察并绑定新身份；取消信号在
+  Managed State 原子替换前再次校验，取消后的 Apply 不再发布新增节点状态。
 - 固定 cluster start/restart 在启动下一台 VM 前，必须证明当前目标节点的 Node、CNI 和关键
-  DaemonSet 健康；恢复路径使用相同判定，已持久化成功的 Vagrant receipt 仍不得重放。
+  DaemonSet 健康；普通业务 Pod 的 Pending/Failed 留给最终 full verify，不再扩大逐节点启动
+  阻断范围。恢复路径使用相同判定，已持久化成功的 Vagrant receipt 仍不得重放。
 - bootstrap Vagrantfile 将 guest 优雅关机窗口固定为 180 秒，为 kubelet 的 60 秒 graceful
   node shutdown 和 systemd/containerd 收尾保留余量；guest provisioning 同时明确将硬件时钟
   设为 UTC，并继续把系统时区配置为 `Asia/Shanghai`，与 libvirt UTC RTC 契约保持一致。
@@ -84,12 +89,13 @@ test-run，Tag Pipeline仍以R的commit和epoch重建同字节制品。
 canonical catalog。case 的显式状态优先于组默认状态；新增或仍处于
 `PENDING_AUTHORIZED_E2E`、`IMPLEMENTED_NOT_REAL_E2E`、`PARTIAL_REAL_E2E`、
 `NOT_SUPPORTED` 的 case 会阻断发布，所有 destructive case 必须逐项达到
-`VERIFIED_REAL_E2E`。历史 test-run 的组级 PASS 因而不能覆盖当前版本新增的验收缺口。
+`VERIFIED_REAL_E2E`，并声明实际 `approvalEvidenceMode=human-local-tty`。test-auto 真实环境
+功能证据不能提升破坏性案例。历史 test-run 的组级 PASS 因而不能覆盖当前版本新增的验收缺口。
 
-截至本说明本次修改时，五步 `node.add` Guest Baseline 仅完成源码/Schema/fixture 自动化
-验证，新的 Linux amd64 候选尚未在 `192.168.20.91` 完成真实 add/remove 闭环。旧候选的
-四步 `node.add` 成功、对既有 Guest 的手工 provision 诊断、以及最终 8 Node Ready 均不能
-替代该验收。发布 PASS 必须保存新候选的 Plan/Approval/ApplyResult/Operation journal、
+2026-08-24 的 Linux amd64 候选已在 `192.168.20.91` 完成五步 `node.add`、node.remove、
+cluster lifecycle 和 publication checkpoint 功能闭环，但其破坏性套件使用 `upmctl_test`
+的 test-auto Approval，只能保留为功能证据。重新发布仍须用修复后候选和人类控制 TTY
+完成授权验收。发布 PASS 必须保存新候选的 Plan/Approval/ApplyResult/Operation journal、
 `guestBaseline.complete=true` 全字段、VM/Node 身份、CNI/关键 DaemonSet、verify/report，
 并在同一维护窗口内通过受控 node.remove 恢复基线。若启用VG，还必须保存命名provisioner
 之前的`STORAGE_PRECONDITION` / `storagePrecondition.complete=true`全字段，并证明allowlist

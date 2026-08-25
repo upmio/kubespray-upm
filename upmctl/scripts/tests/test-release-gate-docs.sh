@@ -199,6 +199,8 @@ groups.each do |group|
     if test_case["destructive"]
       abort "#{case_id} destructive case must require human TTY" unless test_case["humanTTY"] == true
       abort "#{case_id} destructive case must require Approval" unless test_case["requiresApproval"] == true
+      mode = test_case["approvalEvidenceMode"]
+      abort "#{case_id} destructive case must declare its observed Approval mode" unless %w[human-local-tty test-auto].include?(mode)
     end
   end
 end

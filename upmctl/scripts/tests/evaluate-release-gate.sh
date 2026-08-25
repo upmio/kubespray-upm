@@ -111,6 +111,13 @@ else
       if test_case["destructive"] == true && effective_status != "VERIFIED_REAL_E2E"
         errors << "#{case_id} destructive case requires VERIFIED_REAL_E2E"
       end
+      if test_case["destructive"] == true
+        errors << "#{case_id} destructive case must require human TTY" unless test_case["humanTTY"] == true
+        errors << "#{case_id} destructive case must require Approval" unless test_case["requiresApproval"] == true
+        unless test_case["approvalEvidenceMode"] == "human-local-tty"
+          errors << "#{case_id} destructive case requires human-local-tty approval evidence"
+        end
+      end
     end
   end
 end
