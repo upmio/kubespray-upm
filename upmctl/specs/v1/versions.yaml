@@ -1,9 +1,9 @@
-spec_version: 1.1.1
+spec_version: 1.1.2
 api_version: upmctl.upm.io/v1alpha1
-product_status: m1-release-candidate
+product_status: m1-corrective-release-candidate
 
 api_compatibility:
-  current_phase: M1 source complete; v0.1.2 five-step node.add candidate requires matching-scope human-TTY destructive E2E before release PASS
+  current_phase: M1 source complete; v0.1.3 is a corrective release and remains release-gated on exact-candidate human-TTY destructive E2E
   v1_frozen: false
   rc_extension_exception: true
   exception_scope:
@@ -21,6 +21,14 @@ api_compatibility:
     - rename_existing_field
   consumer_requirement: Consumers must inspect CLI version and capabilities in addition to apiVersion until V1 is frozen.
   post_freeze_policy: Any removal, rename, or semantic change to an existing field requires a new apiVersion.
+
+release:
+  current_version: 0.1.3
+  version_source: RELEASE_VERSION
+  release_kind: corrective-qualification
+  immutable_predecessor: 0.1.2
+  next_feature_version: 0.1.4
+  qualification_policy: Release PASS requires per-case human-local-tty evidence bound to one ReleaseCandidate; test-auto evidence cannot satisfy the gate.
 
 go:
   module: github.com/upmio/kubespray-upm/upmctl

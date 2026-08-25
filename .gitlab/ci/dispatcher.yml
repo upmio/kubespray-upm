@@ -12,14 +12,16 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
 
 # This superset keeps the dispatcher valid on bootstrap-only branches and on
-# product branches that conditionally include the upmctl pipeline below.
+# product branches that conditionally include the upmctl pipeline below. Keep
+# release last: this main entrypoint overrides included global stage ordering,
+# and upmctl publication must follow its blocking deployment and read-only CD.
 stages:
   - bootstrap
   - verify
   - package
-  - release
   - deploy-test
   - environment-readonly
+  - release
 
 include:
   # The local include path is one existence gate; the rule is the other. This

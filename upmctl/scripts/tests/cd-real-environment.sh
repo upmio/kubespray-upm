@@ -5,15 +5,20 @@ set -eu
 
 usage() {
 	cat <<'EOF'
-Usage: cd-real-environment.sh --binary PATH --workspace PATH --report-dir PATH --expected-commit SHA [options]
+Usage: cd-real-environment.sh --binary PATH --workspace PATH --report-dir PATH --expected-commit SHA --expected-version VERSION --expected-sha256 SHA --candidate-id ID --checksums-sha256 SHA [options]
 
 Options:
   --binary PATH           deployed candidate executable
   --workspace PATH        explicitly adopted managed workspace
   --report-dir PATH       new directory for the complete CD report
   --expected-commit SHA   commit embedded in the candidate
+  --expected-version VER  version embedded in the candidate
+  --expected-sha256 SHA   deployed candidate executable SHA-256
+  --candidate-id ID       ReleaseCandidate identity (sha256:<64 lowercase hex>)
+  --checksums-sha256 SHA  SHA-256 of the candidate SHA256SUMS bytes
   --node k8s-N            node used for VM inspection (default: k8s-3)
   --pipeline-id ID        pipeline identifier recorded in the report
+  --validator PATH        explicit validator path for local fixture tests
   -h, --help              Show this help
 
 The suite validates the candidate checksum, version/capabilities, managed
@@ -26,6 +31,13 @@ EOF
 die() {
 	echo "cd-real-environment: $*" >&2
 	exit 2
+}
+
+contains_control() {
+	case "$1" in
+	*[[:cntrl:]]*) return 0 ;;
+	*) return 1 ;;
+	esac
 }
 
 sha256_file() {
@@ -42,6 +54,11 @@ binary=
 workspace=
 report_dir=
 expected_commit=
+expected_version=
+expected_sha256=
+candidate_id=
+checksums_sha256=
+validator=
 node=k8s-3
 pipeline_id=$(printenv CI_PIPELINE_ID 2>/dev/null || printf manual)
 
@@ -51,8 +68,13 @@ while [ "$#" -gt 0 ]; do
 	--workspace) [ "$#" -ge 2 ] || die "--workspace requires a value"; workspace=$2; shift 2 ;;
 	--report-dir) [ "$#" -ge 2 ] || die "--report-dir requires a value"; report_dir=$2; shift 2 ;;
 	--expected-commit) [ "$#" -ge 2 ] || die "--expected-commit requires a value"; expected_commit=$2; shift 2 ;;
+	--expected-version) [ "$#" -ge 2 ] || die "--expected-version requires a value"; expected_version=$2; shift 2 ;;
+	--expected-sha256) [ "$#" -ge 2 ] || die "--expected-sha256 requires a value"; expected_sha256=$2; shift 2 ;;
+	--candidate-id) [ "$#" -ge 2 ] || die "--candidate-id requires a value"; candidate_id=$2; shift 2 ;;
+	--checksums-sha256) [ "$#" -ge 2 ] || die "--checksums-sha256 requires a value"; checksums_sha256=$2; shift 2 ;;
 	--node) [ "$#" -ge 2 ] || die "--node requires a value"; node=$2; shift 2 ;;
 	--pipeline-id) [ "$#" -ge 2 ] || die "--pipeline-id requires a value"; pipeline_id=$2; shift 2 ;;
+	--validator) [ "$#" -ge 2 ] || die "--validator requires a value"; validator=$2; shift 2 ;;
 	-h|--help) usage; exit 0 ;;
 	*) die "unknown argument: $1" ;;
 	esac
@@ -62,25 +84,58 @@ done
 [ -n "$workspace" ] || die "--workspace is required"
 [ -n "$report_dir" ] || die "--report-dir is required"
 [ -n "$expected_commit" ] || die "--expected-commit is required"
+[ -n "$expected_version" ] || die "--expected-version is required"
+[ -n "$expected_sha256" ] || die "--expected-sha256 is required"
+[ -n "$candidate_id" ] || die "--candidate-id is required"
+[ -n "$checksums_sha256" ] || die "--checksums-sha256 is required"
 case "$binary" in /*) ;; *) die "--binary must be absolute" ;; esac
 case "$workspace" in /*) ;; *) die "--workspace must be absolute" ;; esac
 case "$report_dir" in /*) ;; *) die "--report-dir must be absolute" ;; esac
+for value in "$binary" "$workspace" "$report_dir" "$expected_commit" "$expected_version" "$expected_sha256" "$candidate_id" "$checksums_sha256" "$node" "$pipeline_id" "$validator"; do
+	contains_control "$value" && die "an argument contains a control character"
+done
 case "$expected_commit" in
 	????????????????????????????????????????) ;;
 	*) die "--expected-commit must be a 40-character hexadecimal SHA" ;;
 esac
-case "$expected_commit" in *[!0123456789abcdefABCDEF]*) die "--expected-commit must be hexadecimal" ;; esac
+case "$expected_commit" in *[!0123456789abcdef]*) die "--expected-commit must be lowercase hexadecimal" ;; esac
+case "$expected_version" in ''|*[!0123456789A-Za-z._+-]*) die "--expected-version contains unsupported characters" ;; esac
+printf '%s\n' "$expected_sha256" | grep -Eq '^[0-9a-f]{64}$' || die "--expected-sha256 must be 64 lowercase hex"
+printf '%s\n' "$candidate_id" | grep -Eq '^sha256:[0-9a-f]{64}$' || die "--candidate-id must be sha256:<64 lowercase hex>"
+printf '%s\n' "$checksums_sha256" | grep -Eq '^[0-9a-f]{64}$' || die "--checksums-sha256 must be 64 lowercase hex"
 case "$node" in k8s-[1-8]) ;; *) die "--node must be k8s-1 through k8s-8" ;; esac
 [ -f "$binary" ] && [ ! -L "$binary" ] && [ -x "$binary" ] || die "binary must be a real executable"
 [ -d "$workspace" ] && [ ! -L "$workspace" ] || die "workspace must be a real directory"
 [ ! -e "$report_dir" ] && [ ! -L "$report_dir" ] || die "report directory already exists"
-[ -d "$(dirname "$report_dir")" ] || die "report parent does not exist"
+report_parent=$(dirname "$report_dir")
+[ -d "$report_parent" ] && [ ! -L "$report_parent" ] || die "report parent must be a real directory"
+
+if [ -z "$validator" ]; then
+	validator=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)/../validate-test-environment.sh
+fi
+case "$validator" in /*) ;; *) die "--validator must be absolute" ;; esac
+[ -f "$validator" ] && [ ! -L "$validator" ] && [ -x "$validator" ] || die "validator is not executable: $validator"
 
 umask 077
 mkdir "$report_dir"
 chmod 0700 "$report_dir"
 mkdir "$report_dir/commands" "$report_dir/snapshots"
-binary_sha=$(sha256_file "$binary") || die "sha256sum or shasum is required"
+source_binary=$binary
+source_binary_sha=$(sha256_file "$source_binary") || die "sha256sum or shasum is required"
+[ "$source_binary_sha" = "$expected_sha256" ] || die "deployed candidate SHA-256 does not match --expected-sha256"
+binary=$report_dir/candidate-under-test
+install -m 0500 "$source_binary" "$binary"
+binary_sha=$(sha256_file "$binary") || die "unable to hash private candidate copy"
+[ "$binary_sha" = "$expected_sha256" ] || die "private candidate copy SHA-256 differs from deployment binding"
+cat >"$report_dir/candidate-binding.txt" <<EOF
+candidateId=$candidate_id
+checksumsSha256=$checksums_sha256
+candidateVersion=$expected_version
+candidateCommit=$expected_commit
+candidateSha256=$expected_sha256
+deployedBinary=$source_binary
+testedPrivateCopy=$binary
+EOF
 
 # Snapshot commands are observations, not evidence that a command was merely
 # invoked. Keep their exit status so an unavailable Vagrant/libvirt/Kubernetes
@@ -104,6 +159,7 @@ actual_commit=$(json_field gitCommit)
 actual_platform=$(json_field platform)
 actual_version=$(json_field version)
 [ "$actual_commit" = "$expected_commit" ] || die "candidate gitCommit=$actual_commit, expected $expected_commit"
+[ "$actual_version" = "$expected_version" ] || die "candidate version=$actual_version, expected $expected_version"
 [ "$actual_platform" = "linux/amd64" ] || die "candidate platform=$actual_platform, expected linux/amd64"
 
 capabilities_json=$report_dir/commands/candidate-capabilities.json
@@ -162,22 +218,54 @@ snapshot_libvirt() {
 		return
 	fi
 	rc=0
-	{
-		if ! virsh --connect qemu:///system uri 2>&1; then rc=1; fi
-		if ! domains=$(virsh --connect qemu:///system list --all --name 2>/dev/null); then
-			rc=1
-			domains=
+	stderr_file=$destination.stderr
+	domains_file=$destination.domains
+	: >"$stderr_file"
+	: >"$destination"
+
+	if uri=$(virsh --connect qemu:///system uri 2>>"$stderr_file"); then
+		uri_rc=0
+	else
+		uri_rc=$?
+		rc=$uri_rc
+		uri=unavailable
+	fi
+	printf 'uri=%s\nuriExitCode=%s\n' "$uri" "$uri_rc" >>"$destination"
+
+	if domains=$(virsh --connect qemu:///system list --all --name 2>>"$stderr_file"); then
+		list_rc=0
+	else
+		list_rc=$?
+		[ "$rc" -ne 0 ] || rc=$list_rc
+		domains=
+	fi
+	printf 'listExitCode=%s\n' "$list_rc" >>"$destination"
+	printf '%s\n' "$domains" | sed '/^$/d' | LC_ALL=C sort >"$domains_file"
+
+	# Input redirection keeps this loop in the current shell. Consequently a
+	# failed per-domain observation changes rc and cannot be hidden by a
+	# pipeline subshell.
+	while IFS= read -r domain; do
+		if uuid=$(virsh --connect qemu:///system domuuid "$domain" 2>>"$stderr_file"); then
+			uuid_rc=0
+		else
+			uuid_rc=$?
+			[ "$rc" -ne 0 ] || rc=$uuid_rc
+			uuid=unavailable
 		fi
-		printf '%s\n' "$domains" | sed '/^$/d' | LC_ALL=C sort | while IFS= read -r domain; do
-			uuid=$(virsh --connect qemu:///system domuuid "$domain" 2>/dev/null || { rc=1; printf unavailable; })
-			state=$(virsh --connect qemu:///system domstate "$domain" 2>/dev/null | tr '\n' ' ' || { rc=1; printf unavailable; })
-			printf 'domain=%s uuid=%s state=%s\n' "$domain" "$uuid" "$state"
-		done
-	} >"$destination"
-	# A pipeline subshell cannot propagate rc back to this shell; the domain
-	# records still provide useful evidence, while the primary URI/list checks
-	# above determine whether observation was complete.
-	if ! grep -F 'qemu://' "$destination" >/dev/null 2>&1; then snapshot_observation_failure=1; fi
+		if state_raw=$(virsh --connect qemu:///system domstate "$domain" 2>>"$stderr_file"); then
+			state_rc=0
+			state=$(printf '%s' "$state_raw" | tr '\n' ' ')
+		else
+			state_rc=$?
+			[ "$rc" -ne 0 ] || rc=$state_rc
+			state=unavailable
+		fi
+		printf 'domain=%s uuid=%s uuidExitCode=%s state=%s stateExitCode=%s\n' \
+			"$domain" "$uuid" "$uuid_rc" "$state" "$state_rc" >>"$destination"
+	done <"$domains_file"
+	printf 'exitCode=%s\n' "$rc" >>"$destination"
+	if [ "$rc" -ne 0 ]; then snapshot_observation_failure=1; fi
 }
 
 snapshot_kubernetes() {
@@ -216,16 +304,39 @@ snapshot_all() {
 }
 
 snapshot_all before
-validator=$(printenv UPMCTL_VALIDATOR 2>/dev/null || true)
-if [ -z "$validator" ]; then
-	validator=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)/../validate-test-environment.sh
-fi
-[ -f "$validator" ] && [ ! -L "$validator" ] && [ -x "$validator" ] || die "validator is not executable: $validator"
 coverage_dir=$report_dir/coverage
 set +e
 UPMCTL_BIN="$binary" "$validator" --workspace "$workspace" --report-dir "$coverage_dir" --node "$node" >"$report_dir/validator.stdout" 2>"$report_dir/validator.stderr"
 validator_rc=$?
 set -e
+
+validator_contract_failure=0
+for required in validation-report.md command-results.tsv runtime.jsonl artifact-sha256.txt; do
+	path=$coverage_dir/$required
+	if [ ! -f "$path" ] || [ -L "$path" ]; then
+		validator_contract_failure=1
+		printf 'validator-contract\tmissing-or-unsafe-%s\n' "$required" >>"$report_dir/validator.stderr"
+	fi
+done
+if [ "$validator_contract_failure" -eq 0 ]; then
+	case "$validator_rc" in
+	0)
+		expected_validator_verdict=PASS
+		;;
+	3)
+		expected_validator_verdict=BLOCKED
+		;;
+	*)
+		expected_validator_verdict=FAIL
+		;;
+	esac
+	grep -F "upmctl test-environment validation: $expected_validator_verdict" "$report_dir/validator.stdout" >/dev/null 2>&1 || validator_contract_failure=1
+	grep -F "Verdict: **$expected_validator_verdict**" "$coverage_dir/validation-report.md" >/dev/null 2>&1 || validator_contract_failure=1
+	grep -F "${expected_sha256}  " "$coverage_dir/artifact-sha256.txt" >/dev/null 2>&1 || validator_contract_failure=1
+	for label in version capabilities context-discover config-validate status vm-list vm-inspect; do
+		grep -E "^${label}[[:space:]]" "$coverage_dir/command-results.tsv" >/dev/null 2>&1 || validator_contract_failure=1
+	done
+fi
 
 snapshot_all after
 : >"$report_dir/snapshot-comparison.tsv"
@@ -239,6 +350,10 @@ done
 
 safety_failure=0
 if grep -F '	CHANGED' "$report_dir/snapshot-comparison.tsv" >/dev/null 2>&1; then safety_failure=1; fi
+if [ "$validator_contract_failure" -ne 0 ]; then
+	safety_failure=1
+	printf 'validator-contract\tINVALID\n' >>"$report_dir/snapshot-comparison.tsv"
+fi
 runtime_evidence="$coverage_dir/runtime.jsonl"
 for forbidden in 'approval grant' 'approval revoke' 'apply' 'vagrant up' 'vagrant halt' 'vagrant destroy' 'virsh start' 'virsh shutdown' 'virsh destroy' 'kubectl apply' 'kubectl delete' 'kubectl drain'; do
 	if grep -F '"command":"'"$forbidden"'"' "$runtime_log" "$runtime_evidence" >/dev/null 2>&1; then
@@ -246,6 +361,13 @@ for forbidden in 'approval grant' 'approval revoke' 'apply' 'vagrant up' 'vagran
 		printf 'forbidden-command\t%s\n' "$forbidden" >>"$report_dir/snapshot-comparison.tsv"
 	fi
 done
+
+final_binary_sha=$(sha256_file "$binary" 2>/dev/null || true)
+final_source_sha=$(sha256_file "$source_binary" 2>/dev/null || true)
+if [ "$final_binary_sha" != "$expected_sha256" ] || [ "$final_source_sha" != "$expected_sha256" ]; then
+	safety_failure=1
+	printf 'candidate-bytes\tCHANGED\n' >>"$report_dir/snapshot-comparison.tsv"
+fi
 
 case "$validator_rc:$safety_failure:$snapshot_observation_failure" in
 0:0:0) verdict=PASS; result_rc=0 ;;
@@ -264,9 +386,14 @@ cat >"$report_dir/cd-report.md" <<EOF
 - Candidate commit: $actual_commit
 - Candidate platform: $actual_platform
 - Candidate SHA-256: $binary_sha
+- ReleaseCandidate ID: $candidate_id
+- SHA256SUMS SHA-256: $checksums_sha256
+- Final private-copy SHA-256: ${final_binary_sha:-unavailable}
+- Final deployed-source SHA-256: ${final_source_sha:-unavailable}
 - Host: $host_name
 - Workspace: $workspace
 - Validator exit: $validator_rc
+- Validator evidence contract failure: $validator_contract_failure
 - Snapshot changes or forbidden commands: $safety_failure
 - Snapshot observation failure: $snapshot_observation_failure
 
@@ -278,11 +405,13 @@ EOF
 
 evidence=$report_dir/evidence-sha256.txt
 : >"$evidence"
-for file in "$report_dir/cd-report.md" "$runtime_log" "$report_dir/validator.stdout" "$report_dir/validator.stderr" "$report_dir/snapshot-comparison.tsv" "$report_dir/coverage/validation-report.md"; do
+for file in "$report_dir/candidate-binding.txt" "$report_dir/cd-report.md" "$runtime_log" "$report_dir/validator.stdout" "$report_dir/validator.stderr" "$report_dir/snapshot-comparison.tsv" "$report_dir/coverage/validation-report.md" "$report_dir/coverage/command-results.tsv" "$report_dir/coverage/artifact-sha256.txt"; do
 	[ -f "$file" ] || continue
 	relative=$(printf '%s\n' "$file" | sed 's|^'"$report_dir"'/||')
 	printf '%s  %s\n' "$(sha256_file "$file")" "$relative" >>"$evidence"
 done
+
+rm -f "$binary"
 
 printf 'upmctl CD real-environment validation: %s\n' "$verdict"
 printf 'report: %s\n' "$report_dir/cd-report.md"

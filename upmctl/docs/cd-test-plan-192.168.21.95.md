@@ -18,12 +18,19 @@ GitLab Pipeline 构建出的 Linux amd64 二进制，而不是 Runner 工作目�
 1. verify 阶段运行 Go test、race、vet、CLI 契约和 fixture。
 2. package 阶段构建 linux/amd64 候选制品，并将 version 中的 commit 固定为
    CI_COMMIT_SHA。
-3. 人类在默认分支或 Tag 上点击 deploy-test-artifact。
+3. 人类在非补证的默认分支 Pipeline 或 Tag 上点击 deploy-test-artifact；受保护默认分支的
+   Web 补证 Pipeline 改走专用三段链，不显示本组普通手动 Job。
 4. 部署 Job 将候选制品放入
    /var/lib/upmctl/ci/releases/<commit>/<pipeline>/upmctl，验证二进制 SHA-256、
-   version、gitCommit、platform 和 capabilities，并生成 dotenv 路径。
-5. 人类点击 cd-real-environment。Job 只读执行本计划的测试用例并保存完整 artifact。
-6. 只有报告为 PASS 且人工审核 Pipeline、制品摘要和快照证据后，才可进入正式发布流程。
+   version、gitCommit、platform、capabilities、candidateId 和顶层校验和身份，并生成
+   `deployment.json`；dotenv 只保留为诊断信息。
+5. 人类点击 cd-real-environment。Job 从同一 Pipeline 下载 `deployment.json`、
+   `release-candidate.json` 和 `SHA256SUMS`，严格解析后重新计算 staged binary 摘要并双向核对
+   candidateId、版本、commit 和顶层校验和；同名 Pipeline/dotenv 变量不能成为身份权威。绑定
+   成功后才只读执行本计划的测试用例并保存完整 artifact。
+6. 只有报告为 PASS 且人工审核 Pipeline、制品摘要和快照证据后，Tag Pipeline 的最终
+   `gitlab-release` Job 才可写入长期 Package Registry 资产和 GitLab Release；未启动、
+   `BLOCKED` 或失败的手动门禁均禁止外部发布。
 
 ## 真实测试用例
 

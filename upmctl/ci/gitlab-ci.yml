@@ -8,9 +8,9 @@
 stages:
   - verify
   - package
-  - release
   - deploy-test
   - environment-readonly
+  - release
 
 workflow:
   rules:
@@ -26,7 +26,11 @@ default:
   before_script:
     - cd "$CI_PROJECT_DIR/upmctl"
     - unset XDG_RUNTIME_DIR
+    - unset UPMCTL_VALIDATOR
     - export LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///system}"
+    - export UPMCTL_RELEASE_VERSION="$(./scripts/build-metadata.sh release-version)"
+    - |
+      ruby -e 'abort "invalid RELEASE_VERSION: #{ARGV.fetch(0)}" unless ARGV.fetch(0).match?(/\A[0-9]+\.[0-9]+\.[0-9]+\z/)' "$UPMCTL_RELEASE_VERSION"
     - ./scripts/check-go-toolchain.sh
 
 variables:
@@ -50,6 +54,11 @@ go-vet:
   stage: verify
   script:
     - go vet ./...
+
+fmt-check:
+  stage: verify
+  script:
+    - make fmt-check
 
 cli-contract:
   stage: verify
@@ -85,7 +94,7 @@ build-linux-amd64:
     - |
       case "$CI_COMMIT_TAG" in
         upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
-        *) version="0.1.2-ci.${CI_PIPELINE_IID}" ;;
+        *) version="${UPMCTL_RELEASE_VERSION}-ci.${CI_PIPELINE_IID}" ;;
       esac
     - make build-linux-amd64 VERSION="$version" GIT_COMMIT="$CI_COMMIT_SHA" SOURCE_DATE_EPOCH="$epoch"
     - ./bin/upmctl-linux-amd64 version --output json
@@ -107,8 +116,11 @@ release-candidate:
       case "$CI_COMMIT_TAG" in
         upmctl-v*)
           version="${CI_COMMIT_TAG#upmctl-v}"
+          test "$version" = "$UPMCTL_RELEASE_VERSION"
           source_commit="$(ruby -ryaml -e '
-            binding = YAML.load_file(ARGV.fetch(0)).dig("latestRun", "realEvidence", "releaseBinding")
+            catalog = YAML.safe_load(File.binread(ARGV.fetch(0)), permitted_classes: [], permitted_symbols: [], aliases: false)
+            abort "release catalog root must be a mapping" unless catalog.is_a?(Hash)
+            binding = catalog.dig("latestRun", "realEvidence", "releaseBinding")
             abort "releaseBinding is missing" unless binding.is_a?(Hash)
             abort "releaseBinding version does not match tag" unless binding["releaseVersion"] == ARGV.fetch(1)
             artifacts = binding["testedArtifacts"]
@@ -124,7 +136,7 @@ release-candidate:
           source_commit="$CI_COMMIT_SHA"
           ;;
         *)
-          version="0.1.2-ci.${CI_PIPELINE_IID}"
+          version="${UPMCTL_RELEASE_VERSION}-ci.${CI_PIPELINE_IID}"
           source_commit="$CI_COMMIT_SHA"
           ;;
       esac
@@ -132,7 +144,14 @@ release-candidate:
     - git -C "$CI_PROJECT_DIR" cat-file -e "${source_commit}^{commit}"
     - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$source_commit")"
     - make release VERSION="$version" GIT_COMMIT="$source_commit" SOURCE_DATE_EPOCH="$epoch"
-    - printf 'UPMCTL_RELEASE_SOURCE_COMMIT=%s\n' "$source_commit" > dist/release-source.env
+    - ./scripts/release-candidate.rb write dist "$version" "$source_commit"
+    - |
+      ruby -rjson -e '
+        candidate = JSON.parse(File.read(ARGV.fetch(0)))
+        puts "UPMCTL_RELEASE_SOURCE_COMMIT=#{candidate.fetch("sourceCommit")}"
+        puts "UPMCTL_RELEASE_CANDIDATE_ID=#{candidate.fetch("candidateId")}"
+        puts "UPMCTL_RELEASE_CHECKSUMS_SHA256=#{candidate.dig("checksums", "sha256")}"
+      ' dist/release-candidate.json > dist/release-source.env
   artifacts:
     when: always
     expire_in: 30 days
@@ -141,7 +160,8 @@ release-candidate:
     paths:
       - upmctl/dist/
   rules:
-    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_TAG =~ /^upmctl-(v)?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
 
 # Build the byte-for-byte candidate that operators validate before evidence is
@@ -154,15 +174,41 @@ release-evidence-candidate:
   variables:
     GIT_DEPTH: "0"
   script:
-    - version="0.1.2"
+    - version="$UPMCTL_RELEASE_VERSION"
     - source_commit="$CI_COMMIT_SHA"
     - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$source_commit")"
     - make release VERSION="$version" GIT_COMMIT="$source_commit" SOURCE_DATE_EPOCH="$epoch"
+    - ./scripts/release-candidate.rb write dist "$version" "$source_commit"
+    # The fault injector is test-only and is never added to SHA256SUMS or a
+    # Release. It exists solely for G6-004 under human-local-TTY authorization.
+    - make build-linux-amd64-test BINARY=bin/upmctl VERSION="$version" GIT_COMMIT="$source_commit" SOURCE_DATE_EPOCH="$epoch"
+    - test_metadata="$(./bin/upmctl-linux-amd64-test version --output json)"
+    - |
+      ruby -rjson -e '
+        data = JSON.parse(ARGV.fetch(0)).fetch("data")
+        abort "test candidate version mismatch" unless data.fetch("version") == ARGV.fetch(1)
+        abort "test candidate commit mismatch" unless data.fetch("gitCommit") == ARGV.fetch(2)
+        abort "test candidate platform mismatch" unless data.fetch("platform") == "linux/amd64"
+      ' "$test_metadata" "$version" "$source_commit"
+    - test_binary_sha256="$(sha256sum bin/upmctl-linux-amd64-test | awk '{print $1}')"
+    - |
+      ruby -rjson -e '
+        candidate = JSON.parse(File.read(ARGV.fetch(0)))
+        puts "UPMCTL_RELEASE_SOURCE_COMMIT=#{candidate.fetch("sourceCommit")}"
+        puts "UPMCTL_RELEASE_CANDIDATE_ID=#{candidate.fetch("candidateId")}"
+        puts "UPMCTL_RELEASE_CHECKSUMS_SHA256=#{candidate.dig("checksums", "sha256")}"
+        puts "UPMCTL_TEST_BINARY_VERSION=#{ARGV.fetch(1)}"
+        puts "UPMCTL_TEST_BINARY_COMMIT=#{ARGV.fetch(2)}"
+        puts "UPMCTL_TEST_BINARY_SHA256=#{ARGV.fetch(3)}"
+      ' dist/release-candidate.json "$version" "$source_commit" "$test_binary_sha256" > dist/release-evidence.env
   artifacts:
     when: always
     expire_in: 30 days
+    reports:
+      dotenv: upmctl/dist/release-evidence.env
     paths:
       - upmctl/dist/
+      - upmctl/bin/upmctl-linux-amd64-test
   rules:
     - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: manual
@@ -186,17 +232,21 @@ release-artifact-gate:
     - test "$CI_COMMIT_TAG" != "$version"
     - test -n "$version"
     - test -n "$UPMCTL_RELEASE_SOURCE_COMMIT"
+    - ./scripts/release-candidate.rb verify dist/release-candidate.json dist
+    - test "$(ruby -rjson -e 'print JSON.parse(File.read(ARGV.fetch(0))).fetch("candidateId")' dist/release-candidate.json)" = "$UPMCTL_RELEASE_CANDIDATE_ID"
+    - test "$(ruby -rjson -e 'print JSON.parse(File.read(ARGV.fetch(0))).dig("checksums", "sha256")' dist/release-candidate.json)" = "$UPMCTL_RELEASE_CHECKSUMS_SHA256"
     - ./scripts/tests/verify-release-evidence-commit.sh --source-commit "$UPMCTL_RELEASE_SOURCE_COMMIT" --evidence-commit "$CI_COMMIT_SHA" --version "$version"
-    - ./scripts/tests/evaluate-release-gate.sh --checksums dist/SHA256SUMS --require-complete --expected-version "$version" --expected-commit "$UPMCTL_RELEASE_SOURCE_COMMIT"
+    - ./scripts/tests/evaluate-release-gate.sh --checksums dist/SHA256SUMS --candidate-manifest dist/release-candidate.json --require-complete --expected-version "$version" --expected-commit "$CI_COMMIT_SHA"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
       when: on_success
     - when: never
 
-# Publish only versioned upmctl tags. The job stores packages in GitLab's
-# Generic Package Registry (immutable, durable URLs) and reconciles the
-# matching Release asset links. CI_JOB_TOKEN is sufficient; no personal API
-# token or release secret is required.
+# Publish only versioned upmctl tags, after the blocking candidate deployment
+# and real-environment read-only gate have both succeeded. The job stores
+# packages in GitLab's Generic Package Registry (immutable, durable URLs) and
+# reconciles the matching Release asset links. CI_JOB_TOKEN is sufficient; no
+# personal API token or release secret is required.
 gitlab-release:
   stage: release
   variables:
@@ -204,6 +254,11 @@ gitlab-release:
   interruptible: false
   resource_group: "upmctl-release-${CI_COMMIT_TAG}"
   needs:
+    # Keep the dispatcher bootstrap edge explicit. The verify jobs already
+    # provide a transitive dependency, but the final external writer must not
+    # become detached if their DAG policy changes later.
+    - job: bootstrap-shell
+      artifacts: false
     - job: release-candidate
       artifacts: true
     - job: release-artifact-gate
@@ -214,6 +269,8 @@ gitlab-release:
       artifacts: false
     - job: go-vet
       artifacts: false
+    - job: fmt-check
+      artifacts: false
     - job: cli-contract
       artifacts: false
     - job: delivery-fixtures
@@ -222,6 +279,12 @@ gitlab-release:
       artifacts: false
     - job: skill-static-contract
       artifacts: false
+    - job: build-linux-amd64
+      artifacts: false
+    - job: deploy-test-artifact
+      artifacts: false
+    - job: cd-real-environment
+      artifacts: false
   script:
     - git fetch --no-tags origin "$CI_DEFAULT_BRANCH"
     - git merge-base --is-ancestor "$CI_COMMIT_SHA" FETCH_HEAD
@@ -229,11 +292,21 @@ gitlab-release:
     - test "$CI_COMMIT_TAG" != "$version"
     - test -n "$version"
     - test -n "$UPMCTL_RELEASE_SOURCE_COMMIT"
+    - ./scripts/release-candidate.rb verify dist/release-candidate.json dist
     - description_file="docs/releases/${CI_COMMIT_TAG}.md"
     - test -f "$description_file"
+    # Re-read the tag from the server immediately before the first external
+    # write. Keep the remote object outside refs/tags so this check cannot
+    # silently replace the checkout's tag, then compare both the annotated tag
+    # object and its peeled commit with the pipeline identity.
+    - remote_tag_ref="refs/upmctl-release-remote-tags/${CI_COMMIT_TAG}"
+    - git fetch --force --no-tags origin "refs/tags/${CI_COMMIT_TAG}:${remote_tag_ref}"
+    - test "$(git cat-file -t "$remote_tag_ref")" = tag
+    - test "$(git rev-parse "$remote_tag_ref")" = "$(git rev-parse "refs/tags/${CI_COMMIT_TAG}")"
+    - test "$(git rev-parse "${remote_tag_ref}^{}")" = "$CI_COMMIT_SHA"
     - go run ./scripts/gitlabrelease --dist dist --version "$version" --tag "$CI_COMMIT_TAG" --commit "$UPMCTL_RELEASE_SOURCE_COMMIT" --pipeline-url "$CI_PIPELINE_URL" --description-file "$description_file"
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^upmctl-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
       when: on_success
     - when: never
 
@@ -251,6 +324,8 @@ deploy-test-artifact:
       artifacts: false
     - job: go-vet
       artifacts: false
+    - job: fmt-check
+      artifacts: false
     - job: cli-contract
       artifacts: false
     - job: delivery-fixtures
@@ -259,17 +334,22 @@ deploy-test-artifact:
       artifacts: false
     - job: skill-static-contract
       artifacts: false
-    - job: gitlab-release
+    - job: build-linux-amd64
+      artifacts: false
+    - job: release-artifact-gate
       artifacts: false
       optional: true
   script:
-    - epoch="$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")"
     - |
       case "$CI_COMMIT_TAG" in
         upmctl-v*) version="${CI_COMMIT_TAG#upmctl-v}" ;;
         upmctl-*) version="${CI_COMMIT_TAG#upmctl-}" ;;
-        *) version="0.1.2-ci.${CI_PIPELINE_IID}" ;;
+        *) version="${UPMCTL_RELEASE_VERSION}-ci.${CI_PIPELINE_IID}" ;;
       esac
+    - source_commit="$UPMCTL_RELEASE_SOURCE_COMMIT"
+    - ./scripts/release-candidate.rb verify dist/release-candidate.json dist
+    - test "$(ruby -rjson -e 'print JSON.parse(File.read(ARGV.fetch(0))).fetch("candidateId")' dist/release-candidate.json)" = "$UPMCTL_RELEASE_CANDIDATE_ID"
+    - test "$(ruby -rjson -e 'print JSON.parse(File.read(ARGV.fetch(0))).dig("checksums", "sha256")' dist/release-candidate.json)" = "$UPMCTL_RELEASE_CHECKSUMS_SHA256"
     - archive="$CI_PROJECT_DIR/upmctl/dist/upmctl_${version}_linux_amd64.tar.gz"
     - test -f "$archive"
     - (cd "$CI_PROJECT_DIR/upmctl/dist" && grep "  $(basename "$archive")$" SHA256SUMS | sha256sum -c -)
@@ -280,8 +360,7 @@ deploy-test-artifact:
     - test -x "$candidate"
     - report_dir="$CI_PROJECT_DIR/upmctl/deployment-report-${CI_PIPELINE_ID}"
     - mkdir -p "$CI_PROJECT_DIR/upmctl"
-    - ./scripts/ci/deploy-test-artifact.sh --artifact "$candidate" --deployment-root "${UPMCTL_TEST_DEPLOYMENT_ROOT:-/var/lib/upmctl/ci}" --commit "$CI_COMMIT_SHA" --pipeline-id "$CI_PIPELINE_ID" --version "$version" --report-dir "$report_dir"
-    - test "$(git -C "$CI_PROJECT_DIR" show -s --format=%ct "$CI_COMMIT_SHA")" = "$epoch"
+    - ./scripts/ci/deploy-test-artifact.sh --artifact "$candidate" --deployment-root "${UPMCTL_TEST_DEPLOYMENT_ROOT:-/var/lib/upmctl/ci}" --commit "$source_commit" --candidate-id "$UPMCTL_RELEASE_CANDIDATE_ID" --checksums-sha256 "$UPMCTL_RELEASE_CHECKSUMS_SHA256" --pipeline-id "$CI_PIPELINE_ID" --version "$version" --report-dir "$report_dir"
   artifacts:
     when: always
     expire_in: 30 days
@@ -290,7 +369,11 @@ deploy-test-artifact:
     paths:
       - upmctl/deployment-report-*/
   rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG'
+    # Protected default-branch Web pipelines use the isolated corrective-
+    # evidence chain below; do not add a second set of blocking manual jobs.
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG =~ /^upmctl-(v)?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
       when: manual
       allow_failure: false
 
@@ -305,21 +388,195 @@ cd-real-environment:
   needs:
     - job: deploy-test-artifact
       artifacts: true
+    - job: release-candidate
+      artifacts: true
   resource_group: upmctl-test-environment-readonly
   script:
     - workspace="${UPMCTL_TEST_WORKSPACE:-/var/lib/upmctl/ci/workspace}"
     - test -d "$workspace"
-    - test -n "${UPMCTL_DEPLOYED_BINARY:-}"
-    - test -x "$UPMCTL_DEPLOYED_BINARY"
+    - deployment_report="$CI_PROJECT_DIR/upmctl/deployment-report-${CI_PIPELINE_ID}"
+    - deployment_json="$deployment_report/deployment.json"
+    - ./scripts/release-candidate.rb verify dist/release-candidate.json dist
+    - binding_file="$(mktemp "$CI_PROJECT_DIR/upmctl/.cd-binding.XXXXXX")"
+    - trap 'rm -f "$binding_file"' EXIT
+    - &validate_deployment_binding |
+      ruby -rjson -rdigest -rpathname -rpsych - "$CI_PROJECT_DIR/upmctl/dist/release-candidate.json" "$CI_PROJECT_DIR/upmctl/dist/SHA256SUMS" "$deployment_json" "$CI_PIPELINE_ID" "$binding_file" <<'RUBY'
+      class DuplicateJSONKeyError < StandardError; end
+
+      def reject_duplicate_json_keys!(node, path = "$")
+        case node
+        when Psych::Nodes::Stream, Psych::Nodes::Document
+          node.children.each { |child| reject_duplicate_json_keys!(child, path) }
+        when Psych::Nodes::Mapping
+          seen = {}
+          node.children.each_slice(2).with_index do |(key_node, value_node), index|
+            unless key_node.is_a?(Psych::Nodes::Scalar)
+              raise DuplicateJSONKeyError, "JSON object key at #{path}[#{index}] is not a string"
+            end
+            key = key_node.value
+            raise DuplicateJSONKeyError, "duplicate JSON key at #{path}: #{key}" if seen.key?(key)
+            seen[key] = true
+            reject_duplicate_json_keys!(value_node, "#{path}.#{key}")
+          end
+        when Psych::Nodes::Sequence
+          node.children.each_with_index do |child, index|
+            reject_duplicate_json_keys!(child, "#{path}[#{index}]")
+          end
+        end
+      end
+
+      def regular_file!(path, label)
+        stat = File.lstat(path)
+        raise "#{label} must be a regular non-symlink file" unless stat.file? && !stat.symlink?
+      rescue Errno::ENOENT
+        raise "#{label} is missing"
+      end
+
+      def parse_strict_json(path, label)
+        regular_file!(path, label)
+        contents = File.binread(path)
+        reject_duplicate_json_keys!(Psych.parse_stream(contents))
+        JSON.parse(contents)
+      rescue JSON::ParserError, Psych::SyntaxError, DuplicateJSONKeyError => e
+        raise "invalid #{label}: #{e.message}"
+      end
+
+      manifest_path, checksums_path, deployment_path, pipeline_id, output_path = ARGV
+      manifest = parse_strict_json(manifest_path, "ReleaseCandidate")
+      deployment = parse_strict_json(deployment_path, "deployment manifest")
+      regular_file!(checksums_path, "SHA256SUMS")
+
+      expected_keys = %w[binary candidateId checksumsSha256 commit deploymentDirectory deploymentRoot kind pipelineId platform sha256 version]
+      raise "deployment manifest fields do not match the contract" unless deployment.keys.sort == expected_keys.sort
+      deployment.each do |key, value|
+        raise "deployment manifest #{key} must be a non-empty string" unless value.is_a?(String) && !value.empty?
+        raise "deployment manifest #{key} contains a control character" if value.match?(/[[:cntrl:]]/)
+      end
+      raise "unexpected deployment manifest kind" unless deployment["kind"] == "UpmctlTestArtifactDeployment"
+      raise "unexpected deployment platform" unless deployment["platform"] == "linux/amd64"
+      raise "deployment pipeline mismatch" unless deployment["pipelineId"] == pipeline_id
+
+      expected = {
+        "candidateId" => manifest.fetch("candidateId"),
+        "checksumsSha256" => manifest.fetch("checksums").fetch("sha256"),
+        "commit" => manifest.fetch("sourceCommit"),
+        "version" => manifest.fetch("version")
+      }
+      expected.each do |field, value|
+        raise "deployment #{field} does not match ReleaseCandidate" unless deployment[field] == value
+      end
+      actual_checksums_sha = Digest::SHA256.file(checksums_path).hexdigest
+      raise "SHA256SUMS does not match ReleaseCandidate" unless actual_checksums_sha == expected.fetch("checksumsSha256")
+
+      deployment_root = Pathname.new(deployment.fetch("deploymentRoot"))
+      deployment_dir = Pathname.new(deployment.fetch("deploymentDirectory"))
+      binary = Pathname.new(deployment.fetch("binary"))
+      raise "deployment paths must be absolute" unless deployment_root.absolute? && deployment_dir.absolute? && binary.absolute?
+      expected_dir = deployment_root.join("releases", expected.fetch("commit"), pipeline_id)
+      raise "deployment directory is outside the candidate slot" unless deployment_dir.cleanpath == expected_dir.cleanpath
+      raise "deployment binary path is not the candidate slot binary" unless binary.cleanpath == deployment_dir.join("upmctl").cleanpath
+      regular_file!(binary.to_s, "deployed binary")
+      raise "deployed binary must be executable" unless File.executable?(binary)
+      actual_binary_sha = Digest::SHA256.file(binary).hexdigest
+      raise "deployed binary SHA-256 mismatch" unless actual_binary_sha == deployment.fetch("sha256")
+
+      File.open(output_path, "wb", 0o600) do |output|
+        output.write([
+          binary.to_s,
+          actual_binary_sha,
+          expected.fetch("commit"),
+          expected.fetch("version"),
+          expected.fetch("candidateId"),
+          expected.fetch("checksumsSha256")
+        ].join("\t") + "\n")
+      end
+      RUBY
+    - IFS="$(printf '\t')" read -r deployed_binary candidate_sha candidate_commit candidate_version candidate_id checksums_sha < "$binding_file"
+    - rm -f "$binding_file"
+    - trap - EXIT
     - report_dir="$CI_PROJECT_DIR/upmctl/cd-real-report-${CI_PIPELINE_ID}"
     - export VAGRANT_HOME="${UPMCTL_VAGRANT_HOME:-/var/lib/upmctl/ci/vagrant-home}"
-    - ./scripts/tests/cd-real-environment.sh --binary "$UPMCTL_DEPLOYED_BINARY" --workspace "$workspace" --report-dir "$report_dir" --expected-commit "$CI_COMMIT_SHA" --pipeline-id "$CI_PIPELINE_ID" --node "${UPMCTL_TEST_NODE:-k8s-3}"
+    - ./scripts/tests/cd-real-environment.sh --binary "$deployed_binary" --workspace "$workspace" --report-dir "$report_dir" --expected-commit "$candidate_commit" --expected-version "$candidate_version" --expected-sha256 "$candidate_sha" --candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha" --pipeline-id "$CI_PIPELINE_ID" --node "${UPMCTL_TEST_NODE:-k8s-3}"
   artifacts:
     when: always
     expire_in: 30 days
     paths:
       - upmctl/cd-real-report-*/
   rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG =~ /^upmctl-(v)?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/'
       when: manual
       allow_failure: false
+
+# Dedicated corrective-release evidence chain. It consumes only the exact
+# release-evidence-candidate bytes and deploys them under an isolated runner
+# root. Neither this job nor its read-only consumer grants Approval or invokes
+# Apply; human-local-TTY acceptance is performed separately under the runbook.
+deploy-release-evidence-candidate:
+  stage: deploy-test
+  needs:
+    - job: release-evidence-candidate
+      artifacts: true
+  script:
+    - version="$UPMCTL_RELEASE_VERSION"
+    - source_commit="$CI_COMMIT_SHA"
+    - ./scripts/release-candidate.rb verify dist/release-candidate.json dist
+    - test "$(ruby -rjson -e 'print JSON.parse(File.read(ARGV.fetch(0))).fetch("candidateId")' dist/release-candidate.json)" = "$UPMCTL_RELEASE_CANDIDATE_ID"
+    - test "$(ruby -rjson -e 'print JSON.parse(File.read(ARGV.fetch(0))).dig("checksums", "sha256")' dist/release-candidate.json)" = "$UPMCTL_RELEASE_CHECKSUMS_SHA256"
+    - test "$(sha256sum bin/upmctl-linux-amd64-test | awk '{print $1}')" = "$UPMCTL_TEST_BINARY_SHA256"
+    - archive="$CI_PROJECT_DIR/upmctl/dist/upmctl_${version}_linux_amd64.tar.gz"
+    - (cd "$CI_PROJECT_DIR/upmctl/dist" && grep "  $(basename "$archive")$" SHA256SUMS | sha256sum -c -)
+    - stage_dir="$(mktemp -d)"
+    - trap 'rm -rf "$stage_dir"' EXIT
+    - tar -xzf "$archive" -C "$stage_dir"
+    - candidate="$stage_dir/upmctl_${version}_linux_amd64/upmctl"
+    - test -x "$candidate"
+    - report_dir="$CI_PROJECT_DIR/upmctl/release-evidence-deployment-report-${CI_PIPELINE_ID}"
+    - ./scripts/ci/deploy-test-artifact.sh --artifact "$candidate" --deployment-root "${UPMCTL_RELEASE_EVIDENCE_DEPLOYMENT_ROOT:-/var/lib/upmctl/ci/release-evidence}" --commit "$source_commit" --candidate-id "$UPMCTL_RELEASE_CANDIDATE_ID" --checksums-sha256 "$UPMCTL_RELEASE_CHECKSUMS_SHA256" --pipeline-id "$CI_PIPELINE_ID" --version "$version" --report-dir "$report_dir"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    reports:
+      dotenv: upmctl/release-evidence-deployment-report-${CI_PIPELINE_ID}/deployment.env
+    paths:
+      - upmctl/release-evidence-deployment-report-*/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: false
+    - when: never
+
+cd-release-evidence-environment:
+  stage: environment-readonly
+  needs:
+    - job: deploy-release-evidence-candidate
+      artifacts: true
+    - job: release-evidence-candidate
+      artifacts: true
+  resource_group: upmctl-release-evidence-environment-readonly
+  script:
+    - workspace="${UPMCTL_TEST_WORKSPACE:-/var/lib/upmctl/ci/workspace}"
+    - test -d "$workspace"
+    - deployment_report="$CI_PROJECT_DIR/upmctl/release-evidence-deployment-report-${CI_PIPELINE_ID}"
+    - deployment_json="$deployment_report/deployment.json"
+    - ./scripts/release-candidate.rb verify dist/release-candidate.json dist
+    - binding_file="$(mktemp "$CI_PROJECT_DIR/upmctl/.cd-binding.XXXXXX")"
+    - trap 'rm -f "$binding_file"' EXIT
+    - *validate_deployment_binding
+    - IFS="$(printf '\t')" read -r deployed_binary candidate_sha candidate_commit candidate_version candidate_id checksums_sha < "$binding_file"
+    - rm -f "$binding_file"
+    - trap - EXIT
+    - report_dir="$CI_PROJECT_DIR/upmctl/release-evidence-readonly-report-${CI_PIPELINE_ID}"
+    - export VAGRANT_HOME="${UPMCTL_VAGRANT_HOME:-/var/lib/upmctl/ci/vagrant-home}"
+    - ./scripts/tests/cd-real-environment.sh --binary "$deployed_binary" --workspace "$workspace" --report-dir "$report_dir" --expected-commit "$candidate_commit" --expected-version "$candidate_version" --expected-sha256 "$candidate_sha" --candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha" --pipeline-id "$CI_PIPELINE_ID" --node "${UPMCTL_TEST_NODE:-k8s-3}"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - upmctl/release-evidence-readonly-report-*/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: false
+    - when: never

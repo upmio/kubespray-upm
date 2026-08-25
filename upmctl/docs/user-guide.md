@@ -130,7 +130,7 @@ upmctl config validate --file "$CONFIG_FILE" --output json \
 中的provider、拓扑、guest OS、时区、资源、数据盘、网络、Kubernetes版本、CNI和features；
 `subnet_split4=N`映射为`nodeAddressStart=N+1`。legacy任一代理字段非空时，typed配置必须包含
 `spec.proxy`并只使用`localFile` secret reference，代理值不得写入EnvironmentConfig。应按
-安全契约预创建由root或当前操作者拥有、权限为`0600`的秘密JSON文件；但v0.1.2只静态校验
+安全契约预创建由root或当前操作者拥有、权限为`0600`的秘密JSON文件；当前v0.1.3仍只静态校验
 引用形状和legacy代理是否存在，不读取该文件，`secrets=NOT_CHECKED`不能证明值或权限有效。
 当前legacy代理值仍由受审阅的`config.rb`提供给既有脚本流程。
 缺少目标文件会使mutation Plan返回`UPMCTL_ENVIRONMENT_CONFIG_REQUIRED`，不一致则返回

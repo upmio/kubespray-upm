@@ -116,7 +116,7 @@ bootstrap companion 必须包含`libvirt_kubespray_setup.sh`、`upm_setup.sh`、
 先把 tarball 和 `SHA256SUMS` 放在一个空目录中，并验证下载结果：
 
 ```bash
-VERSION=0.1.2
+VERSION=0.1.3
 ARCHIVE="upmctl_${VERSION}_linux_amd64.tar.gz"
 BOOTSTRAP_ARCHIVE="kubespray-upm-bootstrap_${VERSION}_linux_amd64.tar.gz"
 
@@ -228,7 +228,8 @@ make build-linux-amd64
 upmctl/bin/upmctl-linux-amd64
 ```
 
-Makefile 的开发构建默认保留 `0.1.2-dev/unknown` 构建信息。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
+Makefile 的开发构建从`RELEASE_VERSION`派生当前的`0.1.3-dev`，commit缺失时仍使用
+`unknown`。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
 
 ```bash
 VERSION=<approved-version>
@@ -309,7 +310,7 @@ SOURCE的`metadata.environmentId`必须等于Adopt的环境ID，并显式包含�
 provider、拓扑、guest OS、时区、资源、数据盘、网络、Kubernetes版本、CNI和features；
 `subnet_split4=N`对应`nodeAddressStart=N+1`。若legacy配置的任一代理字段非空，`spec.proxy`
 必须存在且只能使用`localFile`引用，不能内联代理URL。应按安全契约预创建由root或当前操作者
-拥有、权限为`0600`的本地JSON secret文件；但v0.1.2只静态校验引用形状和legacy代理是否存在，
+拥有、权限为`0600`的本地JSON secret文件；当前v0.1.3仍只静态校验引用形状和legacy代理是否存在，
 不会读取该文件，`secrets=NOT_CHECKED`也不能证明值或权限有效。当前legacy代理值仍由受审阅的
 `config.rb`提供给既有脚本流程。`config init`从不覆盖已有目标；缺少typed配置时Plan返回
 `UPMCTL_ENVIRONMENT_CONFIG_REQUIRED`，与legacy不一致时返回

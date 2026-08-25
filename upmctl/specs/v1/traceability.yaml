@@ -281,7 +281,7 @@ requirements:
     implementation: [upmctl/internal/plan/contract.go, upmctl/internal/plan/planner_environment.go, upmctl/internal/readiness/model.go, upmctl/internal/readiness/readiness.go, upmctl/internal/app/app.go, upmctl/internal/executor/environment/executor.go, upmctl/internal/app/environment_apply.go, upmctl/internal/operation/model.go, upmctl/internal/operation/lifecycle.go, upmctl/internal/operation/projection.go, upmctl/internal/operation/store.go, upmctl/internal/operation/validate.go, vagrant_setup_scripts/Vagrantfile]
     tests: [upmctl/internal/plan/planner_environment_test.go, upmctl/internal/readiness/readiness_test.go, upmctl/internal/executor/environment/executor_test.go, upmctl/internal/app/environment_apply_test.go, upmctl/internal/operation/operation_test.go, upmctl/internal/contract/schema_contract_test.go, upmctl/scripts/tests/test_bootstrap_release.sh]
     remaining_scope:
-      - authorized five-step node.add real E2E evidence on 192.168.20.91 bound to the final v0.1.2 candidate
+      - authorized five-step node.add real E2E evidence on 192.168.20.91 bound to the final v0.1.3 ReleaseCandidate
     legacy_sources:
       - file: vagrant_setup_scripts/Vagrantfile
         line: 710
@@ -364,6 +364,38 @@ requirements:
     specifications: [master-spec.md, integrations.md, acceptance.md]
     implementation: [upmctl/internal/clusterhealth/checker.go, upmctl/internal/app/verification.go, upmctl/internal/cli/cli.go]
     tests: [upmctl/internal/clusterhealth/checker_test.go, upmctl/internal/app/cluster_runtime_test.go, upmctl/internal/cli/cli_test.go]
+
+  UPMCTL-REL-001:
+    status: implemented
+    specifications: [requirements.md, versions.yaml, acceptance.md, adr/0008-v013-corrective-release-and-candidate-binding.md]
+    acceptance: [AC-REL-001]
+    implementation: [upmctl/RELEASE_VERSION, upmctl/Makefile, upmctl/scripts/build-metadata.sh, upmctl/ci/gitlab-ci.yml, upmctl/internal/buildinfo/version.go]
+    tests: [upmctl/scripts/tests/test_build_metadata.sh, upmctl/scripts/tests/test_release_artifact_pipeline.sh, upmctl/internal/buildinfo/version_test.go]
+
+  UPMCTL-REL-002:
+    status: implemented
+    specifications: [requirements.md, acceptance.md, adr/0008-v013-corrective-release-and-candidate-binding.md]
+    acceptance: [AC-REL-002]
+    implementation: [upmctl/scripts/release-candidate.rb, upmctl/scripts/tests/evaluate-release-gate.sh, upmctl/scripts/gitlabrelease/main.go, upmctl/ci/gitlab-ci.yml]
+    tests: [upmctl/scripts/tests/test_release_candidate.sh, upmctl/scripts/tests/test_gitlab_release_gate.sh, upmctl/scripts/tests/test_release_artifact_pipeline.sh, upmctl/scripts/gitlabrelease/main_test.go]
+
+  UPMCTL-REL-003:
+    status: implemented
+    specifications: [requirements.md, acceptance.md, adr/0008-v013-corrective-release-and-candidate-binding.md, upmctl/docs/releases/upmctl-v0.1.2.md, upmctl/docs/releases/upmctl-v0.1.3.md]
+    acceptance: [AC-REL-003]
+    implementation: [upmctl/RELEASE_VERSION, upmctl/ci/gitlab-ci.yml, upmctl/scripts/gitlabrelease/main.go]
+    tests: [upmctl/scripts/tests/test-release-gate-docs.sh, upmctl/scripts/tests/test_release_artifact_pipeline.sh]
+
+  UPMCTL-REL-004:
+    status: implemented
+    implemented_scope: fail-closed validation of committed per-case reviewer attestations, dedicated exact-candidate evidence chain, human-TTY runbook, and evidence-only commit boundary; runtime truth remains human-reviewed private evidence rather than CI-authenticated raw evidence
+    remaining_scope:
+      - authorized human-local-tty execution for G5-001, G5-002, G5-004, G6-001, G6-002, and G6-004 bound to the final v0.1.3 ReleaseCandidate
+    real_evidence: []
+    specifications: [requirements.md, acceptance.md, adr/0008-v013-corrective-release-and-candidate-binding.md]
+    acceptance: [AC-REL-004]
+    implementation: [upmctl/scripts/tests/evaluate-release-gate.sh, upmctl/ci/gitlab-ci.yml, upmctl/doc/release-test-catalog.yaml, upmctl/docs/release-human-tty-e2e-runbook.md]
+    tests: [upmctl/scripts/tests/test_gitlab_release_gate.sh, upmctl/scripts/tests/test-release-gate-docs.sh, upmctl/scripts/tests/test_release_evidence_commit.sh]
 
   UPMCTL-SKILL-001:
     status: verified

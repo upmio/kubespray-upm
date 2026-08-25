@@ -1,5 +1,11 @@
 # upmctl v0.1.2
 
+> **资格撤回通知（2026-08-25）**：`upmctl-v0.1.2` 的 Tag、GitLab Release 和 Registry
+> 资产已经发布且保持不可变，但该版本是在旧的组级证据门禁下发布。当前逐 case 门禁把
+> G5-001/002/004 与 G6-001/002/004 判定为 `PENDING_AUTHORIZED_E2E`，因此 v0.1.2
+> 目前是“已发布但不具备当前发布资格”，不得作为新的生产安装或升级基线。不要移动或复用
+> Tag，也不要覆盖 Registry 资产；修正后的证据和发布链转入 v0.1.3。
+
 `upmctl-v0.1.2` 是面向新宿主机交付可靠性和中断恢复安全性的维护版本，不重构 Vagrant
 或 Kubespray。本版本把宿主机 bootstrap 脚本作为可校验的 companion 制品正式交付，
 并以向后兼容的方式扩展内部 `upmctl.upm.io/v1alpha1` Plan/Operation 工件，使普通

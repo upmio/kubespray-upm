@@ -22,10 +22,12 @@ temp=$(mktemp -d "/tmp/upmctl-cd-scripts.XXXXXX")
 trap 'rm -rf "$temp"' EXIT HUP INT TERM
 dependency_calls=$temp/dependency-calls
 : >"$dependency_calls"
-export FAKE_CALLS=$dependency_calls
+export FAKE_CALLS="$dependency_calls"
 bin_dir=$temp/bin
 mkdir -p "$bin_dir"
 commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+candidate_id=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+checksums_sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 cat >"$bin_dir/upmctl" <<EOF
 #!/bin/sh
 set -eu
@@ -80,9 +82,19 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 mkdir -p "$report/commands"
-printf '# fixture validation\n' >"$report/validation-report.md"
-printf 'fixture\tfixture\t0\tPASS\t-\t-\n' >"$report/command-results.tsv"
+printf '# fixture validation\n\n- Verdict: **PASS**\n' >"$report/validation-report.md"
+printf 'command\trequestId\texitCode\tstatus\tstdout\tstderr\n' >"$report/command-results.tsv"
+for label in version capabilities context-discover config-validate status vm-list vm-inspect; do
+	printf '%s\tfixture-%s\t0\tPASS\tcommands/%s.json\tcommands/%s.stderr.json\n' "$label" "$label" "$label" "$label" >>"$report/command-results.tsv"
+done
 printf '{"logVersion":"upmctl.runtime/v1","requestId":"fixture","command":"context discover","event":"complete","exitCode":0,"errorCode":null}\n' >"$report/runtime.jsonl"
+if command -v sha256sum >/dev/null 2>&1; then
+	artifact_sha=$(sha256sum "$UPMCTL_BIN" | awk '{print $1}')
+else
+	artifact_sha=$(shasum -a 256 "$UPMCTL_BIN" | awk '{print $1}')
+fi
+printf '%s  %s\n' "$artifact_sha" "$UPMCTL_BIN" >"$report/artifact-sha256.txt"
+printf 'upmctl test-environment validation: PASS\n'
 EOF
 chmod 0755 "$temp/validator"
 
@@ -104,6 +116,12 @@ cat >"$bin_dir/virsh" <<'EOF'
 #!/bin/sh
 set -eu
 printf 'virsh:%s\n' "$*" >>"$FAKE_CALLS"
+case "${FAKE_VIRSH_FAILURE:-}:$*" in
+'uri:--connect qemu:///system uri') exit 6 ;;
+'list:--connect qemu:///system list --all --name') exit 7 ;;
+'domuuid:--connect qemu:///system domuuid fixture_k8s-3') exit 8 ;;
+'domstate:--connect qemu:///system domstate fixture_k8s-3') exit 9 ;;
+esac
 case "$*" in
 '--connect qemu:///system uri') echo qemu:///system ;;
 '--connect qemu:///system list --all --name') echo fixture_k8s-3 ;;
@@ -127,7 +145,34 @@ chmod 0755 "$bin_dir/vagrant" "$bin_dir/virsh" "$bin_dir/kubectl"
 export PATH="$bin_dir:$PATH"
 deploy_root=$temp/deploy-root
 deploy_report=$temp/deploy-report
-"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$deploy_root" --commit "$commit" --pipeline-id 1 --version 0.1.0-ci.1 --report-dir "$deploy_report" >"$temp/deploy.out"
+
+expect_deploy_control_rejected() {
+	label=$1
+	override_flag=$2
+	override_value=$3
+	output=$temp/deploy-control-$label.out
+	set +e
+	"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$deploy_root" \
+		--commit "$commit" --pipeline-id control-test --version 0.1.0-ci.1 \
+		--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
+		--report-dir "$temp/deploy-control-$label-report" \
+		"$override_flag" "$override_value" >"$output" 2>&1
+	rc=$?
+	set -e
+	[ "$rc" -eq 2 ] || fail "$label control character returned $rc, expected 2"
+	grep -F 'contains a control character' "$output" >/dev/null || \
+		fail "$label control character was not rejected explicitly"
+}
+
+bad_newline=$(printf '%s\n%s' "$temp/bad" artifact)
+bad_tab=$(printf '%s\t%s' bad pipeline)
+bad_cr=$(printf '%s\r%s' "$temp/bad" root)
+expect_deploy_control_rejected newline --artifact "$bad_newline"
+expect_deploy_control_rejected tab --pipeline-id "$bad_tab"
+expect_deploy_control_rejected carriage-return --deployment-root "$bad_cr"
+
+"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$deploy_root" --commit "$commit" --pipeline-id 1 --version 0.1.0-ci.1 \
+	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" --report-dir "$deploy_report" >"$temp/deploy.out"
 grep -F "deployed candidate:" "$temp/deploy.out" >/dev/null || fail "deployment output missing"
 binary=$(sed -n 's/^UPMCTL_DEPLOYED_BINARY=//p' "$deploy_report/deployment.env")
 [ -x "$binary" ] || fail "deployed binary missing"
@@ -135,13 +180,36 @@ source_sha=$(sha256sum "$bin_dir/upmctl" | awk '{print $1}')
 deployed_sha=$(sha256sum "$binary" | awk '{print $1}')
 [ "$source_sha" = "$deployed_sha" ] || fail "deployed checksum differs"
 
+# deployment.json must remain valid and preserve exact path bytes even when a
+# legal POSIX path contains characters that require JSON escaping.
+json_escape_root=$temp/'deploy"root\fixture'
+json_escape_report=$temp/deploy-json-escape-report
+"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$json_escape_root" \
+	--commit "$commit" --pipeline-id json-escape --version 0.1.0-ci.1 \
+	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
+	--report-dir "$json_escape_report" >"$temp/deploy-json-escape.out"
+ruby -rjson - "$json_escape_report/deployment.json" "$json_escape_root" <<'RUBY'
+deployment = JSON.parse(File.binread(ARGV.fetch(0)))
+abort "deploymentRoot JSON escaping changed path bytes" unless deployment.fetch("deploymentRoot") == ARGV.fetch(1)
+abort "deployment binary is not rooted in the exact deployment path" unless deployment.fetch("binary").start_with?("#{ARGV.fetch(1)}/")
+RUBY
+
 cd_report=$temp/cd-report
-UPMCTL_VALIDATOR="$temp/validator" "$cd_suite" --binary "$binary" --workspace "$workspace" --report-dir "$cd_report" --expected-commit "$commit" --pipeline-id 1 >"$temp/cd.out"
+if grep -F 'UPMCTL_VALIDATOR' "$cd_suite" >/dev/null; then
+	fail "CD suite still accepts the environment-controlled validator seam"
+fi
+"$cd_suite" --binary "$binary" --workspace "$workspace" --report-dir "$cd_report" \
+	--expected-commit "$commit" --expected-version 0.1.0-ci.1 --expected-sha256 "$deployed_sha" \
+	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
+	--validator "$temp/validator" --pipeline-id 1 >"$temp/cd.out"
 grep -F 'validation: PASS' "$temp/cd.out" >/dev/null || fail "CD suite did not pass"
 grep -F '"requestId": "cd-1-version"' "$cd_report/commands/candidate-version.json" >/dev/null || fail "version request id was not expanded"
 grep -F '"requestId": "cd-1-capabilities"' "$cd_report/commands/candidate-capabilities.json" >/dev/null || fail "capabilities request id was not expanded"
 grep -F 'control-state.sha256	UNCHANGED' "$cd_report/snapshot-comparison.tsv" >/dev/null || fail "control state changed"
 grep -F 'Verdict: **PASS**' "$cd_report/cd-report.md" >/dev/null || fail "CD report verdict missing"
+grep -F "ReleaseCandidate ID: $candidate_id" "$cd_report/cd-report.md" >/dev/null || fail "CD report candidate identity missing"
+grep -F "SHA256SUMS SHA-256: $checksums_sha256" "$cd_report/cd-report.md" >/dev/null || fail "CD report checksum binding missing"
+[ ! -e "$cd_report/candidate-under-test" ] || fail "private candidate copy was retained after validation"
 for expected in \
 	'virsh:--connect qemu:///system uri' \
 	'virsh:--connect qemu:///system list --all --name' \
@@ -149,5 +217,77 @@ for expected in \
 	'virsh:--connect qemu:///system domstate fixture_k8s-3'; do
 	grep -F "$expected" "$dependency_calls" >/dev/null || fail "CD suite omitted fixed libvirt URI call: $expected"
 done
+
+run_blocked_libvirt_fixture() {
+	mode=$1
+	expected_exit=$2
+	expected_record=$3
+	report=$temp/cd-report-$mode
+	output=$temp/cd-$mode.out
+	set +e
+	FAKE_VIRSH_FAILURE=$mode \
+		"$cd_suite" --binary "$binary" --workspace "$workspace" \
+		--report-dir "$report" --expected-commit "$commit" --expected-version 0.1.0-ci.1 \
+		--expected-sha256 "$deployed_sha" --candidate-id "$candidate_id" \
+		--checksums-sha256 "$checksums_sha256" --validator "$temp/validator" \
+		--pipeline-id "failure-$mode" >"$output" 2>&1
+	rc=$?
+	set -e
+	[ "$rc" -eq 3 ] || fail "libvirt $mode failure returned $rc, expected BLOCKED (3)"
+	grep -F 'upmctl CD real-environment validation: BLOCKED' "$output" >/dev/null || \
+		fail "libvirt $mode failure did not report BLOCKED"
+	grep -F 'Snapshot observation failure: 1' "$report/cd-report.md" >/dev/null || \
+		fail "libvirt $mode failure was not recorded in the CD report"
+	grep -F "$expected_record" "$report/snapshots/before-libvirt.txt" >/dev/null || \
+		fail "libvirt $mode command exit was not recorded"
+	grep -F "exitCode=$expected_exit" "$report/snapshots/before-libvirt.txt" >/dev/null || \
+		fail "libvirt $mode aggregate exit was not recorded"
+}
+
+run_blocked_libvirt_fixture uri 6 'uriExitCode=6'
+# URI succeeds in this fixture; list failure must still block the gate.
+run_blocked_libvirt_fixture list 7 'listExitCode=7'
+grep -F 'uriExitCode=0' "$temp/cd-report-list/snapshots/before-libvirt.txt" >/dev/null || \
+	fail "list failure fixture did not preserve the successful URI observation"
+run_blocked_libvirt_fixture domuuid 8 'uuid=unavailable uuidExitCode=8'
+run_blocked_libvirt_fixture domstate 9 'state=unavailable stateExitCode=9'
+
+cat >"$temp/incomplete-validator" <<'EOF'
+#!/bin/sh
+set -eu
+report=
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--report-dir) report=$2; shift 2 ;;
+	--workspace|--node) shift 2 ;;
+	*) exit 2 ;;
+	esac
+done
+mkdir -p "$report"
+printf 'upmctl test-environment validation: PASS\n'
+EOF
+chmod 0755 "$temp/incomplete-validator"
+set +e
+"$cd_suite" --binary "$binary" --workspace "$workspace" --report-dir "$temp/cd-incomplete-validator" \
+	--expected-commit "$commit" --expected-version 0.1.0-ci.1 --expected-sha256 "$deployed_sha" \
+	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
+	--validator "$temp/incomplete-validator" --pipeline-id incomplete-validator >"$temp/cd-incomplete-validator.out" 2>&1
+incomplete_validator_rc=$?
+set -e
+[ "$incomplete_validator_rc" -eq 1 ] || fail "incomplete validator evidence returned $incomplete_validator_rc, expected FAIL (1)"
+grep -F 'Validator evidence contract failure: 1' "$temp/cd-incomplete-validator/cd-report.md" >/dev/null || \
+	fail "incomplete validator evidence was not recorded"
+
+printf '\n# replaced after deployment\n' >>"$binary"
+set +e
+"$cd_suite" --binary "$binary" --workspace "$workspace" --report-dir "$temp/cd-replaced-binary" \
+	--expected-commit "$commit" --expected-version 0.1.0-ci.1 --expected-sha256 "$deployed_sha" \
+	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
+	--validator "$temp/validator" --pipeline-id replaced >"$temp/cd-replaced-binary.out" 2>&1
+replaced_rc=$?
+set -e
+[ "$replaced_rc" -eq 2 ] || fail "replaced deployed binary returned $replaced_rc, expected input rejection (2)"
+grep -F 'does not match --expected-sha256' "$temp/cd-replaced-binary.out" >/dev/null || \
+	fail "replaced deployed binary checksum mismatch was not explained"
 
 echo "CD script fixture tests passed"

@@ -6,14 +6,16 @@ set -eu
 
 usage() {
 	cat <<'EOF'
-Usage: deploy-test-artifact.sh --artifact PATH --deployment-root PATH --commit SHA [options]
+Usage: deploy-test-artifact.sh --artifact PATH --deployment-root PATH --commit SHA --version VERSION --candidate-id ID --checksums-sha256 SHA [options]
 
 Options:
   --artifact PATH         Linux amd64 executable produced by the build job
   --deployment-root PATH Runner-owned root, for example /var/lib/upmctl/ci
-  --commit SHA            Expected CI_COMMIT_SHA (40 hexadecimal characters)
+  --commit SHA            Expected embedded runtime source commit (40 hexadecimal characters)
   --pipeline-id ID        CI pipeline ID used in the versioned directory
   --version VERSION       Expected version embedded in the executable
+  --candidate-id ID       ReleaseCandidate identity (sha256:<64 lowercase hex>)
+  --checksums-sha256 SHA  SHA-256 of the candidate SHA256SUMS bytes
   --report-dir PATH       Directory for deployment evidence (default: deployment-report)
   -h, --help              Show this help
 EOF
@@ -26,7 +28,7 @@ die() {
 
 contains_control() {
 	case "$1" in
-	*'\n'*|*'\t'*) return 0 ;;
+	*[[:cntrl:]]*) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -46,6 +48,8 @@ deployment_root=
 commit=
 pipeline_id=${CI_PIPELINE_ID:-manual}
 expected_version=
+candidate_id=
+checksums_sha256=
 report_dir=deployment-report
 
 while [ "$#" -gt 0 ]; do
@@ -55,6 +59,8 @@ while [ "$#" -gt 0 ]; do
 	--commit) [ "$#" -ge 2 ] || die "--commit requires a value"; commit=$2; shift 2 ;;
 	--pipeline-id) [ "$#" -ge 2 ] || die "--pipeline-id requires a value"; pipeline_id=$2; shift 2 ;;
 	--version) [ "$#" -ge 2 ] || die "--version requires a value"; expected_version=$2; shift 2 ;;
+	--candidate-id) [ "$#" -ge 2 ] || die "--candidate-id requires a value"; candidate_id=$2; shift 2 ;;
+	--checksums-sha256) [ "$#" -ge 2 ] || die "--checksums-sha256 requires a value"; checksums_sha256=$2; shift 2 ;;
 	--report-dir) [ "$#" -ge 2 ] || die "--report-dir requires a value"; report_dir=$2; shift 2 ;;
 	-h|--help) usage; exit 0 ;;
 	*) die "unknown argument: $1" ;;
@@ -64,6 +70,9 @@ done
 [ -n "$artifact" ] || die "--artifact is required"
 [ -n "$deployment_root" ] || die "--deployment-root is required"
 [ -n "$commit" ] || die "--commit is required"
+[ -n "$expected_version" ] || die "--version is required"
+[ -n "$candidate_id" ] || die "--candidate-id is required"
+[ -n "$checksums_sha256" ] || die "--checksums-sha256 is required"
 case "$artifact" in /*) ;; *) die "--artifact must be absolute" ;; esac
 case "$deployment_root" in /*) ;; *) die "--deployment-root must be absolute" ;; esac
 case "$report_dir" in /*) ;; *) die "--report-dir must be absolute" ;; esac
@@ -72,13 +81,18 @@ contains_control "$deployment_root" && die "--deployment-root contains a control
 contains_control "$commit" && die "--commit contains a control character"
 contains_control "$pipeline_id" && die "--pipeline-id contains a control character"
 contains_control "$report_dir" && die "--report-dir contains a control character"
+contains_control "$expected_version" && die "--version contains a control character"
+contains_control "$candidate_id" && die "--candidate-id contains a control character"
+contains_control "$checksums_sha256" && die "--checksums-sha256 contains a control character"
 case "$commit" in
 	????????????????????????????????????????) ;;
 	*) die "--commit must be a 40-character hexadecimal SHA" ;;
 esac
-case "$commit" in *[!0123456789abcdefABCDEF]*) die "--commit must be hexadecimal" ;; esac
+case "$commit" in *[!0123456789abcdef]*) die "--commit must be lowercase hexadecimal" ;; esac
 case "$pipeline_id" in ''|*[!0123456789A-Za-z._-]*) die "--pipeline-id contains unsupported characters" ;; esac
-case "$expected_version" in ''|*[!0123456789A-Za-z._+-]*) [ -z "$expected_version" ] || die "--version contains unsupported characters" ;; esac
+case "$expected_version" in ''|*[!0123456789A-Za-z._+-]*) die "--version contains unsupported characters" ;; esac
+printf '%s\n' "$candidate_id" | grep -Eq '^sha256:[0-9a-f]{64}$' || die "--candidate-id must be sha256:<64 lowercase hex>"
+printf '%s\n' "$checksums_sha256" | grep -Eq '^[0-9a-f]{64}$' || die "--checksums-sha256 must be 64 lowercase hex"
 
 [ -f "$artifact" ] || die "artifact is not a regular file: $artifact"
 [ ! -L "$artifact" ] || die "artifact must not be a symlink: $artifact"
@@ -164,20 +178,34 @@ UPMCTL_DEPLOYED_BINARY=$release_dir/upmctl
 UPMCTL_CANDIDATE_SHA256=$artifact_sha
 UPMCTL_CANDIDATE_COMMIT=$commit
 UPMCTL_CANDIDATE_VERSION=$actual_version
+UPMCTL_RELEASE_CANDIDATE_ID=$candidate_id
+UPMCTL_RELEASE_CHECKSUMS_SHA256=$checksums_sha256
 EOF
-cat >"$report_dir/deployment.json" <<EOF
-{
-  "kind": "UpmctlTestArtifactDeployment",
-  "deploymentRoot": "$deployment_root",
-  "deploymentDirectory": "$release_dir",
-  "binary": "$release_dir/upmctl",
-  "sha256": "$artifact_sha",
-  "commit": "$actual_commit",
-  "version": "$actual_version",
-  "platform": "$actual_platform",
-  "pipelineId": "$pipeline_id"
+ruby -rjson - "$report_dir/deployment.json" "$deployment_root" "$release_dir" \
+	"$release_dir/upmctl" "$artifact_sha" "$candidate_id" "$checksums_sha256" \
+	"$actual_commit" "$actual_version" "$actual_platform" "$pipeline_id" <<'RUBY'
+path, deployment_root, deployment_directory, binary, sha256, candidate_id,
+  checksums_sha256, commit, version, platform, pipeline_id = ARGV
+payload = {
+  "kind" => "UpmctlTestArtifactDeployment",
+  "deploymentRoot" => deployment_root,
+  "deploymentDirectory" => deployment_directory,
+  "binary" => binary,
+  "sha256" => sha256,
+  "candidateId" => candidate_id,
+  "checksumsSha256" => checksums_sha256,
+  "commit" => commit,
+  "version" => version,
+  "platform" => platform,
+  "pipelineId" => pipeline_id,
 }
-EOF
+File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+  file.write(JSON.pretty_generate(payload))
+  file.write("\n")
+  file.flush
+  file.fsync
+end
+RUBY
 
 printf 'deployed candidate: %s\n' "$release_dir/upmctl"
 printf 'sha256: %s\n' "$artifact_sha"
