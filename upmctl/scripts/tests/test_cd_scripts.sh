@@ -12,8 +12,20 @@ fail() {
 	exit 1
 }
 sh -n "$deploy" "$cd_suite" "$host_safe_suite" "$overall_suite" "$environment_validator"
-real_install=$(command -v install)
-[ -n "$real_install" ] || fail "install is required"
+if [ -x /usr/bin/install ]; then
+	real_install=/usr/bin/install
+else
+	real_install=$(command -v install 2>/dev/null || :)
+	case "$real_install" in
+	/*) [ -x "$real_install" ] || fail "install is not executable: $real_install" ;;
+	*) fail "install must resolve to an absolute executable" ;;
+	esac
+fi
+real_sha256sum=$(command -v sha256sum 2>/dev/null || :)
+case "$real_sha256sum" in
+/*) [ -x "$real_sha256sum" ] || fail "sha256sum is not executable: $real_sha256sum" ;;
+*) fail "sha256sum must resolve to an absolute executable" ;;
+esac
 for script in "$cd_suite" "$host_safe_suite" "$overall_suite" "$environment_validator"; do
 	if grep -E 'virsh[[:space:]]+(uri|list|domuuid|domstate|dominfo|domblklist)([[:space:]]|$)' "$script" >/dev/null; then
 		fail "libvirt observation is missing explicit qemu:///system URI: $script"
@@ -173,6 +185,41 @@ expect_deploy_control_rejected newline --artifact "$bad_newline"
 expect_deploy_control_rejected tab --pipeline-id "$bad_tab"
 expect_deploy_control_rejected carriage-return --deployment-root "$bad_cr"
 
+# A checksum command must not fail open through the parsing pipeline, and a
+# successful command must still emit exactly one valid lowercase SHA-256 line.
+bad_checksum_bin=$temp/bad-checksum-bin
+mkdir -p "$bad_checksum_bin"
+expect_source_hash_rejected() {
+	label=$1
+	output=$temp/deploy-hash-$label.out
+	set +e
+	PATH="$bad_checksum_bin:$PATH" \
+		"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$temp/deploy-hash-$label-root" \
+		--commit "$commit" --pipeline-id "hash-$label" --version 0.1.0-ci.1 \
+		--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
+		--report-dir "$temp/deploy-hash-$label-report" >"$output" 2>&1
+	rc=$?
+	set -e
+	[ "$rc" -eq 2 ] || fail "$label checksum command returned $rc, expected 2"
+	grep -F 'unable to hash source artifact with sha256sum or shasum' "$output" >/dev/null || \
+		fail "$label checksum failure was not rejected explicitly"
+	if grep -F 'staged artifact checksum differs from source:' "$output" >/dev/null; then
+		fail "$label checksum failure was misreported as a copy mismatch"
+	fi
+}
+cat >"$bad_checksum_bin/sha256sum" <<'EOF'
+#!/bin/sh
+exit 9
+EOF
+chmod 0755 "$bad_checksum_bin/sha256sum"
+expect_source_hash_rejected nonzero
+cat >"$bad_checksum_bin/sha256sum" <<'EOF'
+#!/bin/sh
+printf 'not-a-sha256  %s\n' "$1"
+EOF
+chmod 0755 "$bad_checksum_bin/sha256sum"
+expect_source_hash_rejected malformed
+
 # A checksum mismatch must fail closed with enough non-secret identity to
 # distinguish source mutation, copy-tool mutation, and checksum-tool failure.
 corrupt_bin=$temp/corrupt-bin
@@ -218,7 +265,22 @@ deployed_sha=$(sha256sum "$binary" | awk '{print $1}')
 # legal POSIX path contains characters that require JSON escaping.
 json_escape_root=$temp/'deploy"root\fixture'
 json_escape_report=$temp/deploy-json-escape-report
-"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$json_escape_root" \
+# GNU sha256sum prefixes filename-based output with a backslash when the path
+# itself contains one. Model that Linux-only behavior so the deploy helper must
+# hash stdin rather than accidentally parsing a path-dependent output format.
+gnu_escape_bin=$temp/gnu-escape-bin
+mkdir -p "$gnu_escape_bin"
+cat >"$gnu_escape_bin/sha256sum" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "$#" -gt 0 ]; then
+	case "$1" in *\\*) printf '\\' ;; esac
+fi
+exec "$REAL_SHA256SUM" "$@"
+EOF
+chmod 0755 "$gnu_escape_bin/sha256sum"
+REAL_SHA256SUM="$real_sha256sum" PATH="$gnu_escape_bin:$PATH" \
+	"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$json_escape_root" \
 	--commit "$commit" --pipeline-id json-escape --version 0.1.0-ci.1 \
 	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
 	--report-dir "$json_escape_report" >"$temp/deploy-json-escape.out"

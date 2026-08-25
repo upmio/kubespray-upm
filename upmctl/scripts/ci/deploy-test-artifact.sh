@@ -34,13 +34,25 @@ contains_control() {
 }
 
 sha256_file() {
+	sha256_file_output=
 	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum "$1" | awk '{print $1}'
+		sha256_file_output=$(sha256sum <"$1") || return 1
 	elif command -v shasum >/dev/null 2>&1; then
-		shasum -a 256 "$1" | awk '{print $1}'
+		sha256_file_output=$(shasum -a 256 <"$1") || return 1
 	else
 		return 1
 	fi
+	sha256_file_digest=$(printf '%s\n' "$sha256_file_output" | awk '
+		NR == 1 { digest = $1 }
+		END {
+			if (NR != 1 || length(digest) != 64 || digest ~ /[^0-9a-f]/) {
+				exit 1
+			}
+			print digest
+		}
+	') || return 1
+	[ -n "$sha256_file_digest" ] || return 1
+	printf '%s\n' "$sha256_file_digest"
 }
 
 artifact=
@@ -106,7 +118,7 @@ mkdir -p "$report_parent"
 [ ! -L "$report_parent" ] || die "report parent must not be a symlink"
 [ ! -e "$report_dir" ] && [ ! -L "$report_dir" ] || die "report directory already exists: $report_dir"
 
-artifact_sha=$(sha256_file "$artifact") || die "sha256sum or shasum is required"
+artifact_sha=$(sha256_file "$artifact") || die "unable to hash source artifact with sha256sum or shasum"
 release_dir="$deployment_root/releases/$commit/$pipeline_id"
 release_parent=$(dirname "$release_dir")
 mkdir -p "$release_parent"
