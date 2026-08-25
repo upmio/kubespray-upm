@@ -12,6 +12,8 @@ fail() {
 	exit 1
 }
 sh -n "$deploy" "$cd_suite" "$host_safe_suite" "$overall_suite" "$environment_validator"
+real_install=$(command -v install)
+[ -n "$real_install" ] || fail "install is required"
 for script in "$cd_suite" "$host_safe_suite" "$overall_suite" "$environment_validator"; do
 	if grep -E 'virsh[[:space:]]+(uri|list|domuuid|domstate|dominfo|domblklist)([[:space:]]|$)' "$script" >/dev/null; then
 		fail "libvirt observation is missing explicit qemu:///system URI: $script"
@@ -170,6 +172,38 @@ bad_cr=$(printf '%s\r%s' "$temp/bad" root)
 expect_deploy_control_rejected newline --artifact "$bad_newline"
 expect_deploy_control_rejected tab --pipeline-id "$bad_tab"
 expect_deploy_control_rejected carriage-return --deployment-root "$bad_cr"
+
+# A checksum mismatch must fail closed with enough non-secret identity to
+# distinguish source mutation, copy-tool mutation, and checksum-tool failure.
+corrupt_bin=$temp/corrupt-bin
+mkdir -p "$corrupt_bin"
+cat >"$corrupt_bin/install" <<'EOF'
+#!/bin/sh
+set -eu
+destination=
+for destination do :; done
+"$REAL_INSTALL" "$@"
+printf '\nfixture-corruption\n' >>"$destination"
+EOF
+chmod 0755 "$corrupt_bin/install"
+corrupt_output=$temp/deploy-corrupt.out
+set +e
+REAL_INSTALL="$real_install" PATH="$corrupt_bin:$PATH" \
+	"$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$temp/deploy-corrupt-root" \
+	--commit "$commit" --pipeline-id corrupt-copy --version 0.1.0-ci.1 \
+	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" \
+	--report-dir "$temp/deploy-corrupt-report" >"$corrupt_output" 2>&1
+corrupt_rc=$?
+set -e
+[ "$corrupt_rc" -eq 2 ] || fail "corrupt staged artifact returned $corrupt_rc, expected 2"
+grep -F 'staged artifact checksum differs from source:' "$corrupt_output" >/dev/null || \
+	fail "corrupt staged artifact mismatch was not explained"
+grep -F 'byte-equal=no' "$corrupt_output" >/dev/null || \
+	fail "corrupt staged artifact did not report byte inequality"
+source_before=$(sed -n 's/.* source-before=\([0-9a-f]\{64\}\) .*/\1/p' "$corrupt_output")
+source_after=$(sed -n 's/.* source-after=\([0-9a-f]\{64\}\) .*/\1/p' "$corrupt_output")
+[ -n "$source_before" ] && [ "$source_before" = "$source_after" ] || \
+	fail "corrupt copy diagnostic did not preserve the stable source checksum"
 
 "$deploy" --artifact "$bin_dir/upmctl" --deployment-root "$deploy_root" --commit "$commit" --pipeline-id 1 --version 0.1.0-ci.1 \
 	--candidate-id "$candidate_id" --checksums-sha256 "$checksums_sha256" --report-dir "$deploy_report" >"$temp/deploy.out"

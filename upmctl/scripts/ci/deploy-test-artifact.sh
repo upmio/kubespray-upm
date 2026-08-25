@@ -119,7 +119,25 @@ trap cleanup EXIT HUP INT TERM
 
 install -m 0755 "$artifact" "$stage/upmctl"
 stage_sha=$(sha256_file "$stage/upmctl") || die "unable to hash staged artifact"
-[ "$stage_sha" = "$artifact_sha" ] || die "staged artifact checksum differs from source"
+if [ "$stage_sha" != "$artifact_sha" ]; then
+	artifact_sha_after=$(sha256_file "$artifact" 2>/dev/null || printf unavailable)
+	artifact_bytes=$(wc -c <"$artifact" | tr -d '[:space:]')
+	stage_bytes=$(wc -c <"$stage/upmctl" | tr -d '[:space:]')
+	if cmp -s "$artifact" "$stage/upmctl"; then
+		byte_equal=yes
+	else
+		byte_equal=no
+	fi
+	install_path=$(command -v install 2>/dev/null || printf unavailable)
+	if command -v sha256sum >/dev/null 2>&1; then
+		checksum_path=$(command -v sha256sum)
+	elif command -v shasum >/dev/null 2>&1; then
+		checksum_path=$(command -v shasum)
+	else
+		checksum_path=unavailable
+	fi
+	die "staged artifact checksum differs from source: source-before=$artifact_sha source-after=$artifact_sha_after staged=$stage_sha source-bytes=$artifact_bytes staged-bytes=$stage_bytes byte-equal=$byte_equal install=$install_path checksum=$checksum_path"
+fi
 
 version_json=$stage/version.json
 version_stderr=$stage/version.stderr
