@@ -33,7 +33,7 @@
 | VM 编排 | Vagrant |
 | Kubernetes 编排 | Kubespray |
 | 容器运行时 | containerd |
-| Go 源码构建 | Go 1.26.5（由 `upmctl/.go-version` 和 `go.mod` 固定发布工具链） |
+| Go 源码构建 | Go 1.26.7（由 `upmctl/.go-version` 和 `go.mod` 固定发布工具链） |
 
 Darwin/Linux都有控制TTY实现，开发者可以在macOS构建和运行基础命令；这不等同于三个制品都完成生产认证。`linux/amd64`的manifest标记为`rocky9-e2e-candidate`，只有绑定该不可变archive SHA-256的测试环境报告自动判定PASS并完成人工签署后，才能授予本次认证。`darwin/arm64`和`linux/arm64`标记为`experimental-build-only`。
 
@@ -50,7 +50,7 @@ Darwin/Linux都有控制TTY实现，开发者可以在macOS构建和运行基础
 | `kubectl` | 使用工作区绑定的 kubeconfig 查询 Node | 受管 VM 观察、Plan、Preflight |
 | `sha256sum` | 验证 Linux Release 文件 | 从 tarball 安装 |
 | `tar` | 解包 Release | 从 tarball 安装 |
-| `git`、Go 1.26.5、`make`、Bash | 拉取、构建和运行门禁 | 仅源码安装 |
+| `git`、Go 1.26.7、`make`、Bash | 拉取、构建和运行门禁 | 仅源码安装 |
 
 `upmctl` M1 将受管 Vagrant/libvirt 环境固定在系统连接 `qemu:///system`：只读 `virsh` 观察显式使用该 URI，Vagrant mutation 也以 `LIBVIRT_DEFAULT_URI=qemu:///system` 运行。M1 不支持 `qemu:///session`、`qemu+ssh://...` 或其他本地/远程 libvirt URI，也不支持通过调用方环境切换 provider 连接。CLI 仍从执行用户的 `PATH` 解析依赖并使用该用户的 Vagrant home 和网络环境；应由拥有测试工作区及其 `.vagrant` 元数据、并能读取绑定 kubeconfig 的同一非 root 用户运行。不要给二进制设置 SUID、文件 capabilities，也不要日常使用 `sudo upmctl`；这样会改变 Vagrant 上下文并产生 root 所有的控制状态。
 
@@ -116,7 +116,7 @@ bootstrap companion 必须包含`libvirt_kubespray_setup.sh`、`upm_setup.sh`、
 先把 tarball 和 `SHA256SUMS` 放在一个空目录中，并验证下载结果：
 
 ```bash
-VERSION=0.1.2
+VERSION=0.1.3
 ARCHIVE="upmctl_${VERSION}_linux_amd64.tar.gz"
 BOOTSTRAP_ARCHIVE="kubespray-upm-bootstrap_${VERSION}_linux_amd64.tar.gz"
 
@@ -211,7 +211,7 @@ git checkout <approved-tag-or-commit>
 git status --short
 
 cd upmctl
-cat .go-version                 # 1.26.5
+cat .go-version                 # 1.26.7
 ./scripts/check-go-toolchain.sh
 go version
 go env GOOS GOARCH
@@ -228,7 +228,8 @@ make build-linux-amd64
 upmctl/bin/upmctl-linux-amd64
 ```
 
-Makefile 的开发构建默认保留 `0.1.2-dev/unknown` 构建信息。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
+Makefile 的开发构建从`RELEASE_VERSION`派生当前的`0.1.3-dev`，commit缺失时仍使用
+`unknown`。制作正式内部制品时应显式注入经过审核的版本、commit 和 UTC 构建时间：
 
 ```bash
 VERSION=<approved-version>
@@ -309,7 +310,7 @@ SOURCE的`metadata.environmentId`必须等于Adopt的环境ID，并显式包含�
 provider、拓扑、guest OS、时区、资源、数据盘、网络、Kubernetes版本、CNI和features；
 `subnet_split4=N`对应`nodeAddressStart=N+1`。若legacy配置的任一代理字段非空，`spec.proxy`
 必须存在且只能使用`localFile`引用，不能内联代理URL。应按安全契约预创建由root或当前操作者
-拥有、权限为`0600`的本地JSON secret文件；但v0.1.2只静态校验引用形状和legacy代理是否存在，
+拥有、权限为`0600`的本地JSON secret文件；当前v0.1.3仍只静态校验引用形状和legacy代理是否存在，
 不会读取该文件，`secrets=NOT_CHECKED`也不能证明值或权限有效。当前legacy代理值仍由受审阅的
 `config.rb`提供给既有脚本流程。`config init`从不覆盖已有目标；缺少typed配置时Plan返回
 `UPMCTL_ENVIRONMENT_CONFIG_REQUIRED`，与legacy不一致时返回

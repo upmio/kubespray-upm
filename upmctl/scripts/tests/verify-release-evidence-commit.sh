@@ -73,6 +73,10 @@ for required_path in "$catalog" "$test_run"; do
 		exit 1
 	}
 done
+if git -C "$repository" cat-file -e "$source_commit:$test_run" 2>/dev/null; then
+	echo "releaseBinding.testRun must be newly added at E, not replace evidence present at R: $test_run" >&2
+	exit 1
+fi
 git -C "$repository" cat-file -e "$source_commit:$release_note" || {
 	echo "release note is missing at R: $release_note" >&2
 	exit 1
@@ -91,5 +95,119 @@ while IFS= read -r path; do
 		*) echo "non-evidence path changed between R and E: $path" >&2; exit 1 ;;
 	esac
 done <"$changed_paths"
+
+git -C "$repository" diff --quiet "$source_commit..$evidence_commit" -- "$catalog" && {
+	echo "canonical release catalog did not change between R and E" >&2
+	exit 1
+}
+
+# E may replace current run metadata and promote the six corrective cases, but
+# it may not rewrite the test contract that decides what evidence is required.
+# This comparison is deliberately separate from the evaluator: it has both R
+# and E available, so immutable policy/case definitions do not need to be
+# trusted from the evidence commit itself.
+runtime_catalog=$(mktemp "${TMPDIR:-/tmp}/upmctl-release-catalog-r.XXXXXX")
+evidence_catalog=$(mktemp "${TMPDIR:-/tmp}/upmctl-release-catalog-e.XXXXXX")
+trap 'rm -f "$changed_paths" "$runtime_catalog" "$evidence_catalog"' EXIT HUP INT TERM
+git -C "$repository" show "$source_commit:$catalog" >"$runtime_catalog"
+git -C "$repository" show "$evidence_commit:$catalog" >"$evidence_catalog"
+ruby -rpsych - "$runtime_catalog" "$evidence_catalog" "$test_run" "$version" <<'RUBY'
+CORRECTIVE_CASES = %w[G5-001 G5-002 G5-004 G6-001 G6-002 G6-004].freeze
+MUTABLE_ROOT_FIELDS = %w[environment latestRun latestAttempt].freeze
+MUTABLE_CASE_FIELDS = %w[approvalEvidenceMode evidenceRef status].freeze
+
+def fail_contract!(message)
+  warn "immutable release catalog contract changed between R and E: #{message}"
+  exit 1
+end
+
+def reject_duplicate_keys!(node, location = "$")
+  case node
+  when Psych::Nodes::Stream, Psych::Nodes::Document, Psych::Nodes::Sequence
+    node.children.each_with_index { |child, index| reject_duplicate_keys!(child, "#{location}[#{index}]") }
+  when Psych::Nodes::Mapping
+    seen = {}
+    node.children.each_slice(2) do |key_node, value_node|
+      fail_contract!("non-scalar YAML key at #{location}") unless key_node.is_a?(Psych::Nodes::Scalar)
+      key = key_node.value
+      fail_contract!("duplicate YAML key #{key.inspect} at #{location}") if seen[key]
+      seen[key] = true
+      reject_duplicate_keys!(value_node, "#{location}.#{key}")
+    end
+  when Psych::Nodes::Alias
+    fail_contract!("YAML aliases are not allowed at #{location}")
+  end
+end
+
+def load_catalog(path)
+  contents = File.binread(path)
+  reject_duplicate_keys!(Psych.parse_stream(contents))
+  value = Psych.safe_load(contents, permitted_classes: [], permitted_symbols: [], aliases: false)
+  fail_contract!("catalog root is not a mapping") unless value.is_a?(Hash)
+  value
+rescue Psych::SyntaxError, Psych::DisallowedClass => e
+  fail_contract!("catalog YAML is unsafe or invalid: #{e.message}")
+end
+
+def corrective_cases(catalog)
+  groups = catalog["groups"]
+  fail_contract!("groups is not an array") unless groups.is_a?(Array)
+  found = {}
+  groups.each do |group|
+    fail_contract!("group is not a mapping") unless group.is_a?(Hash)
+    cases = group["cases"]
+    fail_contract!("group #{group['id'].inspect} cases is not an array") unless cases.is_a?(Array)
+    cases.each do |test_case|
+      fail_contract!("case is not a mapping") unless test_case.is_a?(Hash)
+      case_id = test_case["id"]
+      next unless CORRECTIVE_CASES.include?(case_id)
+      fail_contract!("duplicate corrective case #{case_id}") if found.key?(case_id)
+      found[case_id] = test_case
+    end
+  end
+  missing = CORRECTIVE_CASES - found.keys
+  fail_contract!("missing corrective cases: #{missing.join(', ')}") unless missing.empty?
+  found
+end
+
+def immutable_projection(catalog)
+  copy = Marshal.load(Marshal.dump(catalog))
+  MUTABLE_ROOT_FIELDS.each { |field| copy.delete(field) }
+  corrective_cases(copy).each_value do |test_case|
+    MUTABLE_CASE_FIELDS.each { |field| test_case.delete(field) }
+  end
+  copy
+end
+
+runtime = load_catalog(ARGV.fetch(0))
+evidence = load_catalog(ARGV.fetch(1))
+test_run = ARGV.fetch(2)
+version = ARGV.fetch(3)
+fail_contract!("policy, topology, cases, or non-evidence fields differ") unless immutable_projection(runtime) == immutable_projection(evidence)
+
+if version == "0.1.3"
+  corrective_cases(runtime).each do |case_id, test_case|
+    fail_contract!("R #{case_id} approvalEvidenceMode is not test-auto") unless test_case["approvalEvidenceMode"] == "test-auto"
+    fail_contract!("R #{case_id} status is not PENDING_AUTHORIZED_E2E") unless test_case["status"] == "PENDING_AUTHORIZED_E2E"
+  end
+end
+
+evidence_cases = corrective_cases(evidence)
+evidence_cases.each do |case_id, test_case|
+  fail_contract!("#{case_id} approvalEvidenceMode is not human-local-tty") unless test_case["approvalEvidenceMode"] == "human-local-tty"
+  fail_contract!("#{case_id} status is not VERIFIED_REAL_E2E") unless test_case["status"] == "VERIFIED_REAL_E2E"
+  fail_contract!("#{case_id} evidenceRef does not equal releaseBinding.testRun") unless test_case["evidenceRef"] == test_run
+end
+RUBY
+
+# The governance contract is one evidence-only commit, not merely equivalent
+# endpoint bytes after an arbitrary commit range. Requiring the complete
+# parent line also rejects merge commits and transient runtime edits that were
+# later reverted before E.
+evidence_parent_line=$(git -C "$repository" rev-list --parents -n 1 "$evidence_commit")
+[ "$evidence_parent_line" = "$evidence_commit $source_commit" ] || {
+	echo "evidence commit must be the single direct child of runtime commit" >&2
+	exit 1
+}
 
 echo "release evidence commit valid: R=$source_commit E=$evidence_commit"

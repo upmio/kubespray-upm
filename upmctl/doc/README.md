@@ -116,11 +116,13 @@ catalog 的每一个 case，并按 case 显式 `status`（没有时才继承所�
 
 ```sh
 make -C upmctl release-gate-status
+RELEASE_VERSION="$(tr -d '\n' < upmctl/RELEASE_VERSION)"
 upmctl/scripts/tests/evaluate-release-gate.sh \
   --require-complete \
-  --expected-version 0.1.2 \
+  --expected-version "$RELEASE_VERSION" \
   --expected-commit "$(git rev-parse HEAD)" \
-  --checksums upmctl/dist/SHA256SUMS
+  --checksums upmctl/dist/SHA256SUMS \
+  --candidate-manifest upmctl/dist/release-candidate.json
 ```
 
 平台 archive 使用精确 allowlist，并明确排除整个 `upmctl/doc`，避免 catalog/testRun
@@ -128,7 +130,9 @@ upmctl/scripts/tests/evaluate-release-gate.sh \
 archive；当前版本 release note 必须在 R 定稿，E 再只修改 canonical catalog 和 catalog 指向的 test-run
 形成证据提交 E 并把 Tag 指向 E；Tag Pipeline 从 catalog
 读取 R，用 R 的提交时间和 source commit 重建同一 archive，然后执行上述完整校验。
-fixture 通过只证明 evaluator 行为，不能被当作 v0.1.2 的真实发布证据。
+fixture 通过只证明 evaluator 行为，不能被当作当前版本的真实发布证据。
+test-run 中提交的是 reviewer 对私有原始证据的结构化 attestation；CI 能验证其覆盖、格式、
+唯一性和候选绑定，但不能读取私有原件、认证 reviewer 身份或独立证明真实控制 TTY。
 
 ## 证据安全
 

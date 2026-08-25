@@ -351,22 +351,26 @@ baseline 的总体判断。
 | canonical `--require-complete` | 预期失败，exit 3；G5/G6 为 `PENDING_AUTHORIZED_E2E` |
 | `git diff --check` | PASS |
 
-本机只执行源码和脚本 fixture 门禁。正式 `0.1.2` 候选、跨平台 archive、顶层
+本机只执行源码和脚本 fixture 门禁。正式 `0.1.3` 候选、跨平台 archive、顶层
 `SHA256SUMS` 和 Release 资产必须由 GitLab Runner 生成；不采用 macOS 本地产物作为发布
 证据。
 
 ### 10.3 尚未完成的发布门槛
 
-当前不能重新发布 `0.1.2`，直到以下外部步骤全部完成：
+本报告早期提出的“重建或移动`upmctl-v0.1.2`”方案已被
+ADR-0008（v0.1.3纠正发布）取代。v0.1.2的Tag、GitLab Release和Registry资产保持不可变；
+当前不能发布`0.1.3`，直到以下外部步骤全部完成：
 
-1. 修复提交进入 `master`，GitLab Runner 的 verify Pipeline 全部通过。
-2. Runner 从该 runtime source commit 生成 `release-evidence-candidate`。
+1. runtime输入提交R进入`master`，GitLab Runner的verify Pipeline全部通过，并从
+   `RELEASE_VERSION=0.1.3`生成确定的`ReleaseCandidate`。
+2. 受保护默认分支的Web Pipeline从R生成专用`release-evidence-candidate`并验证同一
+   `candidateId`。
 3. 非 root 运维人员在隔离维护窗口和真实人类控制 TTY 中完成受影响的 G5/G6 破坏性
    Approval、fresh Preflight、Apply、Operation、verify/report 验收。
 4. evidence-only commit 只更新 canonical catalog 与其指向的新 test-run，并绑定 Runner
-   生成的两个 Linux amd64 archive SHA-256。
-5. 经明确确认后重建现有附注标签 `upmctl-v0.1.2`，由 GitLab Tag Pipeline 完成
-   artifact gate、Generic Package Registry 和 GitLab Release 协调发布。
+   生成的`candidateId`、顶层`SHA256SUMS`及两个 Linux amd64 archive SHA-256。
+5. 创建新的附注标签`upmctl-v0.1.3`指向该证据提交；Tag Pipeline从绑定的R重建相同字节，
+   通过完整artifact gate后再创建v0.1.3 Package与GitLab Release。
 
-其中第 5 步会移动已经发布过的同名标签，属于破坏性供应链操作；在精确确认远端 tag、
-Release、Package 和 Pipeline 状态前不得执行。
+任何步骤都不得移动或覆盖`upmctl-v0.1.2`。如果候选身份、真实证据或完整门禁不一致，
+v0.1.3继续阻塞，而不是回写组级汇总或复用test-auto结果。

@@ -25,6 +25,16 @@
 | UPMCTL-OBS-002 | MUST | 顶层`status`必须聚合Context、Config Validation和VM Observed State |
 | UPMCTL-ERR-001 | MUST | 错误包含稳定 code、message、details、remediation 和 requestId |
 
+## 发布与候选身份
+
+| ID | Priority | Requirement |
+| --- | --- | --- |
+| UPMCTL-REL-001 | MUST | 当前纠正发布版本必须只从`RELEASE_VERSION`读取；开发构建从它派生`<version>-dev`，正式候选、证据和Tag使用同一个精确版本且不允许独立硬编码漂移 |
+| UPMCTL-REL-002 | MUST | `ReleaseCandidate`必须以确定性`candidateId`绑定版本、runtime源码提交、顶层`SHA256SUMS`摘要及两个Linux amd64实测archive的实际字节摘要，在消费边界重新验证文件类型、清单和字节，并作为独立长期Release资产保存 |
+| UPMCTL-REL-003 | MUST | 已发布的v0.1.2 Tag、Release和Registry资产保持不可变；v0.1.3只承接发布资格纠正，onboarding、环境规格和容量预设等新功能顺延到v0.1.4 |
+| UPMCTL-REL-004 | MUST | 正式Release PASS必须由授权人逐case执行并复核受影响破坏性场景的人类本地控制TTY Approval、fresh Preflight、Operation和终态私有证据，并提交与同一ReleaseCandidate绑定的reviewer attestation；CI必须fail-closed校验attestation结构、覆盖、唯一性和候选/摘要一致性，但不得把该结构校验描述为对未提交私有字节、真实TTY或reviewer身份的独立机器认证；test-auto或组级汇总不得满足该门禁 |
+| UPMCTL-REL-005 | MUST | v0.1.3发布工具链必须由`.go-version`、`go.mod`的`toolchain`和`versions.yaml`的`release_toolchain`唯一且一致地固定为精确Go `1.26.7`；CI和本地release必须拒绝其他实际编译器版本，任何工具链升级都视为runtime发布输入变化并要求重建候选、制品和真实验收证据 |
+
 ## Plan、审批和执行
 
 | ID | Priority | Requirement |

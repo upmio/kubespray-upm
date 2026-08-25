@@ -6,6 +6,9 @@ SHELL := /bin/sh
 
 BINARY ?= bin/upmctl
 DIST_DIR ?= dist
+RELEASE_VERSION := $(shell ./scripts/build-metadata.sh release-version)
+CHECKSUMS ?=
+CANDIDATE_MANIFEST ?=
 BUILDINFO_PACKAGE := github.com/upmio/kubespray-upm/upmctl/internal/buildinfo
 GO_FILES := $(shell find . -path './vendor' -prune -o -name '*.go' -type f -print)
 
@@ -70,10 +73,11 @@ test-release-packaging:
 	./scripts/tests/test_test_candidate_partition.sh
 	./scripts/tests/test_bootstrap_release.sh
 	./scripts/tests/test_release_smoke_companion.sh
+	./scripts/tests/test_release_candidate.sh
 
 release-gate-status:
-	./scripts/tests/evaluate-release-gate.sh $(if $(filter 1 true yes,$(REQUIRE_COMPLETE)),--require-complete) \
-		--expected-version '$(if $(CI_COMMIT_TAG),$(patsubst upmctl-v%,%,$(CI_COMMIT_TAG)),0.1.2)' \
+	./scripts/tests/evaluate-release-gate.sh $(if $(filter 1 true yes,$(REQUIRE_COMPLETE)),--require-complete) $(if $(CHECKSUMS),--checksums '$(CHECKSUMS)') $(if $(CANDIDATE_MANIFEST),--candidate-manifest '$(CANDIDATE_MANIFEST)') \
+		--expected-version '$(if $(CI_COMMIT_TAG),$(patsubst upmctl-v%,%,$(CI_COMMIT_TAG)),$(RELEASE_VERSION))' \
 		--expected-commit '$(if $(CI_COMMIT_SHA),$(CI_COMMIT_SHA),$(shell git rev-parse HEAD))'
 
 test-cli-audit: build

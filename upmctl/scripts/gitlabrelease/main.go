@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,15 +19,18 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	productName   = "upmctl"
-	checksumFile  = "SHA256SUMS"
-	packageFormat = "upmctl"
+	productName          = "upmctl"
+	checksumFile         = "SHA256SUMS"
+	releaseCandidateFile = "release-candidate.json"
+	packageFormat        = "upmctl"
+
+	candidateProvenanceStart = "<!-- upmctl-release-candidate-provenance:start -->"
+	candidateProvenanceEnd   = "<!-- upmctl-release-candidate-provenance:end -->"
 )
 
 type assetLink struct {
@@ -66,6 +70,11 @@ type publisher struct {
 type checksumEntry struct {
 	Digest   string
 	Filename string
+}
+
+type releaseCandidateProvenance struct {
+	CandidateID    string
+	ManifestSHA256 string
 }
 
 func main() {
@@ -108,13 +117,12 @@ func main() {
 	if err := verifyChecksums(dist, entries); err != nil {
 		fatalf("verify release checksums: %v", err)
 	}
-
-	files := make([]string, 0, len(entries)+1)
-	files = append(files, checksumFile)
-	for _, entry := range entries {
-		files = append(files, entry.Filename)
+	candidate, err := loadReleaseCandidateProvenance(filepath.Join(dist, releaseCandidateFile), version, commit)
+	if err != nil {
+		fatalf("load release candidate: %v", err)
 	}
-	sort.Strings(files)
+
+	files := releaseAssetFiles(entries)
 
 	p := &publisher{
 		apiBase:    apiBase,
@@ -134,11 +142,11 @@ func main() {
 		})
 	}
 
-	description, err := readDescription(descriptionFile, version, tag, commit, pipelineURL, filepath.Join(dist, checksumFile))
+	description, err := readDescription(descriptionFile, version, tag, commit, pipelineURL, filepath.Join(dist, checksumFile), candidate)
 	if err != nil {
 		fatalf("read release description: %v", err)
 	}
-	if err := p.reconcileRelease(tag, version, description, links); err != nil {
+	if err := p.reconcileRelease(tag, version, description, links, candidate); err != nil {
 		fatalf("reconcile GitLab Release: %v", err)
 	}
 	fmt.Printf("GitLab Release %s published with %d package assets\n", tag, len(links))
@@ -180,6 +188,72 @@ func validateReleaseEntries(entries []checksumEntry, version string) error {
 	return nil
 }
 
+func releaseAssetFiles(entries []checksumEntry) []string {
+	files := make([]string, 0, len(entries)+2)
+	files = append(files, checksumFile, releaseCandidateFile)
+	for _, entry := range entries {
+		files = append(files, entry.Filename)
+	}
+	sort.Strings(files)
+	return files
+}
+
+func loadReleaseCandidateProvenance(path, expectedVersion, expectedCommit string) (releaseCandidateProvenance, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return releaseCandidateProvenance{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return releaseCandidateProvenance{}, fmt.Errorf("%s must be a regular non-symlink file", releaseCandidateFile)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return releaseCandidateProvenance{}, err
+	}
+	var manifest struct {
+		Kind         string `json:"kind"`
+		CandidateID  string `json:"candidateId"`
+		Version      string `json:"version"`
+		SourceCommit string `json:"sourceCommit"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&manifest); err != nil {
+		return releaseCandidateProvenance{}, fmt.Errorf("decode %s: %w", releaseCandidateFile, err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return releaseCandidateProvenance{}, fmt.Errorf("decode %s: multiple JSON values", releaseCandidateFile)
+		}
+		return releaseCandidateProvenance{}, fmt.Errorf("decode %s trailing data: %w", releaseCandidateFile, err)
+	}
+	if manifest.Kind != "ReleaseCandidate" {
+		return releaseCandidateProvenance{}, fmt.Errorf("%s kind is %q, want ReleaseCandidate", releaseCandidateFile, manifest.Kind)
+	}
+	if !validCandidateID(manifest.CandidateID) {
+		return releaseCandidateProvenance{}, fmt.Errorf("%s candidateId is not sha256:<64 lowercase hex>", releaseCandidateFile)
+	}
+	if manifest.Version != expectedVersion {
+		return releaseCandidateProvenance{}, fmt.Errorf("%s version is %q, want %q", releaseCandidateFile, manifest.Version, expectedVersion)
+	}
+	if manifest.SourceCommit != expectedCommit {
+		return releaseCandidateProvenance{}, fmt.Errorf("%s sourceCommit is %q, want %q", releaseCandidateFile, manifest.SourceCommit, expectedCommit)
+	}
+	digest := sha256.Sum256(data)
+	return releaseCandidateProvenance{
+		CandidateID:    manifest.CandidateID,
+		ManifestSHA256: hex.EncodeToString(digest[:]),
+	}, nil
+}
+
+func validCandidateID(candidateID string) bool {
+	digest, ok := strings.CutPrefix(candidateID, "sha256:")
+	if !ok || len(digest) != sha256.Size*2 || digest != strings.ToLower(digest) {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
+}
+
 func (p *publisher) ensurePackage(path, filename string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -188,16 +262,16 @@ func (p *publisher) ensurePackage(path, filename string) error {
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("release asset is not a regular file: %s", filename)
 	}
+	localDigest, err := fileDigest(path)
+	if err != nil {
+		return err
+	}
 	assetURL := p.packageURL + "/" + url.PathEscape(filename)
 	remoteDigest, found, err := p.packageDigest(assetURL)
 	if err != nil {
 		return err
 	}
 	if found {
-		localDigest, err := fileDigest(path)
-		if err != nil {
-			return err
-		}
 		if localDigest != remoteDigest {
 			return fmt.Errorf("existing package checksum mismatch for %s: local %s, remote %s", filename, localDigest, remoteDigest)
 		}
@@ -224,9 +298,29 @@ func (p *publisher) ensurePackage(path, filename string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
 		return fmt.Errorf("upload package: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
+	}
+	// Release the upload connection before issuing the read-after-write GET.
+	// Keeping the response body open can deadlock clients whose transport only
+	// permits one connection per host.
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		_ = resp.Body.Close()
+		return fmt.Errorf("drain upload response: %w", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		return fmt.Errorf("close upload response: %w", err)
+	}
+	publishedDigest, published, err := p.packageDigest(assetURL)
+	if err != nil {
+		return fmt.Errorf("verify uploaded package: %w", err)
+	}
+	if !published {
+		return fmt.Errorf("verify uploaded package: %s is missing after upload", filename)
+	}
+	if publishedDigest != localDigest {
+		return fmt.Errorf("uploaded package checksum mismatch for %s: local %s, remote %s", filename, localDigest, publishedDigest)
 	}
 	return nil
 }
@@ -268,8 +362,19 @@ func fileDigest(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func (p *publisher) reconcileRelease(tag, version, generatedDescription string, links []assetLink) error {
+func (p *publisher) reconcileRelease(tag, version, generatedDescription string, links []assetLink, candidate releaseCandidateProvenance) error {
+	if _, _, err := planReleaseLinkReconciliation(nil, links, version); err != nil {
+		return err
+	}
 	existing, found, err := p.getRelease(tag)
+	if err != nil {
+		return err
+	}
+	descriptionBase := generatedDescription
+	if found && existing.Description != "" {
+		descriptionBase = existing.Description
+	}
+	description, err := mergeCandidateProvenance(descriptionBase, candidate)
 	if err != nil {
 		return err
 	}
@@ -278,34 +383,20 @@ func (p *publisher) reconcileRelease(tag, version, generatedDescription string, 
 			Name:        productName + " v" + version,
 			TagName:     tag,
 			Ref:         tag,
-			Description: generatedDescription,
+			Description: description,
 			Assets:      &releaseAssets{Links: links},
 		}
-		return p.sendRelease(http.MethodPost, p.releasesURL(), payload, http.StatusCreated, http.StatusOK)
+		if err := p.sendRelease(http.MethodPost, p.releasesURL(), payload, http.StatusCreated, http.StatusOK); err != nil {
+			return err
+		}
+		return p.verifyReleasePostcondition(tag, version, description, links, nil)
 	}
 
-	matched := make(map[string]struct{}, len(links))
-	desiredByName := make(map[string]assetLink, len(links))
-	for _, link := range links {
-		desiredByName[link.Name] = link
+	missing, preserved, err := planReleaseLinkReconciliation(existing.Assets.Links, links, version)
+	if err != nil {
+		return err
 	}
-	for _, current := range existing.Assets.Links {
-		desired, ok := desiredByName[current.Name]
-		if ok && sameReleaseLink(current, desired) {
-			matched[current.Name] = struct{}{}
-			continue
-		}
-		if current.ID <= 0 {
-			return fmt.Errorf("existing release link %q has no valid ID", current.Name)
-		}
-		if err := p.deleteReleaseLink(tag, current.ID); err != nil {
-			return fmt.Errorf("delete release link %q: %w", current.Name, err)
-		}
-	}
-	for _, desired := range links {
-		if _, ok := matched[desired.Name]; ok {
-			continue
-		}
+	for _, desired := range missing {
 		if err := p.createReleaseLink(tag, desired); err != nil {
 			return fmt.Errorf("create release link %q: %w", desired.Name, err)
 		}
@@ -315,14 +406,14 @@ func (p *publisher) reconcileRelease(tag, version, generatedDescription string, 
 	if name == "" {
 		name = productName + " v" + version
 	}
-	description := existing.Description
-	if description == "" {
-		description = generatedDescription
-	}
 	payload := releaseRequest{Name: name, Description: description}
 	if err := p.sendRelease(http.MethodPut, p.releaseURL(tag), payload, http.StatusOK); err != nil {
 		return err
 	}
+	return p.verifyReleasePostcondition(tag, version, description, links, preserved)
+}
+
+func (p *publisher) verifyReleasePostcondition(tag, version, description string, links, preserved []assetLink) error {
 	updated, found, err := p.getRelease(tag)
 	if err != nil {
 		return err
@@ -330,30 +421,99 @@ func (p *publisher) reconcileRelease(tag, version, generatedDescription string, 
 	if !found {
 		return errors.New("release disappeared during link verification")
 	}
-	if !sameReleaseLinks(updated.Assets.Links, links) {
-		return fmt.Errorf("release link postcondition failed: found %d links, expected %d", len(updated.Assets.Links), len(links))
+	if updated.Description != description {
+		return errors.New("release description provenance postcondition failed")
+	}
+	stillMissing, _, err := planReleaseLinkReconciliation(updated.Assets.Links, links, version)
+	if err != nil {
+		return fmt.Errorf("release link postcondition failed: %w", err)
+	}
+	if len(stillMissing) != 0 {
+		return fmt.Errorf("release link postcondition failed: %d managed links are missing", len(stillMissing))
+	}
+	if !containsReleaseLinks(updated.Assets.Links, preserved) {
+		return errors.New("release link postcondition failed: an unknown link was not preserved")
 	}
 	return nil
+}
+
+func managedReleaseAssetNames(version string) map[string]struct{} {
+	return map[string]struct{}{
+		checksumFile:         {},
+		releaseCandidateFile: {},
+		fmt.Sprintf("upmctl_%s_darwin_arm64.tar.gz", version):                 {},
+		fmt.Sprintf("upmctl_%s_linux_amd64.tar.gz", version):                  {},
+		fmt.Sprintf("upmctl_%s_linux_arm64.tar.gz", version):                  {},
+		fmt.Sprintf("kubespray-upm-bootstrap_%s_linux_amd64.tar.gz", version): {},
+	}
+}
+
+func planReleaseLinkReconciliation(current, desired []assetLink, version string) ([]assetLink, []assetLink, error) {
+	managedNames := managedReleaseAssetNames(version)
+	if len(desired) != len(managedNames) {
+		return nil, nil, fmt.Errorf("managed release links must contain exactly %d assets, found %d", len(managedNames), len(desired))
+	}
+	desiredByName := make(map[string]assetLink, len(desired))
+	for _, link := range desired {
+		if _, managed := managedNames[link.Name]; !managed {
+			return nil, nil, fmt.Errorf("unexpected managed release link %q", link.Name)
+		}
+		if link.URL == "" || link.LinkType != "package" {
+			return nil, nil, fmt.Errorf("managed release link %q must be a package URL", link.Name)
+		}
+		if _, duplicate := desiredByName[link.Name]; duplicate {
+			return nil, nil, fmt.Errorf("duplicate managed release link %q", link.Name)
+		}
+		desiredByName[link.Name] = link
+	}
+	for name := range managedNames {
+		if _, ok := desiredByName[name]; !ok {
+			return nil, nil, fmt.Errorf("managed release link %q is missing", name)
+		}
+	}
+
+	matched := make(map[string]struct{}, len(desired))
+	preserved := make([]assetLink, 0, len(current))
+	for _, existing := range current {
+		if _, managed := managedNames[existing.Name]; !managed {
+			preserved = append(preserved, existing)
+			continue
+		}
+		if _, duplicate := matched[existing.Name]; duplicate {
+			return nil, nil, fmt.Errorf("managed release link conflict for %q: duplicate existing links", existing.Name)
+		}
+		want := desiredByName[existing.Name]
+		if !sameReleaseLink(existing, want) {
+			return nil, nil, fmt.Errorf("managed release link conflict for %q", existing.Name)
+		}
+		matched[existing.Name] = struct{}{}
+	}
+
+	missing := make([]assetLink, 0, len(desired)-len(matched))
+	for _, link := range desired {
+		if _, ok := matched[link.Name]; !ok {
+			missing = append(missing, link)
+		}
+	}
+	return missing, preserved, nil
 }
 
 func sameReleaseLink(current, desired assetLink) bool {
 	return current.Name == desired.Name && current.URL == desired.URL && current.LinkType == desired.LinkType
 }
 
-func sameReleaseLinks(current, desired []assetLink) bool {
-	if len(current) != len(desired) {
-		return false
-	}
-	byName := make(map[string]assetLink, len(current))
-	for _, link := range current {
-		if _, duplicate := byName[link.Name]; duplicate {
-			return false
+func containsReleaseLinks(current, expected []assetLink) bool {
+	used := make([]bool, len(current))
+	for _, want := range expected {
+		found := false
+		for index, actual := range current {
+			if !used[index] && sameReleaseLink(actual, want) {
+				used[index] = true
+				found = true
+				break
+			}
 		}
-		byName[link.Name] = link
-	}
-	for _, link := range desired {
-		actual, ok := byName[link.Name]
-		if !ok || !sameReleaseLink(actual, link) {
+		if !found {
 			return false
 		}
 	}
@@ -376,22 +536,6 @@ func (p *publisher) createReleaseLink(tag string, link assetLink) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitLab Release Links API: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
-	}
-	return nil
-}
-
-func (p *publisher) deleteReleaseLink(tag string, linkID int) error {
-	req, err := p.newRequest(http.MethodDelete, p.releaseLinkURL(tag, linkID), nil, "")
-	if err != nil {
-		return err
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("GitLab Release Links API: HTTP %d: %s", resp.StatusCode, responseSnippet(resp.Body))
 	}
 	return nil
@@ -462,10 +606,6 @@ func (p *publisher) releaseLinksURL(tag string) string {
 	return p.releaseURL(tag) + "/assets/links"
 }
 
-func (p *publisher) releaseLinkURL(tag string, linkID int) string {
-	return p.releaseLinksURL(tag) + "/" + strconv.Itoa(linkID)
-}
-
 func (p *publisher) releasesURL() string {
 	return fmt.Sprintf("%s/projects/%s/releases", p.apiBase, url.PathEscape(p.projectID))
 }
@@ -534,7 +674,7 @@ func verifyChecksums(dist string, entries []checksumEntry) error {
 	return nil
 }
 
-func readDescription(path, version, tag, commit, pipelineURL, checksumsPath string) (string, error) {
+func readDescription(path, version, tag, commit, pipelineURL, checksumsPath string, candidate releaseCandidateProvenance) (string, error) {
 	var notes []byte
 	if path != "" {
 		data, err := os.ReadFile(path)
@@ -569,7 +709,55 @@ func readDescription(path, version, tag, commit, pipelineURL, checksumsPath stri
 		builder.WriteByte('\n')
 	}
 	builder.WriteString("```\n")
-	return builder.String(), nil
+	return mergeCandidateProvenance(builder.String(), candidate)
+}
+
+func renderCandidateProvenance(candidate releaseCandidateProvenance) string {
+	return fmt.Sprintf(
+		"%s\n## Release candidate provenance\n\nCandidate ID: `%s`\n\nManifest: `%s`\n\nManifest SHA-256: `%s`\n%s",
+		candidateProvenanceStart,
+		candidate.CandidateID,
+		releaseCandidateFile,
+		candidate.ManifestSHA256,
+		candidateProvenanceEnd,
+	)
+}
+
+func mergeCandidateProvenance(description string, candidate releaseCandidateProvenance) (string, error) {
+	if !validCandidateID(candidate.CandidateID) || !validSHA256Digest(candidate.ManifestSHA256) {
+		return "", errors.New("invalid release candidate provenance")
+	}
+	block := renderCandidateProvenance(candidate)
+	startCount := strings.Count(description, candidateProvenanceStart)
+	endCount := strings.Count(description, candidateProvenanceEnd)
+	if startCount == 0 && endCount == 0 {
+		prefix := strings.TrimRight(description, "\n")
+		if prefix == "" {
+			return block, nil
+		}
+		return prefix + "\n\n" + block, nil
+	}
+	if startCount != 1 || endCount != 1 {
+		return "", errors.New("existing release candidate provenance conflicts with the current candidate")
+	}
+	start := strings.Index(description, candidateProvenanceStart)
+	endOffset := strings.Index(description[start:], candidateProvenanceEnd)
+	if endOffset < 0 {
+		return "", errors.New("existing release candidate provenance conflicts with the current candidate")
+	}
+	end := start + endOffset + len(candidateProvenanceEnd)
+	if description[start:end] != block {
+		return "", errors.New("existing release candidate provenance conflicts with the current candidate")
+	}
+	return description, nil
+}
+
+func validSHA256Digest(digest string) bool {
+	if len(digest) != sha256.Size*2 || digest != strings.ToLower(digest) {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
 }
 
 func responseSnippet(reader io.Reader) string {

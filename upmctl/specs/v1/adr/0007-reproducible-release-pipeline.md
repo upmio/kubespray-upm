@@ -2,7 +2,7 @@
 
 ## 状态
 
-已接受（v0.1.0 发布后生效；不回写已发布的 `upmctl-v0.1.0`）。
+已接受（v0.1.0 发布后生效；2026-08-25 为 v0.1.3 修订工具链版本；不回写已发布版本）。
 
 ## 背景
 
@@ -12,7 +12,8 @@ CI artifact 保留期。
 
 ## 决策
 
-1. `upmctl/.go-version` 和 `upmctl/go.mod` 的 `toolchain` 固定发布工具链为 Go `1.26.5`。
+1. `upmctl/.go-version` 和 `upmctl/go.mod` 的 `toolchain` 固定发布工具链为同一个精确版本；
+   v0.1.3 的发布工具链为 Go `1.26.7`。
    所有 CI Job 先运行 `scripts/check-go-toolchain.sh`，`make release` 也强制执行同一门禁；
    `go 1.24.0` 仍表示最低语言/模块兼容版本。所有名为 `linux_amd64` 的正式制品和测试
    二进制同时固定 `GOAMD64=v1`，不得继承构建主机的微架构级别；该文件名因此始终表示
@@ -33,6 +34,13 @@ CI artifact 保留期。
    打包，且 release gate 的`releaseInputPaths`同样排除该目录。发布采用`R(runtime source)
    -> E(evidence-only) -> Tag(E)`：R构建并接受真实验收，E只写入`upmctl/doc`证据；Tag
    Pipeline以R的version、commit和epoch重建并验证同字节archive，从而消除证据自引用。
+
+## v0.1.3 修订（2026-08-25）
+
+本 ADR 最初将工具链固定为 Go `1.26.5`。v0.1.3 的真实候选和 evidence-only 提交尚未产生前，
+Go `1.26.6` 已发布安全修复，Go `1.26.7` 又修复了 `net/http`；因此发布输入整体更新为精确的
+Go `1.26.7`。该修订不放宽精确版本门禁，也不改变最低语言/模块兼容版本。旧版本发布记录继续
+保留其实际使用的 Go `1.26.5`，不得回写。
 
 ## 后果
 
