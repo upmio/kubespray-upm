@@ -110,12 +110,12 @@ requirements:
     tests: [upmctl/internal/plan/planner_test.go, upmctl/internal/plan/contract_test.go, upmctl/internal/plan/store_test.go, upmctl/internal/readiness/readiness_test.go, upmctl/internal/app/app_test.go, upmctl/internal/cli/cli_test.go, upmctl/internal/contract/schema_contract_test.go]
 
   UPMCTL-SAFE-001:
-    status: verified
+    status: in_progress
     phase: phase-m1-environment-lifecycle
-    verified_scope: Phase 2b2a human-TTY Approval and Revocation control-plane evidence plus isolated tagged test-auto Approval evidence
+    implemented_scope: human-TTY Approval and Revocation control-plane plus isolated tagged test-auto Approval evidence
     current_scope: R1 ordinary Worker vm.start, R2 ordinary Worker vm.stop/vm.restart, R3 fixed cluster lifecycle/deploy/destroy and one-tail-Worker node.add, plus R2 one-tail-Worker node.remove/recovery Approval, Claim, Operation and fixed-executor enforcement
-    verified_real_evidence: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
-    remaining_scope: action-specific recovery for unsupported/future workflows, addon lifecycle, and MCP writes
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY G4/G5/G6 release evidence, action-specific recovery for unsupported/future workflows, addon lifecycle, and MCP writes
     specifications: [state-and-safety.md, cli-contract.md, architecture.md, codex-skill.md, mcp-reservation.md, implementation-plan.md, acceptance.md, schemas/approval.schema.json, schemas/approval-revocation.schema.json, schemas/plan-claim.schema.json, schemas/admission.schema.json, schemas/approval-status.schema.json, schemas/preflight-result.schema.json]
     acceptance: [AC-SAFE-001, AC-APR-001, AC-APR-002, AC-APR-003, AC-APR-004, AC-APR-005, AC-APR-006, AC-APR-007, AC-APR-008, AC-APR-009, AC-APR-010, AC-APPLY-001, AC-APPLY-002, AC-APPLY-003, AC-APPLY-004, AC-APPLY-005]
     implementation: [upmctl/internal/controlstate/store.go, upmctl/internal/approval/model.go, upmctl/internal/approval/store.go, upmctl/internal/admission/model.go, upmctl/internal/admission/validate.go, upmctl/internal/admission/artifact.go, upmctl/internal/admission/store.go, upmctl/internal/terminal/terminal.go, upmctl/internal/readiness/model.go, upmctl/internal/readiness/readiness.go, upmctl/internal/envlock/envlock.go, upmctl/internal/operation, upmctl/internal/executor/vmstart, upmctl/internal/executor/vmstop, upmctl/internal/executor/kubectlmaintenance, upmctl/internal/nodehealth, upmctl/internal/app/approval.go, upmctl/internal/app/apply.go, upmctl/internal/app/lifecycle_apply.go, upmctl/internal/app/lifecycle_admission.go, upmctl/internal/app/lifecycle_operation.go, upmctl/internal/app/app.go, upmctl/internal/cli/cli.go]
@@ -154,48 +154,49 @@ requirements:
     tests: [upmctl/internal/vm/service_test.go]
 
   UPMCTL-VAGR-002:
-    status: verified
+    status: in_progress
     phase: phase-3a-worker-vm-lifecycle
     current_scope: ordinary Worker vm.start and lifecycle restart start boundary with exact no-provision argv only
     specifications: [vm-lifecycle.md, state-and-safety.md, cli-contract.md, integrations.md, acceptance.md]
     acceptance: [AC-APPLY-001, AC-APPLY-006, AC-APPLY-007, AC-APPLY-008, AC-APPLY-009, AC-APPLY-010, AC-APPLY-011, AC-APPLY-012, AC-APPLY-013, AC-OP-010]
     implementation: [upmctl/internal/runner, upmctl/internal/executor/vmstart, upmctl/internal/nodehealth, upmctl/internal/app/apply.go, upmctl/internal/cli/cli.go]
     tests: [upmctl/internal/runner/runner_test.go, upmctl/internal/executor/vmstart/executor_test.go, upmctl/internal/nodehealth/nodehealth_test.go, upmctl/internal/app/apply_test.go, upmctl/internal/cli/cli_test.go]
-    verified_real_scope: rc7 Linux/libvirt human-TTY vm.start and restart-start boundary on 192.168.21.95
-    real_evidence: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
-    remaining_scope: future action-specific recovery; no blind replay is supported
+    functional_scope: Linux/libvirt vm.start and restart-start boundary with test-auto Approval on 192.168.20.91
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY revalidation and future action-specific recovery; no blind replay is supported
 
   UPMCTL-VAGR-003:
-    status: verified
+    status: in_progress
     current_phase: phase-3a-worker-vm-lifecycle
     implemented_scope: R2 ordinary-Worker vm.stop/vm.restart immutable evidence, fresh lifecycle preflight, fixed cordon/drain/halt/start/uncordon executors, postcondition verification, durable per-step receipts, and non-replay safety
     current_safety_boundary: only managed libvirt ordinary Workers k8s-3 through k8s-8 may execute after local human Approval and fresh READY preflight; isolated test candidates may use the explicit tagged test-auto Approval gate; k8s-1, R3 k8s-2, and out-of-range targets cannot mutate
-    verified_real_scope: rc7 Linux/libvirt human-TTY vm.stop and vm.restart E2E on 192.168.21.95
-    real_evidence: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
-    remaining_scope: future action-specific recovery; ordinary Worker resume remains deliberately unavailable
+    functional_scope: Linux/libvirt vm.stop and vm.restart E2E with test-auto Approval on 192.168.20.91
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY revalidation and future action-specific recovery; ordinary Worker resume remains deliberately unavailable
     specifications: [vm-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-VM-STOP-001, AC-M1-VM-STOP-002, AC-M1-VM-STOP-003, AC-M1-VM-STOP-004, AC-M1-VM-STOP-005, AC-M1-VM-RESTART-001, AC-M1-VM-RESTART-002, AC-M1-VM-RESTART-003]
     implementation: [upmctl/internal/inventory, upmctl/internal/topology, upmctl/internal/disruption, upmctl/internal/plan/maintenance.go, upmctl/internal/plan/planner_vm_lifecycle.go, upmctl/internal/readiness/readiness.go, upmctl/internal/executor/vmstop, upmctl/internal/executor/kubectlmaintenance, upmctl/internal/app/lifecycle_admission.go, upmctl/internal/app/lifecycle_operation.go, upmctl/internal/app/lifecycle_apply.go]
     tests: [upmctl/internal/inventory/inventory_test.go, upmctl/internal/topology/topology_test.go, upmctl/internal/disruption/checker_test.go, upmctl/internal/plan/maintenance_test.go, upmctl/internal/plan/planner_vm_lifecycle_test.go, upmctl/internal/readiness/readiness_test.go, upmctl/internal/executor/vmstop/executor_test.go, upmctl/internal/executor/kubectlmaintenance/executor_test.go, upmctl/internal/app/lifecycle_admission_test.go, upmctl/internal/app/lifecycle_apply_test.go, upmctl/internal/operation/operation_test.go, upmctl/internal/contract/lifecycle_schema_contract_test.go]
 
   UPMCTL-VAGR-004:
-    status: verified
+    status: in_progress
     current_phase: phase-3a-worker-vm-lifecycle
     implemented_scope: planning and Apply-time fresh topology validation; k8s-1 rejection; k8s-2/R3 and ordinary Worker/R2 roles from the generated inventory; exact k8s-3..k8s-8 executor allowlist
-    verified_real_scope: rc7 authorized human-TTY evidence for ordinary Worker VM lifecycle
-    real_evidence: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+    functional_scope: ordinary Worker VM lifecycle topology and executor boundary with test-auto Approval
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY revalidation
     specifications: [vm-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-VM-STOP-001]
     implementation: [upmctl/internal/inventory, upmctl/internal/topology, upmctl/internal/plan/planner_vm_lifecycle.go, upmctl/internal/app/lifecycle_admission.go, upmctl/internal/app/lifecycle_operation.go]
     tests: [upmctl/internal/inventory/inventory_test.go, upmctl/internal/topology/topology_test.go, upmctl/internal/plan/planner_vm_lifecycle_test.go, upmctl/internal/app/lifecycle_admission_test.go, upmctl/internal/app/lifecycle_apply_test.go]
 
   UPMCTL-VAGR-005:
-    status: verified
+    status: in_progress
     current_phase: phase-3c-cluster-lifecycle
     implemented_scope: immutable fixed-topology cluster Plan, CLI, local-human R3 Approval, fresh read-only topology/VM-state Preflight, Claim and durable Operation journal, fixed Vagrant executor, command/postcondition receipts, Managed State publication, and full-cluster verification
-    verified_real_scope: cluster.destroy recovery cleanup and cluster.deploy clean rebuild plus fixed-topology cluster.deploy/destroy/start/stop/restart E2E on 192.168.21.95, including immutable Plan/Approval/Preflight/Operation evidence, 7 VM/Node identity bindings, final verify/report, and rc7 cluster.start recovery from PARTIAL without replay
-    real_evidence: [upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md, upmctl/doc/test-run-192.168.21.95-20260730-m1-final.md, upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md]
-    remaining_scope: future action-specific recovery for faults not covered by receipt-bound observation; no blind replay or automatic compensation is supported
+    functional_scope: fixed-topology cluster.deploy/destroy/start/stop/restart E2E with test-auto Approval on 192.168.20.91, including immutable Plan/Preflight/Operation evidence, 7 VM/Node identity bindings and final verify/report
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY revalidation and future action-specific recovery for faults not covered by receipt-bound observation; no blind replay or automatic compensation is supported
     specifications: [vm-lifecycle.md, phase-3c-cluster-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-CLUSTER-001, AC-M1-CLUSTER-002, AC-M1-CLUSTER-003]
     implementation: [upmctl/internal/topology/cluster.go, upmctl/internal/clusterlifecycle/workflow.go, upmctl/internal/plan/planner_cluster_lifecycle.go, upmctl/internal/plan/contract.go, upmctl/internal/operation/model.go, upmctl/internal/operation/validate.go, upmctl/internal/readiness/readiness.go, upmctl/internal/app/approval.go, upmctl/internal/app/app.go, upmctl/internal/app/apply.go, upmctl/internal/app/cluster_operation.go, upmctl/internal/app/cluster_runtime.go, upmctl/internal/app/recovery.go, upmctl/internal/app/environment_apply.go, upmctl/internal/executor/clustervagrant, upmctl/internal/executor/environment, upmctl/internal/clusterhealth, vagrant_setup_scripts/Vagrantfile]
@@ -210,28 +211,31 @@ requirements:
     specifications: [vm-lifecycle.md, codex-skill.md]
 
   UPMCTL-VAGR-008:
-    status: verified
+    status: in_progress
     current_phase: phase-3a-worker-vm-lifecycle
     specifications: [vm-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-VM-STOP-003, AC-M1-VM-RESTART-001]
     implementation: [upmctl/internal/executor/vmstop, upmctl/internal/executor/vmstart, upmctl/internal/app/lifecycle_apply.go]
     tests: [upmctl/internal/executor/vmstop/executor_test.go, upmctl/internal/executor/vmstart/executor_test.go, upmctl/internal/app/lifecycle_apply_test.go]
-    real_evidence: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY revalidation
 
   UPMCTL-VAGR-009:
-    status: verified
+    status: in_progress
     current_phase: phase-3a-worker-vm-lifecycle
     specifications: [vm-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-VM-RESTART-002, AC-M1-VM-RESTART-003]
     implementation: [upmctl/internal/executor/kubectlmaintenance, upmctl/internal/app/lifecycle_apply.go, upmctl/internal/app/recovery.go]
     tests: [upmctl/internal/executor/kubectlmaintenance/executor_test.go, upmctl/internal/app/lifecycle_apply_test.go, upmctl/internal/app/recovery_test.go]
-    real_evidence: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY revalidation
 
   UPMCTL-VAGR-010:
     status: implemented
     current_phase: phase-3c-cluster-lifecycle
     implemented_scope: R3 Plan/TTY Approval/fresh read-only Preflight, Claim, durable Operation, fixed Vagrant cluster workflow, postcondition evidence, Managed State publication, and verify/report integration
-    real_evidence: [upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md, upmctl/doc/test-run-192.168.21.95-20260730-m1-final.md]
+    functional_evidence: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
+    remaining_scope: current-candidate human-TTY revalidation
     specifications: [vm-lifecycle.md, phase-3c-cluster-lifecycle.md, adr/0005-m1-vm-and-cluster-lifecycle.md, acceptance.md]
     acceptance: [AC-M1-CLUSTER-001, AC-M1-CLUSTER-002, AC-M1-CLUSTER-003]
     implementation: [upmctl/internal/app/cluster_runtime.go, upmctl/internal/app/recovery.go, upmctl/internal/executor/clustervagrant, upmctl/internal/clusterhealth, vagrant_setup_scripts/Vagrantfile]
@@ -390,7 +394,7 @@ requirements:
     status: implemented
     implemented_scope: fail-closed validation of committed per-case reviewer attestations, dedicated exact-candidate evidence chain, human-TTY runbook, and evidence-only commit boundary; runtime truth remains human-reviewed private evidence rather than CI-authenticated raw evidence
     remaining_scope:
-      - authorized human-local-tty execution for G5-001, G5-002, G5-004, G6-001, G6-002, and G6-004 bound to the final v0.1.3 ReleaseCandidate
+      - authorized human-local-tty execution for G4-001, G4-002, G4-003, G5-001, G5-002, G5-003, G5-004, G6-001, G6-002, and G6-004 bound to the final v0.1.3 ReleaseCandidate
     real_evidence: []
     specifications: [requirements.md, acceptance.md, adr/0008-v013-corrective-release-and-candidate-binding.md]
     acceptance: [AC-REL-004]

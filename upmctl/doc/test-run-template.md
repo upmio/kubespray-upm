@@ -40,9 +40,14 @@ bootstrapLinuxAmd64Commit: <40 lowercase hex>
 
 ## v0.1.3 corrective case 证据绑定
 
+v0.1.0/v0.1.1 退役后，完整门禁必须逐 case 绑定十个纠正 case。exact JSON block 为
+G4-001/G4-002/G4-003、G5-001/G5-002/G5-004、G6-001/G6-002/G6-004 保存独立 vector；
+G5-003 通过严格的 `coverage` alias 绑定同一 test-run 中 G5-004 的三条真实 action，
+不得复制 Plan/Approval/Claim/Operation ID 伪造额外执行。
+
 完整门禁只接受下面两个 marker 各自独占一行、各出现一次且顺序正确；marker 之间必须是
 原始 JSON，不能加 Markdown code fence。复制模板后，必须保留 root exact fields
-`apiVersion`、`candidateId`、`cases`，并把所有 `<...>` 替换为真实值。旧的
+`apiVersion`、`candidateId`、`cases`、`coverage`，并把所有 `<...>` 替换为真实值。旧的
 `<CASE>CandidateId` 单行 marker 不能满足门禁。
 
 <!-- upmctl-release-case-evidence:v1:start -->
@@ -50,6 +55,102 @@ bootstrapLinuxAmd64Commit: <40 lowercase hex>
   "apiVersion": "upmctl.release/evidence/v1alpha1",
   "candidateId": "sha256:<与 releaseCandidateId 相同的 64 lowercase hex>",
   "cases": {
+    "G4-001": [
+      {
+        "vector": "vm.start",
+        "planId": "plan-<g4-001-vm-start-64hex>",
+        "planDigest": "sha256:<g4-001-vm-start-plan-digest-64hex>",
+        "approvalId": "approval-<g4-001-vm-start-64hex>",
+        "approvalDigest": "sha256:<g4-001-vm-start-approval-digest-64hex>",
+        "approvalSource": "human-cli",
+        "approvalAuthMethod": "interactive-tty",
+        "humanPresenceMethod": "typed-challenge",
+        "preflightStatus": "PASSED",
+        "applyDecision": "READY",
+        "executionAvailable": true,
+        "preflightEvidenceSha256": "<g4-001-vm-start-preflight-result-json-64hex>",
+        "applyExitCode": 0,
+        "claimId": "claim-<g4-001-vm-start-64hex>",
+        "claimDigest": "sha256:<g4-001-vm-start-claim-digest-64hex>",
+        "operationId": "operation-<g4-001-vm-start-64hex>",
+        "operationDigest": "sha256:<g4-001-vm-start-operation-digest-64hex>",
+        "operationStatus": "SUCCEEDED",
+        "operationPhase": "TERMINAL",
+        "journalIntegrity": "VALID",
+        "journalHeadDigest": "sha256:<g4-001-vm-start-journal-head-64hex>",
+        "postconditionKind": "ACTIVE_HEALTH_VERIFIED",
+        "verifyStatus": "VERIFIED",
+        "reportComplete": true,
+        "evidenceManifestSha256": "<g4-001-vm-start-private-evidence-sha256-txt-64hex>",
+        "evidenceTrust": "HUMAN_REVIEWED_PRIVATE_EVIDENCE",
+        "reviewer": "<stable-non-PII-reviewer-handle>",
+        "verifiedAt": "<UTC-RFC3339-Z>"
+      }
+    ],
+    "G4-002": [
+      {
+        "vector": "vm.stop",
+        "planId": "plan-<g4-002-vm-stop-64hex>",
+        "planDigest": "sha256:<g4-002-vm-stop-plan-digest-64hex>",
+        "approvalId": "approval-<g4-002-vm-stop-64hex>",
+        "approvalDigest": "sha256:<g4-002-vm-stop-approval-digest-64hex>",
+        "approvalSource": "human-cli",
+        "approvalAuthMethod": "interactive-tty",
+        "humanPresenceMethod": "typed-challenge",
+        "preflightStatus": "PASSED",
+        "applyDecision": "READY",
+        "executionAvailable": true,
+        "preflightEvidenceSha256": "<g4-002-vm-stop-preflight-result-json-64hex>",
+        "applyExitCode": 0,
+        "claimId": "claim-<g4-002-vm-stop-64hex>",
+        "claimDigest": "sha256:<g4-002-vm-stop-claim-digest-64hex>",
+        "operationId": "operation-<g4-002-vm-stop-64hex>",
+        "operationDigest": "sha256:<g4-002-vm-stop-operation-digest-64hex>",
+        "operationStatus": "SUCCEEDED",
+        "operationPhase": "TERMINAL",
+        "journalIntegrity": "VALID",
+        "journalHeadDigest": "sha256:<g4-002-vm-stop-journal-head-64hex>",
+        "postconditionKind": "STOPPED",
+        "verifyStatus": "BLOCKED",
+        "reportComplete": false,
+        "evidenceManifestSha256": "<g4-002-vm-stop-private-evidence-sha256-txt-64hex>",
+        "evidenceTrust": "HUMAN_REVIEWED_PRIVATE_EVIDENCE",
+        "reviewer": "<stable-non-PII-reviewer-handle>",
+        "verifiedAt": "<UTC-RFC3339-Z>"
+      }
+    ],
+    "G4-003": [
+      {
+        "vector": "vm.restart",
+        "planId": "plan-<g4-003-vm-restart-64hex>",
+        "planDigest": "sha256:<g4-003-vm-restart-plan-digest-64hex>",
+        "approvalId": "approval-<g4-003-vm-restart-64hex>",
+        "approvalDigest": "sha256:<g4-003-vm-restart-approval-digest-64hex>",
+        "approvalSource": "human-cli",
+        "approvalAuthMethod": "interactive-tty",
+        "humanPresenceMethod": "typed-challenge",
+        "preflightStatus": "PASSED",
+        "applyDecision": "READY",
+        "executionAvailable": true,
+        "preflightEvidenceSha256": "<g4-003-vm-restart-preflight-result-json-64hex>",
+        "applyExitCode": 0,
+        "claimId": "claim-<g4-003-vm-restart-64hex>",
+        "claimDigest": "sha256:<g4-003-vm-restart-claim-digest-64hex>",
+        "operationId": "operation-<g4-003-vm-restart-64hex>",
+        "operationDigest": "sha256:<g4-003-vm-restart-operation-digest-64hex>",
+        "operationStatus": "SUCCEEDED",
+        "operationPhase": "TERMINAL",
+        "journalIntegrity": "VALID",
+        "journalHeadDigest": "sha256:<g4-003-vm-restart-journal-head-64hex>",
+        "postconditionKind": "ACTIVE_HEALTH_VERIFIED",
+        "verifyStatus": "VERIFIED",
+        "reportComplete": true,
+        "evidenceManifestSha256": "<g4-003-vm-restart-private-evidence-sha256-txt-64hex>",
+        "evidenceTrust": "HUMAN_REVIEWED_PRIVATE_EVIDENCE",
+        "reviewer": "<stable-non-PII-reviewer-handle>",
+        "verifiedAt": "<UTC-RFC3339-Z>"
+      }
+    ],
     "G5-001": [
       {
         "vector": "cluster.deploy",
@@ -442,6 +543,13 @@ bootstrapLinuxAmd64Commit: <40 lowercase hex>
         "mutationReceiptCount": 3
       }
     ]
+  },
+  "coverage": {
+    "G5-003": {
+      "kind": "shared-execution-alias",
+      "sourceCaseId": "G5-004",
+      "vectors": ["cluster.stop", "cluster.start", "cluster.restart"]
+    }
   }
 }
 <!-- upmctl-release-case-evidence:v1:end -->

@@ -101,7 +101,8 @@ git -C "$repository" diff --quiet "$source_commit..$evidence_commit" -- "$catalo
 	exit 1
 }
 
-# E may replace current run metadata and promote the six corrective cases, but
+# E may replace current run metadata and promote the ten current-candidate
+# human-TTY cases, but
 # it may not rewrite the test contract that decides what evidence is required.
 # This comparison is deliberately separate from the evaluator: it has both R
 # and E available, so immutable policy/case definitions do not need to be
@@ -112,7 +113,7 @@ trap 'rm -f "$changed_paths" "$runtime_catalog" "$evidence_catalog"' EXIT HUP IN
 git -C "$repository" show "$source_commit:$catalog" >"$runtime_catalog"
 git -C "$repository" show "$evidence_commit:$catalog" >"$evidence_catalog"
 ruby -rpsych - "$runtime_catalog" "$evidence_catalog" "$test_run" "$version" <<'RUBY'
-CORRECTIVE_CASES = %w[G5-001 G5-002 G5-004 G6-001 G6-002 G6-004].freeze
+CORRECTIVE_CASES = %w[G4-001 G4-002 G4-003 G5-001 G5-002 G5-003 G5-004 G6-001 G6-002 G6-004].freeze
 MUTABLE_ROOT_FIELDS = %w[environment latestRun latestAttempt].freeze
 MUTABLE_CASE_FIELDS = %w[approvalEvidenceMode evidenceRef status].freeze
 

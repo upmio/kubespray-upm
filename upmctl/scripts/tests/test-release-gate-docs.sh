@@ -111,9 +111,23 @@ grep -F 'release-evidence-candidate -> deploy-release-evidence-candidate' "$corr
 	echo "corrective release ADR does not define the dedicated evidence chain" >&2
 	exit 1
 }
-for case_id in G5-001 G5-002 G5-004 G6-001 G6-002 G6-004; do
+for case_id in G4-001 G4-002 G4-003 G5-001 G5-002 G5-003 G5-004 G6-001 G6-002 G6-004; do
 	grep -F "$case_id" "$human_tty_runbook" >/dev/null || {
 		echo "human-TTY runbook does not cover $case_id" >&2
+		exit 1
+	}
+done
+for fragment in \
+	'--slurpfile g4001 "$REDACTED_DIR/G4-001-vm.start.json"' \
+	'--slurpfile g4002 "$REDACTED_DIR/G4-002-vm.stop.json"' \
+	'--slurpfile g4003 "$REDACTED_DIR/G4-003-vm.restart.json"' \
+	'"G4-001": [one($g4001)]' \
+	'"G4-002": [one($g4002)]' \
+	'"G4-003": [one($g4003)]' \
+	'kind: "shared-execution-alias"' \
+	'sourceCaseId: "G5-004"'; do
+	grep -F -- "$fragment" "$human_tty_runbook" >/dev/null || {
+		echo "human-TTY runbook evidence assembly drifted: $fragment" >&2
 		exit 1
 	}
 done
@@ -144,10 +158,13 @@ abort "release evidence markers are out of order" unless start_index && end_inde
 source = text[(start_index + start_marker.length)...end_index].strip
 abort "release evidence template must contain raw JSON without a Markdown fence" if source.include?("```")
 evidence = JSON.parse(source)
-abort "release evidence root fields drifted" unless evidence.keys.sort == %w[apiVersion candidateId cases].sort
+abort "release evidence root fields drifted" unless evidence.keys.sort == %w[apiVersion candidateId cases coverage].sort
 abort "release evidence apiVersion drifted" unless evidence["apiVersion"] == "upmctl.release/evidence/v1alpha1"
 
 expected_vectors = {
+  "G4-001" => ["vm.start"],
+  "G4-002" => ["vm.stop"],
+  "G4-003" => ["vm.restart"],
   "G5-001" => ["cluster.deploy"],
   "G5-002" => ["cluster.destroy"],
   "G5-004" => ["cluster.stop", "cluster.start", "cluster.restart"],
@@ -157,6 +174,14 @@ expected_vectors = {
 }
 cases = evidence.fetch("cases")
 abort "release evidence case coverage drifted" unless cases.keys.sort == expected_vectors.keys.sort
+expected_coverage = {
+  "G5-003" => {
+    "kind" => "shared-execution-alias",
+    "sourceCaseId" => "G5-004",
+    "vectors" => ["cluster.stop", "cluster.start", "cluster.restart"],
+  },
+}
+abort "release evidence shared coverage drifted" unless evidence.fetch("coverage") == expected_coverage
 base_fields = %w[
   vector planId planDigest approvalId approvalDigest approvalSource
   approvalAuthMethod humanPresenceMethod preflightStatus applyDecision
@@ -170,6 +195,7 @@ g6_fields = %w[
   mutationReceiptCount
 ]
 postconditions = {
+  "vm.stop" => ["STOPPED", "BLOCKED", false],
   "cluster.destroy" => ["DESTROYED", "BLOCKED", false],
   "cluster.stop" => ["STOPPED", "BLOCKED", false],
 }
@@ -348,6 +374,7 @@ abort "groups must be a non-empty array" unless groups.is_a?(Array) && !groups.e
 
 group_ids = {}
 case_ids = {}
+case_groups = {}
 groups.each do |group|
   abort "group must be a mapping" unless group.is_a?(Hash)
   id = group["id"]
@@ -360,6 +387,7 @@ groups.each do |group|
     case_id = test_case["id"]
     abort "missing or duplicate case id" unless case_id.is_a?(String) && !case_id.empty? && case_ids[case_id].nil?
     case_ids[case_id] = true
+    case_groups[case_id] = id
     %w[story level command destructive expected evidence].each do |key|
       abort "#{case_id} missing #{key}" unless test_case.key?(key)
     end
@@ -373,7 +401,16 @@ groups.each do |group|
   end
 end
 
-corrective_case_ids = %w[G5-001 G5-002 G5-004 G6-001 G6-002 G6-004]
+corrective_case_groups = {
+  "G4-001" => "G4", "G4-002" => "G4", "G4-003" => "G4",
+  "G5-001" => "G5", "G5-002" => "G5", "G5-003" => "G5", "G5-004" => "G5",
+  "G6-001" => "G6", "G6-002" => "G6", "G6-004" => "G6",
+}
+corrective_case_groups.each do |case_id, expected_group|
+  abort "#{case_id} must belong to #{expected_group}" unless case_groups[case_id] == expected_group
+end
+
+corrective_case_ids = %w[G4-001 G4-002 G4-003 G5-001 G5-002 G5-003 G5-004 G6-001 G6-002 G6-004]
 def corrective_state_errors(document, case_ids)
   errors = []
   groups = document.fetch("groups")
@@ -397,6 +434,7 @@ def corrective_state_errors(document, case_ids)
       errors << "#{case_id} pending evidence must remain test-auto" unless test_case["approvalEvidenceMode"] == "test-auto"
       errors << "#{case_id} pending evidenceRef must be an audit-safe upmctl/doc path" unless safe_ref.call(test_case["evidenceRef"])
     end
+    errors << "pre-evidence G4 must remain pending" unless run.dig("groupStatus", "G4") == "PENDING_AUTHORIZED_E2E"
     errors << "pre-evidence G5 must remain pending" unless run.dig("groupStatus", "G5") == "PENDING_AUTHORIZED_E2E"
     errors << "pre-evidence G6 must remain pending" unless run.dig("groupStatus", "G6") == "PENDING_AUTHORIZED_E2E"
     errors << "pre-evidence verdict must remain NOT_RELEASE_READY" unless run["verdict"] == "NOT_RELEASE_READY"
@@ -408,6 +446,7 @@ def corrective_state_errors(document, case_ids)
         errors << "#{case_id} verified evidenceRef must point to the current releaseBinding testRun"
       end
     end
+    errors << "post-evidence G4 must be VERIFIED_REAL_E2E" unless run.dig("groupStatus", "G4") == "VERIFIED_REAL_E2E"
     errors << "post-evidence G5 must be VERIFIED_REAL_E2E" unless run.dig("groupStatus", "G5") == "VERIFIED_REAL_E2E"
     errors << "post-evidence G6 must be VERIFIED_REAL_E2E" unless run.dig("groupStatus", "G6") == "VERIFIED_REAL_E2E"
     errors << "post-evidence verdict must be PASS" unless run["verdict"] == "PASS"
@@ -431,6 +470,7 @@ corrective_case_ids.each do |case_id|
   post_cases.fetch(case_id)["approvalEvidenceMode"] = "human-local-tty"
   post_cases.fetch(case_id)["evidenceRef"] = post_test_run
 end
+post_evidence.fetch("latestRun").fetch("groupStatus")["G4"] = "VERIFIED_REAL_E2E"
 post_evidence.fetch("latestRun").fetch("groupStatus")["G5"] = "VERIFIED_REAL_E2E"
 post_evidence.fetch("latestRun").fetch("groupStatus")["G6"] = "VERIFIED_REAL_E2E"
 post_evidence.fetch("latestRun")["verdict"] = "PASS"

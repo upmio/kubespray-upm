@@ -261,12 +261,17 @@ legacy_candidate_id = "sha256:#{Digest::SHA256.hexdigest(legacy_identity)}"
 abort "legacy and canonical candidate IDs unexpectedly match" if legacy_candidate_id == candidate_id
 
 case_ids_by_group = {
-  "G5" => %w[G5-001 G5-002 G5-004],
+  "G4" => %w[G4-001 G4-002 G4-003],
+  "G5" => %w[G5-001 G5-002 G5-003 G5-004],
   "G6" => %w[G6-001 G6-002 G6-004],
 }
 corrective_levels = {
+  "G4-001" => "DESTRUCTIVE_E2E",
+  "G4-002" => "DESTRUCTIVE_E2E",
+  "G4-003" => "DESTRUCTIVE_E2E",
   "G5-001" => "REAL_E2E",
   "G5-002" => "DESTRUCTIVE_E2E",
+  "G5-003" => "DESTRUCTIVE_E2E",
   "G5-004" => "DESTRUCTIVE_E2E",
   "G6-001" => "DESTRUCTIVE_E2E",
   "G6-002" => "DESTRUCTIVE_E2E",
@@ -369,7 +374,7 @@ def vector_evidence(vector, sequence, fault: false)
   postcondition_status, verify_status, report_complete = case vector
   when "cluster.destroy"
     ["DESTROYED", "BLOCKED", false]
-  when "cluster.stop"
+  when "vm.stop", "cluster.stop"
     ["STOPPED", "BLOCKED", false]
   else
     ["ACTIVE_HEALTH_VERIFIED", "VERIFIED", true]
@@ -415,6 +420,9 @@ def vector_evidence(vector, sequence, fault: false)
 end
 
 case_vectors = {
+  "G4-001" => ["vm.start"],
+  "G4-002" => ["vm.stop"],
+  "G4-003" => ["vm.restart"],
   "G5-001" => ["cluster.deploy"],
   "G5-002" => ["cluster.destroy"],
   "G5-004" => ["cluster.stop", "cluster.start", "cluster.restart"],
@@ -432,6 +440,13 @@ case_evidence = {
       vector_evidence(vector, sequence, fault: case_id == "G6-004")
     end]
   end,
+  "coverage" => {
+    "G5-003" => {
+      "kind" => "shared-execution-alias",
+      "sourceCaseId" => "G5-004",
+      "vectors" => ["cluster.stop", "cluster.start", "cluster.restart"],
+    },
+  },
 }
 
 test_run_metadata = <<~EVIDENCE
@@ -483,6 +498,15 @@ render_evidence_run = lambda do |json|
   ].join
 end
 evidence_mutations = {
+  "missing-g4-case-evidence" => lambda do |value|
+    value.fetch("cases").delete("G4-001")
+  end,
+  "missing-g5-003-coverage" => lambda do |value|
+    value.fetch("coverage").delete("G5-003")
+  end,
+  "wrong-g5-003-source-case" => lambda do |value|
+    value.fetch("coverage").fetch("G5-003")["sourceCaseId"] = "G5-002"
+  end,
   "missing-approval" => lambda do |value|
     value.fetch("cases").fetch("G5-001").first.delete("approvalId")
   end,
@@ -700,6 +724,13 @@ mutations = {
     group = value.fetch("groups").find { |candidate| candidate.fetch("id") == "G6" }
     group.fetch("cases").reject! { |test_case| test_case.fetch("id") == "G6-004" }
   end,
+  "corrective-case-wrong-group" => lambda do |value|
+    g4 = value.fetch("groups").find { |candidate| candidate.fetch("id") == "G4" }
+    g5 = value.fetch("groups").find { |candidate| candidate.fetch("id") == "G5" }
+    moved = g4.fetch("cases").find { |test_case| test_case.fetch("id") == "G4-001" }
+    g4.fetch("cases").delete(moved)
+    g5.fetch("cases") << moved
+  end,
   "corrective-destructive-downgrade" => lambda do |value|
     test_case = value.fetch("groups").flat_map { |group| group.fetch("cases") }
       .find { |candidate| candidate["id"] == "G5-001" }
@@ -791,7 +822,8 @@ case "$legacy_identity_output" in
 	*) echo "complete release gate did not delegate legacy candidateId rejection to release-candidate.rb" >&2; exit 1 ;;
 esac
 
-for evidence_case in missing-approval non-tty-approval \
+for evidence_case in missing-g4-case-evidence missing-g5-003-coverage \
+	wrong-g5-003-source-case missing-approval non-tty-approval \
 	approval-id-digest-mismatch claim-id-digest-mismatch preflight-blocked \
 	operation-failed journal-invalid verify-missing g6-vector-missing \
 	fault-exit-not-86 mutation-receipt-set-changed \
@@ -849,6 +881,7 @@ for case_name in blocked unknown-status missing-group empty-statuses \
 	missing-policy-requirement runtime-drift pending-current-case \
 	test-auto-destructive-case missing-candidate-id malformed-candidate-id \
 	wrong-checksums-sha stale-corrective-evidence-ref missing-corrective-case \
+	corrective-case-wrong-group \
 	corrective-destructive-downgrade corrective-status-downgrade \
 	corrective-level-downgrade corrective-human-tty-downgrade \
 	corrective-approval-requirement-downgrade corrective-approval-mode-downgrade \

@@ -12,15 +12,14 @@
 - VM列表及指定或自动选中节点的Inspection；
 - 可选的不可执行 `vm.start` Plan、Plan读取、Plan校验和Preflight。
 
-### 最近一次真实 M1 验收
+### 当前真实环境功能基线
 
-`192.168.21.95` 的最新真实记录见
-[`doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md`](../doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md)。
-本次 `cluster.destroy` 恢复清理和 `cluster.deploy` 的 Operation 均为 `SUCCEEDED/TERMINAL`，随后 `status`、`vm list`
-和 `node list` 观察到 7/7 健康；第一次 `verify` 因 CNI/辅助 Pod 仍处于镜像拉取
-阶段返回结构化 `BLOCKED`（exit 3），只读等待后最终 `verify=VERIFIED`、
-`report generate.complete=true`。这类异步收敛不能被脚本或人工改写为成功，交付判定
-必须使用最终成功的 `verify/report` 证据。
+当前受支持的功能记录见
+[`doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md`](../doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md)。
+该记录覆盖真实环境只读检查以及 VM、cluster 和 node lifecycle 的功能路径；破坏性套件
+使用 test-auto Approval，因此不能替代 v0.1.3 候选的人类控制 TTY 发布验收。异步收敛、
+`BLOCKED`、`PARTIAL` 或 `INTERRUPTED` 不能被脚本或人工改写为成功，交付判定必须使用
+同一候选最终成功的 `verify/report` 证据。
 
 默认验收完全只读。显式传入 `--include-plan` 后，唯一允许的写入是由 `plan vm start` 在测试工作区 `.upmctl/plans/` 发布不可变、不可执行Plan。脚本绝不调用：
 

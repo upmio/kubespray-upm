@@ -1,6 +1,7 @@
 # v0.1.3 人类控制 TTY 发布验收 Runbook
 
-本文只描述 v0.1.3 纠正发布的授权验收。CI/AI Agent 可以生成候选、校验摘要、部署到隔离目录、
+本文只描述 v0.1.3 纠正发布的授权验收。v0.1.0/v0.1.1 退役后，G4 VM lifecycle 与
+G5/G6 的破坏性案例都必须由当前候选重新取得人类控制 TTY 证据。CI/AI Agent 可以生成候选、校验摘要、部署到隔离目录、
 执行只读检查和整理证据，但不得代替人类完成 Approval、Apply、故障注入授权或发布判定。
 
 本文中的 R 是生成 ReleaseCandidate 的 runtime source commit，E 是只增加 canonical catalog 和
@@ -106,7 +107,7 @@ upmctlTestLinuxAmd64Commit: <SOURCE_COMMIT>
 ```
 
 旧版 test-run 曾使用逐 case `CandidateId` 单行 marker；v0.1.3 完整门禁不再要求，也不把它们作为
-任何门禁输入或证据。全部十二个 vector 统一由第 6 节严格 JSON root 的 `candidateId` 绑定同一
+任何门禁输入或证据。全部十五个 vector 统一由第 6 节严格 JSON root 的 `candidateId` 绑定同一
 ReleaseCandidate；该绑定仍不能替代逐 vector 的 Plan、Approval、Preflight、Claim、Operation 和
 终态证据。
 
@@ -163,8 +164,9 @@ network 命名空间和证据目录。
 
 | 轨道/基线 | 起始状态 | 执行 | 终态/用途 |
 | --- | --- | --- | --- |
-| A-BOOT | 未创建的全新 bootstrap 目标 | G5-004 fresh bootstrap；分别 fresh Plan + human Approval 执行 cluster stop、start、restart | ACTIVE；只计 G5-004，不计 G5-001 |
+| A-BOOT | 未创建的全新 bootstrap 目标 | G5-004 fresh bootstrap；分别 fresh Plan + human Approval 执行 cluster stop、start、restart | ACTIVE；同一组严格证据同时覆盖 G5-003/G5-004，不计 G5-001 |
 | B-S0 | 可信且完整的 DESTROYED fixture | G5-001 cluster.deploy | ACTIVE、7 节点；保存一致快照 B-S7 |
+| C-VM | B-S7 的独立 ACTIVE clone/可信快照 | 对同一普通 Worker 依次执行 G4-002 vm.stop、G4-001 vm.start、G4-003 vm.restart；每个 action 都使用 fresh Plan + human Approval | ACTIVE；三个 case 分别保存独立证据，最终恢复初始调度状态 |
 | B-S7 | G5-001 后的 ACTIVE 7 节点 | G6-001 node.add | ACTIVE、8 节点；保存一致快照 B-S8 |
 | B-S8 clone | B-S8 的逐 case 隔离 clone/可信快照 | G6-002 node.remove | ACTIVE、7 节点 |
 | 五个 B-S8 clone | 每个 checkpoint 各自的隔离 clone/可信快照 | G6-004 注入并续接 node.remove | 每个均 ACTIVE、7 节点，完成后丢弃 clone |
@@ -175,9 +177,24 @@ workspace/`.upmctl` 全层一致快照；记录 snapshot ID、创建时间、清
 恢复后先做只读 identity/health 校验，再生成 fresh Plan。禁止只删除 Approval、Claim、Operation、
 publication 或 `.upmctl` 的局部文件来“复位”。无法证明一致恢复时，该 case 为 FAIL。
 
-## 4. G5/G6 正常候选验收
+## 4. G4/G5/G6 正常候选验收
 
 除 G6-004 外全部使用 `RELEASE_BIN`。
+
+### G4-001/G4-002/G4-003：普通 Worker VM lifecycle
+
+在 C-VM 轨道选择同一 eligible 普通 Worker。先执行 G4-002 stop，证明 cordon、drain、halt、
+身份保持和 stopped 终态；随后以 stopped 状态执行 G4-001 start，证明 no-provision start、
+VM/Node 身份保持、Ready 且保留预期 cordon；最后执行 G4-003 restart，证明 boot ID 改变、
+全健康和调度状态恢复。每个 action 都必须独立完成第 2 节步骤 1–8，不能复用 Plan、Approval、
+Preflight、Claim 或 Operation。
+
+```sh
+VM_NODE=k8s-3
+"$RELEASE_BIN" plan vm stop --node "$VM_NODE" --workspace "$WORKSPACE" --output json
+"$RELEASE_BIN" plan vm start --node "$VM_NODE" --workspace "$WORKSPACE" --output json
+"$RELEASE_BIN" plan vm restart --node "$VM_NODE" --workspace "$WORKSPACE" --output json
+```
 
 ### G5-004：fresh bootstrap、时钟与优雅关机
 
@@ -194,7 +211,8 @@ Vagrant graceful halt 180s、libvirt event、当前 boot journal、Pod event 和
 ```
 
 三条命令不是连续执行脚本：每条命令之后分别完成第 2 节步骤 2–8，确认上一 action 的终态符合
-下一 action 的起点，才生成下一条 fresh Plan。
+下一 action 的起点，才生成下一条 fresh Plan。同一组 action 的严格证据同时满足 G5-003 的
+固定串行 workflow 和 G5-004 的时钟/优雅关机合同；不得复制 ID 或把一次执行伪装成两次。
 
 ### G5-001：cluster.deploy
 
@@ -533,6 +551,11 @@ no-replay。完成后丢弃该 vector clone，再从可信 B-S8 为下一个 che
 
 ## 6. 从原始证据生成逐 vector 脱敏块
 
+完整门禁必须在 test-run 的严格 block 中机器绑定十个纠正 case，并原子更新 catalog 的状态、
+Approval 模式和 `evidenceRef`。G4-001/G4-002/G4-003 与另外六个直接取证 case 各有独立
+vector；G5-003 使用 exact `coverage` alias 绑定同一 test-run 中 G5-004 的三条真实 action，
+不能重复使用这些 ID 生成第二组 vector object。
+
 完整门禁读取一个嵌入 test-run 的严格 JSON block。起止 marker 必须各出现且只出现一次、独占一行：
 
 ```text
@@ -541,18 +564,25 @@ no-replay。完成后丢弃该 vector clone，再从可信 B-S8 为下一个 che
 ```
 
 两行之间只能放一个裸 JSON object；不得增加 Markdown code fence、注释或第二个 JSON 值。root
-只能包含 `apiVersion`、`candidateId`、`cases` 三个 key：`apiVersion` 固定为
+只能包含 `apiVersion`、`candidateId`、`cases`、`coverage` 四个 key：`apiVersion` 固定为
 `upmctl.release/evidence/v1alpha1`，`candidateId` 必须等于本次 ReleaseCandidate。`cases` 只能包含
-六个 corrective case，并使用以下精确顺序和 vector：
+九个直接取证 case，并使用以下精确顺序和 vector：
 
 | case | vector array，顺序固定 |
 | --- | --- |
+| `G4-001` | `vm.start` |
+| `G4-002` | `vm.stop` |
+| `G4-003` | `vm.restart` |
 | `G5-001` | `cluster.deploy` |
 | `G5-002` | `cluster.destroy` |
 | `G5-004` | `cluster.stop`、`cluster.start`、`cluster.restart` |
 | `G6-001` | `node.add` |
 | `G6-002` | `node.remove` |
 | `G6-004` | `PREPARED`、`ACTIVE_MIXED`、`ACTIVE_ALL_AFTER`、`COMMITTED_ACTIVE`、`COMMITTED` |
+
+`coverage` 必须精确为 G5-003 的单一 `shared-execution-alias`，`sourceCaseId=G5-004`，
+`vectors` 严格等于 `cluster.stop`、`cluster.start`、`cluster.restart`。缺失、额外字段、来源 case
+或顺序不符都使门禁失败；alias 只复用已校验的 G5-004 执行，不产生新的执行证据。
 
 ### 6.1 vector 字段语义
 
@@ -583,7 +613,7 @@ no-replay。完成后丢弃该 vector clone，再从可信 B-S8 为下一个 che
 | `mutationReceiptSetBeforeSha256`、`mutationReceiptSetAfterSha256` | 仅 G6-004；第 5 节两个私有、非空 external-mutation receipt projection 的原始字节 SHA-256，均为 raw 64 lowercase hex 且必须相等 |
 | `mutationReceiptCount` | 仅 G6-004；私有投影中的 mutation receipt 数，必须为整数 `3`（drain、Kubespray remove-node、Vagrant destroy；不含 synthetic final verify） |
 
-十二个 vector 的 `planId`、`approvalId`、`claimId`、`operationId` 分别全局唯一；
+十五个 vector 的 `planId`、`approvalId`、`claimId`、`operationId` 分别全局唯一；
 `preflightEvidenceSha256` 与 `evidenceManifestSha256` 也分别全局唯一；五个 G6-004 checkpoint 的
 `mutationReceiptSetBeforeSha256` 必须互不相同，每个仍须等于同 vector 的 after SHA。ID、digest、
 状态或退出码均不得手填：必须从下述原始文件抽取。复制另一 vector 的合法值、只更新
@@ -724,10 +754,10 @@ case "$VECTOR" in
   cluster.destroy)
     EXPECTED_ACTION=cluster.destroy; POSTCONDITION_KIND=DESTROYED
     EXPECTED_VERIFY_STATUS=BLOCKED; EXPECTED_REPORT_COMPLETE=false; EXPECTED_READONLY_RC=3 ;;
-  cluster.stop)
-    EXPECTED_ACTION=cluster.stop; POSTCONDITION_KIND=STOPPED
+  vm.stop|cluster.stop)
+    EXPECTED_ACTION=$VECTOR; POSTCONDITION_KIND=STOPPED
     EXPECTED_VERIFY_STATUS=BLOCKED; EXPECTED_REPORT_COMPLETE=false; EXPECTED_READONLY_RC=3 ;;
-  cluster.deploy|cluster.start|cluster.restart|node.add|node.remove)
+  vm.start|vm.restart|cluster.deploy|cluster.start|cluster.restart|node.add|node.remove)
     EXPECTED_ACTION=$VECTOR; POSTCONDITION_KIND=ACTIVE_HEALTH_VERIFIED
     EXPECTED_VERIFY_STATUS=VERIFIED; EXPECTED_REPORT_COMPLETE=true; EXPECTED_READONLY_RC=0 ;;
   PREPARED|ACTIVE_MIXED|ACTIVE_ALL_AFTER|COMMITTED_ACTIVE|COMMITTED)
@@ -867,7 +897,7 @@ test -s "$VECTOR_JSON"
 ```
 
 `jq -e` 没有输出或返回非零即表示原始证据断链，不能手填缺失字段补救。对每个 vector 运行一次，
-生成十二个独立 object。`postconditionKind` 是 reviewer 对已核验 Operation action-specific
+生成十五个独立 object。`postconditionKind` 是 reviewer 对已核验 Operation action-specific
 postcondition 的显式人工投影，不是用映射字符串代替原始 journal/after-state 证明；
 `evidenceManifestSha256`、`preflightEvidenceSha256` 和 G6-004 的两个 receipt-set SHA 同样是私有
 证据摘要声明，CI 不会重算。`REVIEW_ATTESTATION` 只在真实复核完成时创建一次，随后只读复用，
@@ -876,11 +906,14 @@ vector 的脱敏 object 和 attestation 后重新取证/复核，不得原地编
 
 ### 6.4 组装、嵌入与人工逐项复核
 
-十二个 vector 全部生成后按固定顺序组装 root。每个 `--slurpfile` 必须只读取一个 vector object：
+十五个 vector 全部生成后按固定顺序组装 root。每个 `--slurpfile` 必须只读取一个 vector object：
 
 ```sh
 ROOT_JSON="$REDACTED_DIR/release-case-evidence.json"
 jq -n -e --arg candidateId "$CANDIDATE_ID" \
+  --slurpfile g4001 "$REDACTED_DIR/G4-001-vm.start.json" \
+  --slurpfile g4002 "$REDACTED_DIR/G4-002-vm.stop.json" \
+  --slurpfile g4003 "$REDACTED_DIR/G4-003-vm.restart.json" \
   --slurpfile g5001 "$REDACTED_DIR/G5-001-cluster.deploy.json" \
   --slurpfile g5002 "$REDACTED_DIR/G5-002-cluster.destroy.json" \
   --slurpfile g5004stop "$REDACTED_DIR/G5-004-cluster.stop.json" \
@@ -899,6 +932,9 @@ jq -n -e --arg candidateId "$CANDIDATE_ID" \
       apiVersion: "upmctl.release/evidence/v1alpha1",
       candidateId: $candidateId,
       cases: {
+        "G4-001": [one($g4001)],
+        "G4-002": [one($g4002)],
+        "G4-003": [one($g4003)],
         "G5-001": [one($g5001)],
         "G5-002": [one($g5002)],
         "G5-004": [one($g5004stop), one($g5004start), one($g5004restart)],
@@ -908,6 +944,13 @@ jq -n -e --arg candidateId "$CANDIDATE_ID" \
           one($g6004prepared), one($g6004mixed), one($g6004all),
           one($g6004committedActive), one($g6004committed)
         ]
+      },
+      coverage: {
+        "G5-003": {
+          kind: "shared-execution-alias",
+          sourceCaseId: "G5-004",
+          vectors: ["cluster.stop", "cluster.start", "cluster.restart"]
+        }
       }
     }
   ' >"$ROOT_JSON"
@@ -915,7 +958,10 @@ jq -n -e --arg candidateId "$CANDIDATE_ID" \
 jq -e --arg candidateId "$CANDIDATE_ID" '
   .apiVersion == "upmctl.release/evidence/v1alpha1" and
   .candidateId == $candidateId and
-  (.cases | keys) == ["G5-001", "G5-002", "G5-004", "G6-001", "G6-002", "G6-004"] and
+  (.cases | keys) == ["G4-001", "G4-002", "G4-003", "G5-001", "G5-002", "G5-004", "G6-001", "G6-002", "G6-004"] and
+  ([.cases["G4-001"][].vector] == ["vm.start"]) and
+  ([.cases["G4-002"][].vector] == ["vm.stop"]) and
+  ([.cases["G4-003"][].vector] == ["vm.restart"]) and
   ([.cases["G5-001"][].vector] == ["cluster.deploy"]) and
   ([.cases["G5-002"][].vector] == ["cluster.destroy"]) and
   ([.cases["G5-004"][].vector] == ["cluster.stop", "cluster.start", "cluster.restart"]) and
@@ -924,6 +970,13 @@ jq -e --arg candidateId "$CANDIDATE_ID" '
   ([.cases["G6-004"][].vector] == [
     "PREPARED", "ACTIVE_MIXED", "ACTIVE_ALL_AFTER", "COMMITTED_ACTIVE", "COMMITTED"
   ]) and
+  .coverage == {
+    "G5-003": {
+      "kind": "shared-execution-alias",
+      "sourceCaseId": "G5-004",
+      "vectors": ["cluster.stop", "cluster.start", "cluster.restart"]
+    }
+  } and
   ([.cases[][]] as $vectors |
     [
       "planId", "approvalId", "claimId", "operationId",
@@ -953,7 +1006,7 @@ BLOCK_FILE="$REDACTED_DIR/release-case-evidence.block"
 } >"$BLOCK_FILE"
 ```
 
-发布负责人必须逐一复核十二个 vector，而不是只看组装后的 PASS：
+发布负责人必须逐一复核十五个 vector，而不是只看组装后的 PASS：
 
 1. 在每个 `CASE_DIR` 重新运行 `sha256sum -c evidence-sha256.txt`，确认
    `evidenceManifestSha256` 等于该私有清单实际摘要；这是 reviewer 的核验动作，不是 CI 行为。
@@ -967,7 +1020,7 @@ BLOCK_FILE="$REDACTED_DIR/release-case-evidence.block"
    `VECTOR_JSON_OVERRIDE="$REDACTED_DIR/recheck-$CASE_ID-$VECTOR.json"` 后重新运行 6.3 的投影，
    并与待嵌入 vector `cmp`；每个 vector 完成后 `unset VECTOR_JSON_OVERRIDE`。任何差异都回到原始
    证据调查，不得直接编辑 JSON。
-4. 确认十二组四类 ID、十二个 Preflight 摘要、十二个私有清单摘要分别全局唯一，五个 G6-004
+4. 确认十五组四类 ID、十五个 Preflight 摘要、十五个私有清单摘要分别全局唯一，五个 G6-004
    before receipt-set SHA 也互不相同；root `candidateId` 等于 `CANDIDATE_ID`，每个 vector 都有实际
    复核时间与非 PII reviewer handle，且 block 不含 reason、challenge 原文、kubeconfig、私钥或
    宿主机秘密。
@@ -1038,7 +1091,7 @@ E。旧版逐 case `CandidateId` marker、人工编写的“证据摘要”或 c
    case 计算，不能手工掩盖缺口。保留每个 case 在 R 中既有的精确 `level`，以及
    `destructive=true`、`humanTTY=true`、`requiresApproval=true`；不得发明不存在的
    `evidenceLevel` 或把 catalog 字段写成 `human-cli`。精确 level 是：G5-001=`REAL_E2E`；
-   G5-002、G5-004、G6-001、G6-002=`DESTRUCTIVE_E2E`；
+   G4-001、G4-002、G4-003、G5-002、G5-003、G5-004、G6-001、G6-002=`DESTRUCTIVE_E2E`；
    G6-004=`DESTRUCTIVE_FAULT_INJECTION_E2E`。
 3. release binding 的版本、R、`candidateId`、`checksumsSha256` 和两个 archive SHA-256 必须与
    `release-candidate.json`、`SHA256SUMS` 及 test-run 机器标记完全一致；G6-004 另绑定测试二进制

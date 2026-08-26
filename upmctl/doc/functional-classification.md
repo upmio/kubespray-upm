@@ -11,10 +11,10 @@
 | G0 | 基础横切 | `version`、`capabilities`、help、text/JSON/JSONL、requestId、runtime JSONL、错误码 | 无 | 无 | `VERIFIED_READ_ONLY` |
 | G1 | 基础环境 | `context discover`、`config validate`、`config init`、`environment adopt`、`status` | G0 | adopt 只写 `.upmctl/state.json` | `VERIFIED_READ_ONLY`；TTY adopt 需单独记录 |
 | G2 | 核心观测 | `vm list/status/inspect`、`node list/status`、Vagrant/libvirt/Kubernetes 关联 | G1 | 无 | `VERIFIED_READ_ONLY` |
-| G3 | 所有变更共同门禁 | `plan`、`plan get/validate`、`preflight`、TTY Approval、Claim、lock、Operation journal | G1、G2 | 只写不可变控制工件；Approval 需要人类 TTY | `VERIFIED_READ_ONLY`；cluster.deploy Approval/Apply 已有真实证据 |
-| G4 | 单 VM 生命周期 | 普通 Worker `vm.start`、`vm.stop`、`vm.restart`、受限 `vm ssh` | G2、G3、node-health/disruption | VM/Kubernetes 状态变化 | `VERIFIED_REAL_E2E`（2026-08-06 rc7，人类 TTY 对 k8s-5/k8s-6 完成 stop/start/restart） |
-| G5 | 固定集群生命周期 | `cluster deploy/destroy/start/stop/restart` | G2、G3、Vagrant/Kubespray | 全部 VM/集群状态变化 | `VERIFIED_REAL_E2E`（2026-08-06 rc7，stop/start/restart 均独立成功；start 的 PARTIAL 通过同一 Operation 安全恢复） |
-| G6 | Kubernetes Worker 增减 | R3 `node add` / R2 `node remove`，仅连续下一个或最高普通 Worker；add 含独立 Guest Baseline | G2、G3、Vagrant精确命名baseline、配置要求时的mutation前安全by-id证据、Kubespray facts/scale/remove、drain安全检查 | VM、Guest OS、数据盘VG、Node、配置拓扑变化 | `IMPLEMENTED_NOT_REAL_E2E`（旧R2四步 add/remove 仅为历史证据；新R3五步候选尚未在 192.168.20.91 完成真实验证） |
+| G3 | 所有变更共同门禁 | `plan`、`plan get/validate`、`preflight`、TTY Approval、Claim、lock、Operation journal | G1、G2 | 只写不可变控制工件；Approval 需要人类 TTY | `VERIFIED_READ_ONLY`；当前 test-auto 只证明控制路径功能，不能代替人类 TTY |
+| G4 | 单 VM 生命周期 | 普通 Worker `vm.start`、`vm.stop`、`vm.restart`、受限 `vm ssh` | G2、G3、node-health/disruption | VM/Kubernetes 状态变化 | `PENDING_AUTHORIZED_E2E`；v0.1.2 test-auto 仅为功能基线，v0.1.3 当前候选的人类 TTY 待执行 |
+| G5 | 固定集群生命周期 | `cluster deploy/destroy/start/stop/restart` | G2、G3、Vagrant/Kubespray | 全部 VM/集群状态变化 | `PENDING_AUTHORIZED_E2E`；v0.1.2 test-auto 仅为功能基线，v0.1.3 当前候选的人类 TTY 待执行 |
+| G6 | Kubernetes Worker 增减 | R3 `node add` / R2 `node remove`，仅连续下一个或最高普通 Worker；add 含独立 Guest Baseline | G2、G3、Vagrant精确命名baseline、配置要求时的mutation前安全by-id证据、Kubespray facts/scale/remove、drain安全检查 | VM、Guest OS、数据盘VG、Node、配置拓扑变化 | `PENDING_AUTHORIZED_E2E`；五步功能基线已由 test-auto 覆盖，v0.1.3 当前候选的人类 TTY 与故障注入待执行 |
 | G7 | 健康与交付证据 | `verify`、`report generate`、release smoke、CD read-only、Skill 执行约束 | G2、G3 | 无（报告只读） | `VERIFIED_READ_ONLY` |
 | G8 | 明确关闭/预留 | Addon lifecycle、MCP Server、任意 VM create/destroy、直接 VM mutation、force/透传、控制面/服务节点扩缩 | — | 不应有副作用 | `REFUSAL_ONLY` / `NOT_SUPPORTED` |
 
@@ -80,18 +80,16 @@ G8 关闭边界横切所有变更入口，必须持续回归
 | L3 业务 E2E | 按 G4/G5/G6 分别完成 Apply 与 postcondition | Operation journal、VM UUID、Node UID、IP/bootID、Ready、verify/report；G6 add 另需精确命名provisioner receipt、配置要求时恰好一份mutation前storage witness及完整Guest Baseline后置观察 |
 | L4 发布评审 | L0–L3 无 FAIL；未执行项明确为 PENDING/NOT_SUPPORTED | 本目录 `test-run-*.md` 和人工签字 |
 
-当前 `192.168.21.95` 已有 G0/G1/G2/G7/G8 的只读证据，并在
-[2026-07-29 恢复清理与重新部署记录](test-run-192.168.21.95-20260729-m1-recovery-deploy.md)
-中完成了固定拓扑 `cluster.destroy` 和 `cluster.deploy` 的真实 Apply、Operation 及最终
-`verify/report`；[2026-08-06 rc7 记录](test-run-192.168.21.95-20260806-rc7-release.md)
-补齐了 G4 和 G5 的人类 TTY 变更闭环。历史 `PARTIAL`/中断 Operation 仍被保留为审计
-证据，不能被后续成功动作覆盖，也不能由 deploy 或只读报告代替。
+[2026-08-24 v0.1.2 发布候选记录](test-run-192.168.20.91-20260824-upmctl-v0.1.2.md)
+提供 G0–G8 的当前功能基线，并覆盖 VM、固定拓扑集群和五步 `node.add` 的真实环境执行；
+其中破坏性套件使用 test-auto Approval，只能证明功能路径，不能授予新候选
+`VERIFIED_REAL_E2E`。v0.1.0/v0.1.1 退役后，原版本的人类 TTY 记录不再作为当前发布证据，
+因此 G4、G5、G6 的破坏性案例统一等待 v0.1.3 候选按 runbook 重新验收。
 
-2026-08-21 的发布审查发现旧 `node.add` 使用 no-provision 后直接进入 Kubespray，未证明新
-Guest 的时钟和数据盘 VG baseline。因此 2026-08-03 的 add/remove 记录仍是旧四步行为的
-历史证据，但不再授予新五步实现 `VERIFIED_REAL_E2E`。当前实现已加入独立 Guest Baseline
-步骤和 journal 结构化证据；只有最终候选在 `192.168.20.91` 完成真实 add、全字段检查、
-最终集群健康和受控 remove 回基线后，G6 才可恢复为 PASS。
+当前 `node.add` 已加入独立 Guest Baseline 步骤和 journal 结构化证据。只有最终候选在
+`192.168.20.91` 完成人类控制 TTY Approval、完整 add 全字段检查、最终集群健康和受控
+remove 回基线后，G6 才可恢复为 PASS。保留的 `PARTIAL`/中断 Operation 仅用于故障处理和
+fail-closed 审计，不能由成功动作、test-auto 或只读报告提升为发布证据。
 
 ## 5. 追溯入口
 

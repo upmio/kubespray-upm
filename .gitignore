@@ -123,3 +123,9 @@ ansible_collections
 
 # Serena IDE configuration
 .serena/
+
+# Local tool state and generated code knowledge graphs
+/.ansible/
+/graphify-out/
+/upmctl/graphify-out/
+/docs/architecture/upmctl-knowledge-graph/

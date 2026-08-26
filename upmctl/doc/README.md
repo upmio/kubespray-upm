@@ -2,7 +2,7 @@
 
 本目录是 `upmctl` 的发布前测试案例集合（release gate catalog）。它把当前
 CLI 能力按依赖关系分组，并为每组定义可重复的测试样例、证据要求、环境副作用
-和发布判定。`upmctl/docs/` 仍保留用户手册、部署手册和历史执行记录；发布评审
+和发布判定。`upmctl/docs/` 保留用户手册、部署手册和当前受支持版本的发布资料；发布评审
 应以本目录的分类、机器可读案例和最新执行记录为准。
 
 ## 目录内容
@@ -15,20 +15,17 @@ CLI 能力按依赖关系分组，并为每组定义可重复的测试样例、�
 - [test-run-template.md](test-run-template.md)：每次测试环境执行的记录模板。
 - `test-run-*.md`：实际环境执行记录；文件名应包含主机和 UTC 日期。
 
-最近的真实变更记录：
+当前有效记录：
 
-- [2026-08-14 v0.1.1 候选版非 root 接管、system libvirt URI 与人类 TTY Worker 重启验收](test-run-192.168.20.91-20260814-v0.1.1-candidate.md)
-- [2026-08-12 新 Rocky 主机非 root 发布验收与阻塞报告](test-run-192.168.20.91-20260812-new-host.md)
-- [2026-08-06 发布自动化与固定 Go 工具链真实验证](test-run-192.168.21.95-20260806-release-automation.md)
-- [2026-08-06 Pipeline 24 候选制品 CD 只读验收](test-run-192.168.21.95-20260806-rc7-release.md#7-pipeline-24-只读-cd-验收)
-- [2026-08-05 rc5 发布前跟进验证](test-run-192.168.21.95-20260805-rc5-follow-up.md)
-- [2026-08-03 M1 Worker 增减与 Cilium scale](test-run-192.168.21.95-20260803-m1-node-scale-cilium.md)
-- [2026-08-03 control-state 并发读取修复制品只读回归](test-run-192.168.21.95-20260803-controlstate-retry-readonly.md)
-- [2026-08-04 cluster.restart rc5 失败与运行时修复审计](test-run-192.168.21.95-20260804-cluster-restart-rc5.md)
-- [2026-07-29 M1 恢复清理与重新部署](test-run-192.168.21.95-20260729-m1-recovery-deploy.md)
-- [2026-07-30 M1 cluster.deploy 最终验收](test-run-192.168.21.95-20260730-m1-final.md)
-- [2026-07-25/26 cluster.deploy](test-run-192.168.21.95-20260725-final-cluster-deploy.md)
-- [2026-07-26 cluster.restart 收敛修复](test-run-192.168.21.95-20260726-cluster-restart-convergence.md)
+- [2026-08-24 v0.1.2 发布候选真实环境功能验收](test-run-192.168.20.91-20260824-upmctl-v0.1.2.md)：
+  只作为当前功能基线；其中 test-auto Approval 不能提升破坏性案例的发布资格。
+- [control-state 并发读取有界重试回归](test-run-192.168.21.95-20260803-controlstate-retry-readonly.md)、
+  [cluster.start 中断记录](test-run-192.168.21.95-20260805-cluster-start-interrupted.md)和
+  [cluster lifecycle resume 本地安全验证](test-run-192.168.21.95-20260805-local-cluster-resume-safety.md)
+  仅保留为当前故障处理与 fail-closed 安全证据。
+
+v0.1.0 和 v0.1.1 已退役，其发布说明、候选报告及常规执行记录不再保存在当前工作树。
+Git 历史仍保留原始记录；这些记录不得继续授予新候选发布资格。
 
 ## 发布判定规则
 

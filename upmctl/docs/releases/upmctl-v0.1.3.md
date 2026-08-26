@@ -33,9 +33,10 @@ v0.1.3 是发布资格纠正版本。它不增加 onboarding、最小操作系�
 v0.1.3 在满足以下条件前不得创建 Tag 或 GitLab Release：
 
 1. `dist/release-candidate.json` 对精确候选 archive 验证成功；
-2. 按 `docs/release-human-tty-e2e-runbook.md` 使用普通 release binary 完成
-   G5-001/002/004 与 G6-001/002，并使用同源码提交的隔离 `upmctl_test` 候选完成人工
-   TTY 授权的 G6-004 故障注入；
+2. v0.1.0/v0.1.1 退役后，不继承旧版人类 TTY PASS；按
+   `docs/release-human-tty-e2e-runbook.md` 使用普通 release binary 完成
+   G4-001/002/003、G5-001/002/003/004 与 G6-001/002，并使用同源码提交的隔离
+   `upmctl_test` 候选完成人工 TTY 授权的 G6-004 故障注入；
 3. 每个破坏性 case 的实际 `approvalEvidenceMode` 都是 `human-local-tty`，证据中保存
    Plan、Approval、fresh Preflight、ApplyResult、Operation journal、终态 verify/report 和
    候选身份；

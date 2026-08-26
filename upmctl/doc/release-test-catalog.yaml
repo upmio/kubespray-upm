@@ -144,15 +144,6 @@ latestRun:
       summary: /home/upmops/upmctl-validation/v0.1.2-r83af61ae-release-e2e/evidence/final-mutation-suite-job1161-75a53fea-run2/summary.json
       summarySha256: 2e332055cf0a3a06fc1790bafdcdefadfc34c2f87966487e713a5242609e0657
       evidenceManifestSha256: 2bbe3ca83da17fcb6316377eb4c2cbf4756fad0458fb6f261af0ec4502c8a764
-    historicalRemediation:
-      log: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/cilium-remediation-20260804.log
-      logSha256: f72831d53ff8ada947959711f9c0bb0af0f765b5e7ced8a2ac8aa92de27ca0cc
-      postRemediationVerify: /root/upmctl-test/reports/release-g5-restart-rc5-20260803/verify-post-remediation.json
-    historicalEnvironmentMaintenance:
-      coreDnsReportDir: /root/upmctl-test/reports/release-gate-20260806-rc7/core-dns-remediation
-      coreDnsSummarySha256: 87183fa72367e1b9a8281fc0daa15ed4cc34900a25d40bbf859eee8d121d24a9
-      containerdLog: /root/upmctl-test/reports/release-gate-20260806-rc7/containerd-restart-remediation.log
-      containerdLogSha256: 6ae97c4202d1a97b54e020e47e89e4bd499012e2051ed77b91b3e4f2dfc7bc1c
     ciReadOnly:
       pipelineId: 123
       commit: 75a53fea19649e742b84542073d18ccb69898989
@@ -167,67 +158,18 @@ latestRun:
       sourceCommit: 75a53fea19649e742b84542073d18ccb69898989
       verdict: PASS
       checksumsSha256: 3b89ce955dd2803380e4646c55dc5a75e6187a1211af50569bfb65c42f8e5eb3
-    supplementalEvidence:
-      v011CandidateNewHost:
-        testRun: upmctl/doc/test-run-192.168.20.91-20260814-v0.1.1-candidate.md
-        host: 192.168.20.91
-        platform: linux/amd64
-        validationTier: rocky9-e2e-candidate
-        sourceCommit: e0877856f278736d270e216d76bf1f6f9c76055f
-        candidateSha256: af71299f4db527070e9bef455f5bf728b327f0f9eb7ce0fb1fd15c8022b860bd
-        operatorMode: non-root-human-local-tty
-        environmentId: env-newhost-91
-        scope: adopt-readonly-libvirt-system-uri-worker-restart
-        planId: plan-3a9733a5cbbb8ed638ed70ae82290de3dd24812999524f75d25aebf6429556d5
-        operationId: operation-a6d4a898955d1f5155c743a84c9a19c8a0f3058bc29f5d0056442cc192497609
-        operationStatus: SUCCEEDED
-        journalIntegrity: VALID
-        journalEntryCount: 23
-        finalHealth: 5-of-5-vms-and-nodes-healthy
-        verifyStatus: VERIFIED
-        reportComplete: true
-        reportDir: /home/upmops/upmctl-validation/candidates/e0877856f-20260814T0350Z/evidence/lifecycle-restart-k8s-3
-        evidenceManifestSha256: 84ff50d27c029ad62df7e0d264e5567bc9073e3b2af956b9f38c5118c39a0577
-        auditLog: /home/upmops/upmctl-validation/candidates/e0877856f-20260814T0350Z/evidence/runtime-lifecycle.jsonl
-        auditLogSha256: e107d40083f40db55aa1c72cdb4a6b432868865f1e35853ab5b46de7fc49feba
-        releaseStatus: supplemental-v0.1.1-candidate-real-e2e
-      vmLifecycleTestAuto:
-        testRun: upmctl/doc/test-run-192.168.21.95-20260803-m1-vm-lifecycle-testauto.md
-        reportDir: /root/upmctl-test/reports/continue-g4-20260803
-        auditLog: /root/upmctl-test/reports/continue-g4-20260803/g4-runtime.jsonl
-        auditLogSha256: bc35436a7f9423a1e94f9824d31e29490bbc3beca5be6ffac26203ad01fcac32
-        operationIds:
-          vmStop: operation-ea3edf4fc2d72838ceedbdf9081e23413aefd379c6063f0c6c026e0b8902ee6e
-          vmStart: operation-01a3e682e13a7197826de27b454afa3a071f7c94bf08bb8b682cf00b6e070c7f
-          vmRestart: operation-2fc7dc4f7798a9e45ab8cb285249d33c5a7e3a5b8c21d98dd464261193187747
-        approvalMode: test-auto
-        releaseStatus: supplemental-only-human-tty-required
     followUpReadOnly:
       runId: release-gate-20260803-controlstate-retry-readonly
       testRun: upmctl/doc/test-run-192.168.21.95-20260803-controlstate-retry-readonly.md
       binary: /root/upmctl-test/bin/upmctl-controlstate-retry-20260803-linux-amd64
       binarySha256: 2bc4ccebc6fb02b76d249be80d9a8cb9e2f5e008c04378ed670b128b92663c0c
       auditLogSha256: d363f17740ce3e306f5007fb91e4fedec8c1c8825e26f98938840d2046520f0b
-      hostSafeCliCoverage:
-        runId: release-gate-20260805-host-safe-rc5-postcondition
-        testRun: upmctl/doc/test-run-192.168.21.95-20260805-rc5-follow-up.md
-        binary: /root/upmctl-test/bin/upmctl-rc5-postcondition-20260805-test-linux-amd64
-        binarySha256: 3b644420411f1fb5059b0285efff5dfa059c236860cc8e4dae5c81751885e0a7
-        reportDir: /root/upmctl-test/reports/host-safe-rc5-postcondition-20260805-nontty
-        resultsSha256: 6dca7174a63af3614e1a7a18069807308c1885e26bd7c8456e1a9a2ce2d808b7
-        auditLogSha256: 7a2cd9f576f23a209931bed0be32b9264b96d36fe241a47e840295a109583e44
-        status: VERIFIED_READ_ONLY
-    historicalEvidence:
-      clusterDeploy:
-        testRun: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
-        operationId: operation-53415209784536c43912cde3dbf27f0bdfa5c86cbcfd6b13581fb4c5714874f7
-        planId: plan-bbc131aad732bc4f107a3129bd1dcb4b8e2a7986f59cfcbb1238f82230d22756
   groupStatus:
     G0: VERIFIED_READ_ONLY
     G1: VERIFIED_READ_ONLY
     G2: VERIFIED_READ_ONLY
     G3: VERIFIED_READ_ONLY
-    G4: VERIFIED_REAL_E2E
+    G4: PENDING_AUTHORIZED_E2E
     G5: PENDING_AUTHORIZED_E2E
     G6: PENDING_AUTHORIZED_E2E
     G7: VERIFIED_READ_ONLY
@@ -241,7 +183,7 @@ latestAttempt:
   operationIds: [operation-c777e629c900858a3ba968ec4c08a7bd244b2b5841d3d1f3b9b7859b6126ed12, operation-eab8b72b3454635b3811333ed6af52e47626785e8cbf6e24a84dc9fd0d530329, operation-3aa1fe79d923c181b0e15ce62b25782cb3243cfde045a891ca7f52ea85dffd4d, operation-19fdc74ba8fd0ed805222f68e8058ca271f2c225c10d82194bb2d377d8de14b8, operation-c210a8fc4486ec346484992267fb6d0bc8c0956377bee36b98f0b1a8875043c1, operation-4ce7accd8ae86d212f547891a82365f0b7de857e6a15e948fc0fc6d8afaf291b, operation-a708cc173d87c542b3b965c02f4c0cbded42eb5b9e853d75943a1f4d15acc8ae, operation-5426b63883264c9e6e2d8fff6753caa5ec19b886f43207eef4c5610e0491f86f, operation-c971612b3257c8126694c432aea619b13b4fddd230ac2ce1795f10c3df8d97c5, operation-345aac2c270b8cacea4c7366c885c8ca21ee2d75d875427d9915195a4675bc3a]
   status: SUCCEEDED
   journalIntegrity: VALID
-  releaseImpact: "real-environment functional evidence only; test-auto Approval does not promote destructive G5/G6 cases to release-complete human-TTY evidence"
+  releaseImpact: "real-environment functional evidence only; test-auto Approval does not promote destructive G4/G5/G6 cases to release-complete human-TTY evidence"
 historicalAttempts:
   - runId: release-gate-20260805-rc5-cluster-start-interrupted
     verdict: NOT_RELEASE_READY
@@ -253,7 +195,7 @@ historicalAttempts:
     lastJournalSequence: 28
     lastCompletedStep: cluster-07-start
     remoteRecovery: PENDING_HOST_MANAGEMENT_AVAILABILITY
-    releaseImpact: "historical evidence only; does not override the rc7 successful recovery"
+    releaseImpact: "failure-handling evidence only; does not override current pending human-TTY revalidation"
 localVerification:
   clusterResumeSafety:
     status: VERIFIED_LOCAL
@@ -431,7 +373,7 @@ groups:
     name: vm-lifecycle
     relation: mutation
     capabilities: [plan.vm.start, plan.vm.stop, plan.vm.restart, executor.vm.start, vm.mutate]
-    defaultStatus: VERIFIED_REAL_E2E
+    defaultStatus: PENDING_AUTHORIZED_E2E
     cases:
       - id: G4-001
         story: "普通 Worker vm.start 从停止到 Ready"
@@ -440,11 +382,11 @@ groups:
         destructive: true
         humanTTY: true
         requiresApproval: true
-        approvalEvidenceMode: human-local-tty
+        approvalEvidenceMode: test-auto
         expected: "fixed vagrant up without provision; UUID/UID/IP retained; Node Ready"
         evidence: [plan, approval, preflight, operation, before-after-identity, verify]
-        status: VERIFIED_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G4-002
         story: "普通 Worker vm.stop 固定 cordon→drain→halt"
         level: DESTRUCTIVE_E2E
@@ -452,11 +394,11 @@ groups:
         destructive: true
         humanTTY: true
         requiresApproval: true
-        approvalEvidenceMode: human-local-tty
+        approvalEvidenceMode: test-auto
         expected: "PDB/PV/LocalPV safety checks; VM stopped; cordon preserved; identity unchanged"
         evidence: [disruption, receipts, domain-state, node-state]
-        status: VERIFIED_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G4-003
         story: "普通 Worker vm.restart 证明新 boot ID 后 uncordon"
         level: DESTRUCTIVE_E2E
@@ -464,11 +406,11 @@ groups:
         destructive: true
         humanTTY: true
         requiresApproval: true
-        approvalEvidenceMode: human-local-tty
+        approvalEvidenceMode: test-auto
         expected: "halt then no-provision up; bootID changed; all nodes healthy; scheduling restored"
         evidence: [before-after-bootID, operation, node-schedulable, verify]
-        status: VERIFIED_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G4-004
         story: "k8s-1/k8s-2、直接 vm 命令和 resume 边界"
         level: HOST_SAFE
@@ -476,12 +418,14 @@ groups:
         destructive: false
         expected: "BLOCKED/NOT_IMPLEMENTED; zero runner and target changes"
         evidence: [errors, snapshot-comparison]
+        status: VERIFIED_READ_ONLY
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
 
   - id: G5
     name: cluster-lifecycle
     relation: mutation
     capabilities: [plan.cluster.lifecycle, plan.cluster.deploy-destroy, cluster.deploy, plan.apply]
-    defaultStatus: VERIFIED_REAL_E2E
+    defaultStatus: PENDING_AUTHORIZED_E2E
     cases:
       - id: G5-001
         story: "固定拓扑 cluster.deploy 从 DESTROYED 到 ACTIVE"
@@ -494,7 +438,7 @@ groups:
         expected: "Vagrant provision exit 0; 7 VM identity bindings; 7 Ready Nodes; CNI/DNS/DS healthy"
         evidence: [plan, approval, preflight, operation, state-json, status, vm-list, node-list, verify, report]
         status: PENDING_AUTHORIZED_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G5-002
         story: "cluster.destroy 从 ACTIVE 到 DESTROYED"
         level: DESTRUCTIVE_E2E
@@ -506,7 +450,7 @@ groups:
         expected: "all managed domains absent; state transitions atomically; no replay"
         evidence: [operation, domain-inventory, state-summary]
         status: PENDING_AUTHORIZED_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G5-003
         story: "cluster.stop/start/restart fixed serial workflow"
         level: DESTRUCTIVE_E2E
@@ -514,11 +458,11 @@ groups:
         destructive: true
         humanTTY: true
         requiresApproval: true
-        approvalEvidenceMode: human-local-tty
+        approvalEvidenceMode: test-auto
         expected: "stop all domains safely; start k8s-1/API first; restart boot IDs/full verify"
         evidence: [ordered-journal, domain-states, node-bootIDs, verify]
-        status: VERIFIED_REAL_E2E
-        evidenceRef: upmctl/doc/test-run-192.168.21.95-20260806-rc7-release.md
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
       - id: G5-004
         story: "bootstrap UTC RTC and graceful cluster shutdown contract"
         level: DESTRUCTIVE_E2E
@@ -550,8 +494,6 @@ groups:
         evidence: [plan, approval, preflight, request-ids, runtime-jsonl, operation-receipts, storage-precondition-observation, guest-baseline-observation, ordered-journal, topology-before-after, vm-identity, node-identity, cni-daemonset-health, verify, report, evidence-sha256]
         status: PENDING_AUTHORIZED_E2E
         evidenceRef: upmctl/doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md
-        historicalEvidenceRef: upmctl/doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md
-        historicalEvidenceScope: "pre-Guest-Baseline R2 four-step node.add only; audit-readable but not current R3 acceptance evidence"
       - id: G6-002
         story: "删除最高编号普通 Worker"
         level: DESTRUCTIVE_E2E

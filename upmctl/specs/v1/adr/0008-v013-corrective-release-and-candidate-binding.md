@@ -7,8 +7,9 @@
 ## 背景
 
 `upmctl-v0.1.2` 已经创建 Tag、GitLab Release 和 Registry 资产，但发布时使用的组级汇总
-门禁不能证明当前 catalog 中每个破坏性 case 都经过人类控制 TTY。当前门禁正确地把
-G5-001/002/004 与 G6-001/002/004 标为 `PENDING_AUTHORIZED_E2E`。覆盖旧资产或移动 Tag
+门禁不能证明当前 catalog 中每个破坏性 case 都经过人类控制 TTY。v0.1.0/v0.1.1 退役后，
+当前门禁把 G4-001/002/003、G5-001/002/003/004 与 G6-001/002/004 标为
+`PENDING_AUTHORIZED_E2E`。覆盖旧资产或移动 Tag
 会破坏供应链可追溯性；继续把新的 onboarding 功能称为 v0.1.3 又会把资格纠正和功能开发
 混入同一发布。
 
@@ -39,8 +40,10 @@ CI 过去还存在两个容易漂移的浅层接口：版本 `0.1.2` 分散在�
 8. evidence-only 提交 E 必须是 R 的单一直接子提交（不接受 merge 或用多提交先修改再回滚），
    并在 `latestRun.realEvidence.releaseBinding` 和其 test-run 中同时记录
    `candidateId`、`checksumsSha256`、R 及两个 Linux amd64 archive；完整 evaluator 必须调用
-   `release-candidate.rb verify` 验证同一份 `release-candidate.json`，并逐 case 对照六项纠正
-   证据声明。提交内的 case evidence block 是 reviewer 对私有原始证据的 attestation：CI
+   `release-candidate.rb verify` 验证同一份 `release-candidate.json`，并逐 case 对照十项
+   当前候选的人类 TTY 状态；exact JSON 对九项保存独立 vector，并用机器可校验的 alias 将
+   G5-003 绑定到 G5-004 的同组三条串行执行，从而覆盖全部十项。提交内的
+   case evidence block 是 reviewer 对私有原始证据的 attestation：CI
    fail-closed 校验其结构、覆盖、唯一性、候选绑定以及 Approval/Claim 标识与摘要关系，但不声称
    能重放人类控制 TTY、认证 reviewer 身份，或从未提交的私有字节独立证明运行时事实。
 9. Tag 发布把 `release-candidate.json` 作为独立的第六个长期 Package/Release 资产，并在

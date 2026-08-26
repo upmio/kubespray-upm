@@ -36,6 +36,33 @@ historicalAttempts: []
 localVerification:
   fixture: VERIFIED_LOCAL
 groups:
+  - id: G4
+    name: vm-lifecycle
+    cases:
+      - id: G4-001
+        story: start
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        approvalEvidenceMode: test-auto
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-historical.md
+      - id: G4-002
+        story: stop
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        approvalEvidenceMode: test-auto
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-historical.md
+      - id: G4-003
+        story: restart
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        approvalEvidenceMode: test-auto
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-historical.md
   - id: G5
     name: cluster-lifecycle
     cases:
@@ -49,6 +76,14 @@ groups:
         evidenceRef: upmctl/doc/test-run-historical.md
       - id: G5-002
         story: destroy
+        destructive: true
+        humanTTY: true
+        requiresApproval: true
+        approvalEvidenceMode: test-auto
+        status: PENDING_AUTHORIZED_E2E
+        evidenceRef: upmctl/doc/test-run-historical.md
+      - id: G5-003
+        story: cluster lifecycle
         destructive: true
         humanTTY: true
         requiresApproval: true
@@ -115,7 +150,7 @@ catalog["latestRun"] = {
 catalog["latestAttempt"] = {"verdict" => "PASS"}
 catalog.fetch("groups").each do |group|
   group.fetch("cases").each do |test_case|
-    next unless %w[G5-001 G5-002 G5-004 G6-001 G6-002 G6-004].include?(test_case["id"])
+    next unless %w[G4-001 G4-002 G4-003 G5-001 G5-002 G5-003 G5-004 G6-001 G6-002 G6-004].include?(test_case["id"])
     test_case["approvalEvidenceMode"] = "human-local-tty"
     test_case["status"] = "VERIFIED_REAL_E2E"
     test_case["evidenceRef"] = test_run
@@ -294,7 +329,7 @@ catalog["latestRun"] = {"verdict" => "PASS", "realEvidence" => {"releaseBinding"
 catalog["latestAttempt"] = {"verdict" => "PASS"}
 catalog.fetch("groups").each do |group|
   group.fetch("cases").each do |test_case|
-    next unless %w[G5-001 G5-002 G5-004 G6-001 G6-002 G6-004].include?(test_case["id"])
+    next unless %w[G4-001 G4-002 G4-003 G5-001 G5-002 G5-003 G5-004 G6-001 G6-002 G6-004].include?(test_case["id"])
     test_case["approvalEvidenceMode"] = "human-local-tty"
     test_case["status"] = "VERIFIED_REAL_E2E"
     test_case["evidenceRef"] = test_run

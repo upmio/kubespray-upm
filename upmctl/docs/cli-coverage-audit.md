@@ -84,16 +84,7 @@ cordon和最终健康。inventory、拓扑、Pod/PDB/PV/PVC/StorageClass/VolumeA
 
 ### Kubernetes Worker node.add/node.remove
 
-旧四步 `node.add` 和 `node.remove` 已在 `192.168.21.95` 对尾部 Worker `k8s-8` 完成
-独立真实 E2E，包含 Kubespray facts/scale/remove、drain、Vagrant/libvirt、Managed State
-和 Kubernetes Node 的前后证据；详见
-[`doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md`](../doc/test-run-192.168.21.95-20260803-m1-node-scale-cilium.md)。
-当前支持边界仍是一次一台、连续下一个或最高编号普通 Worker；控制面、服务节点、
-任意节点名和不安全存储场景继续阻断。
-
-该历史 add 没有 `NODE_ADD_GUEST_BASELINE` receipt，也没有 `guestBaseline` 结构化观察，
-不能证明时区等于 typed 配置、`LocalRTC=no`、NTP/chronyd 健康、swap 关闭、firewalld
-inactive 或配置要求的数据盘 VG 存在。当前实现将 add 固定为：
+当前实现将 `node.add` 固定为：
 
 ```text
 VAGRANT_UP_NO_PROVISION
@@ -106,28 +97,27 @@ VAGRANT_UP_NO_PROVISION
 第二步只运行固定命名 provisioner，并要求独立只读探针完整通过；配置要求VG时，mutation前
 还必须持久化完整的受管QEMU by-id allowlist证据，且脚本只能对同一精确设备数组执行
 `pvcreate`/`vgcreate`。失败/未知/不完整时必须
-以 `PARTIAL`/`INTERRUPTED`、`MAY_HAVE_STARTED` 终止且不能调用 facts/scale。历史四步
-Operation 保持可读，但不可重放，升级前未 Claim 的旧 Plan 必须重新生成。只有新候选在
-`192.168.20.91` 保存完整 Plan、人工 Approval、ApplyResult、journal Guest Baseline、VM/Node
-身份、CNI/关键 DaemonSet、verify/report 并完成受控 remove 回基线，G6 才能重新判定 PASS。
+以 `PARTIAL`/`INTERRUPTED`、`MAY_HAVE_STARTED` 终止且不能调用 facts/scale。退役版本的
+四步 Operation 只保留兼容读取、不可重放，升级前未 Claim 的旧 Plan 必须重新生成。
+[v0.1.2 当前功能基线](../doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md)
+已经覆盖五步 add/remove，但使用 test-auto Approval；只有 v0.1.3 候选在 `192.168.20.91`
+保存完整 Plan、人类控制 TTY Approval、ApplyResult、journal Guest Baseline、VM/Node 身份、
+CNI/关键 DaemonSet、verify/report 并完成受控 remove 回基线，G6 才能重新判定 PASS。
 
 真实运行期间曾观察到一次只读 `operation get` 与 immutable control-state publication
 并发时的瞬时 `UPMCTL_OPERATION_INVALID`，随后重试成功；bounded retry、回归测试和
 修复制品的远端只读回归均已完成。后续 mutation 并发场景仍应保留原始 journal 并按
 候选制品范围复验，但不再作为 canonical M1 release gate 的未完成项。
 
-## 已完成的交付门禁与持续要求
+## 当前功能基线与持续要求
 
-固定拓扑 `cluster.destroy` 和 `cluster.deploy` 已在 192.168.21.95 完成真实清理、重建
-和最终健康验收，详见
-[`doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md`](../doc/test-run-192.168.21.95-20260729-m1-recovery-deploy.md)。
-部署完成瞬间的 `verify=BLOCKED`、Vagrant 探测不可用和后续顺序重试均已原样记录；只读
-等待不改变环境，最终交付仍以一致的 `status/vm list/node list/verify/report` 为准。
+[v0.1.2 当前功能基线](../doc/test-run-192.168.20.91-20260824-upmctl-v0.1.2.md)
+覆盖 G4 VM lifecycle、G5 固定拓扑 cluster lifecycle/deploy/destroy 和 G6 五步 add/remove，
+并保留一致的 `status/vm list/node list/verify/report`。其破坏性套件使用 test-auto Approval，
+不能在 v0.1.0/v0.1.1 退役后继续继承旧版的人类 TTY PASS。
 
-1. G4 已完成 `vm.stop`、`vm.start`、`vm.restart` 的人类TTY授权Apply、Operation查询和
-   前后身份/健康证据；G5 已完成cluster stop/start/restart并保留安全resume及历史PARTIAL
-   证据；G6 的旧四步 add/remove 仅为历史证据，新五步候选仍待真实复验。host-safe、
-   `test-auto`或对 Guest 的手工 provision 诊断不能替代该证据。
+1. G4/G5/G6 的当前候选都必须重新完成人类控制 TTY Approval、Operation 查询和前后身份/
+   健康证据；host-safe、`test-auto` 或对 Guest 的手工 provision 诊断不能替代该证据。
 2. 每个最终候选和正式制品仍须绑定干净commit、archive SHA-256、Pipeline、本地质量门禁、
    适用的真实环境回归与人工签署；canonical `PASS`不能自动认证内容发生变化的制品。
 3. 继续保持direct VM、Addon、MCP和任意参数透传的fail-closed测试，不得把稳定拒绝扩大为
@@ -137,6 +127,6 @@ Operation 保持可读，但不可重放，升级前未 Claim 的旧 Plan 必须
 5. 使用disposable workspace或快照进行重复验收；`upmctl`没有reset/unadopt，
    不得在生产工作区直接删除 `.upmctl` 伪造初始状态。
 
-正确发布表述应区分：历史 M1 release gate 曾对旧四步 G6 给出 `PASS`；当前五步变更只在
-完成绑定新候选 commit/archive SHA-256 的 `192.168.20.91` 真实回归和发布流水线后才能
-恢复 PASS；Addon、MCP和其他不支持能力仍只通过fail-closed边界。
+正确发布表述应区分：v0.1.2 test-auto 记录是当前功能基线，不是发布资格；G4/G5/G6 只有
+完成绑定新候选 commit/archive SHA-256 的 `192.168.20.91` 人类 TTY 真实回归和发布流水线后
+才能恢复 PASS；Addon、MCP和其他不支持能力仍只通过fail-closed边界。

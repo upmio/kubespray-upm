@@ -233,8 +233,8 @@ managed state 摘要为 `452ec6de4b6be789b9357cca0541beb9dba7ac25ee1c187df3c51d9
 | G1 | `VERIFIED_READ_ONLY` | human adopt / typed config / host-safe run2 |
 | G2 | `VERIFIED_READ_ONLY` | host-safe run2 |
 | G3 | `VERIFIED_READ_ONLY` | host-safe run2 / mutation journals |
-| G4 | `VERIFIED_REAL_E2E` | final mutation suite |
-| G5 | `PENDING_AUTHORIZED_E2E` | G5-004 / final mutation suite 仅为 test-auto 功能证据；G5-003 另有历史 human-TTY 证据 |
+| G4 | `PENDING_AUTHORIZED_E2E` | final mutation suite 仅为 test-auto 功能证据；退役版本的人类 TTY 记录不再授予当前资格 |
+| G5 | `PENDING_AUTHORIZED_E2E` | G5-003/G5-004 / final mutation suite 仅为 test-auto 功能证据 |
 | G6 | `PENDING_AUTHORIZED_E2E` | G6-001 / G6-002 / publication checkpoints 仅为 test-auto 功能证据 |
 | G7 | `VERIFIED_READ_ONLY` | delivery run3 / verify/report |
 | G8 | `REFUSAL_ONLY` | host-safe run2 |

@@ -125,6 +125,7 @@ complete_case_statuses = %w[
 ]
 groups = catalog["groups"]
 cases_by_id = {}
+case_groups_by_id = {}
 case_effective_statuses = {}
 if !groups.is_a?(Array) || groups.empty?
   errors << "groups must be a non-empty array"
@@ -148,6 +149,7 @@ else
       end
       seen_case_ids[case_id] = true
       cases_by_id[case_id] = test_case
+      case_groups_by_id[case_id] = group["id"]
       effective_status = test_case.key?("status") ? test_case["status"] : default_status
       case_effective_statuses[case_id] = effective_status
       unless complete_case_statuses.include?(effective_status)
@@ -387,23 +389,39 @@ else
   errors << "releaseBinding.testRun must be a safe direct child of upmctl/doc"
 end
 
-corrective_case_ids = %w[G5-001 G5-002 G5-004 G6-001 G6-002 G6-004]
+corrective_case_ids = %w[G4-001 G4-002 G4-003 G5-001 G5-002 G5-003 G5-004 G6-001 G6-002 G6-004]
+corrective_case_groups = {
+  "G4-001" => "G4",
+  "G4-002" => "G4",
+  "G4-003" => "G4",
+  "G5-001" => "G5",
+  "G5-002" => "G5",
+  "G5-003" => "G5",
+  "G5-004" => "G5",
+  "G6-001" => "G6",
+  "G6-002" => "G6",
+  "G6-004" => "G6",
+}
 corrective_case_levels = {
+  "G4-001" => "DESTRUCTIVE_E2E",
+  "G4-002" => "DESTRUCTIVE_E2E",
+  "G4-003" => "DESTRUCTIVE_E2E",
   "G5-001" => "REAL_E2E",
   "G5-002" => "DESTRUCTIVE_E2E",
+  "G5-003" => "DESTRUCTIVE_E2E",
   "G5-004" => "DESTRUCTIVE_E2E",
   "G6-001" => "DESTRUCTIVE_E2E",
   "G6-002" => "DESTRUCTIVE_E2E",
   "G6-004" => "DESTRUCTIVE_FAULT_INJECTION_E2E",
 }
-if release_version == "0.1.3"
-  missing_corrective_cases = corrective_case_ids - cases_by_id.keys
-  errors << "v0.1.3 catalog is missing corrective cases: #{missing_corrective_cases.join(', ')}" unless missing_corrective_cases.empty?
-end
+missing_corrective_cases = corrective_case_ids - cases_by_id.keys
+errors << "catalog is missing corrective cases: #{missing_corrective_cases.join(', ')}" unless missing_corrective_cases.empty?
 corrective_case_ids.each do |case_id|
   test_case = cases_by_id[case_id]
   next unless test_case
 
+  errors << "#{case_id} must belong to #{corrective_case_groups.fetch(case_id)}" unless
+    case_groups_by_id[case_id] == corrective_case_groups.fetch(case_id)
   errors << "#{case_id} must declare status VERIFIED_REAL_E2E" unless test_case["status"] == "VERIFIED_REAL_E2E"
   errors << "#{case_id} level must remain #{corrective_case_levels.fetch(case_id)}" unless test_case["level"] == corrective_case_levels.fetch(case_id)
   errors << "#{case_id} must remain destructive" unless test_case["destructive"] == true
@@ -455,7 +473,7 @@ if test_run_contents
 end
 
 if case_evidence
-  expected_root_fields = %w[apiVersion candidateId cases]
+  expected_root_fields = %w[apiVersion candidateId cases coverage]
   unless case_evidence.keys.sort == expected_root_fields.sort
     errors << "release case evidence root fields must be exactly: #{expected_root_fields.join(', ')}"
   end
@@ -463,6 +481,9 @@ if case_evidence
   errors << "release case evidence candidateId must match ReleaseCandidate" unless case_evidence["candidateId"] == candidate_id
 
   expected_vectors = {
+    "G4-001" => ["vm.start"],
+    "G4-002" => ["vm.stop"],
+    "G4-003" => ["vm.restart"],
     "G5-001" => ["cluster.deploy"],
     "G5-002" => ["cluster.destroy"],
     "G5-004" => ["cluster.stop", "cluster.start", "cluster.restart"],
@@ -477,6 +498,17 @@ if case_evidence
   end
   unless evidence_cases.keys.sort == expected_vectors.keys.sort
     errors << "release case evidence cases must contain exactly: #{expected_vectors.keys.join(', ')}"
+  end
+
+  expected_coverage = {
+    "G5-003" => {
+      "kind" => "shared-execution-alias",
+      "sourceCaseId" => "G5-004",
+      "vectors" => ["cluster.stop", "cluster.start", "cluster.restart"],
+    },
+  }
+  unless case_evidence["coverage"] == expected_coverage
+    errors << "release case evidence coverage must bind G5-003 exactly to G5-004 cluster.stop/start/restart"
   end
 
   base_vector_fields = %w[
@@ -534,6 +566,9 @@ if case_evidence
     "evidenceTrust" => "HUMAN_REVIEWED_PRIVATE_EVIDENCE",
   }
   postcondition_contract = {
+    "vm.start" => ["ACTIVE_HEALTH_VERIFIED", "VERIFIED", true],
+    "vm.stop" => ["STOPPED", "BLOCKED", false],
+    "vm.restart" => ["ACTIVE_HEALTH_VERIFIED", "VERIFIED", true],
     "cluster.deploy" => ["ACTIVE_HEALTH_VERIFIED", "VERIFIED", true],
     "cluster.destroy" => ["DESTROYED", "BLOCKED", false],
     "cluster.stop" => ["STOPPED", "BLOCKED", false],

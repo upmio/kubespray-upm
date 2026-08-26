@@ -1,8 +1,9 @@
 # upmctl v0.1.2
 
 > **资格撤回通知（2026-08-25）**：`upmctl-v0.1.2` 的 Tag、GitLab Release 和 Registry
-> 资产已经发布且保持不可变，但该版本是在旧的组级证据门禁下发布。当前逐 case 门禁把
-> G5-001/002/004 与 G6-001/002/004 判定为 `PENDING_AUTHORIZED_E2E`，因此 v0.1.2
+> 资产已经发布且保持不可变，但该版本是在旧的组级证据门禁下发布。v0.1.0/v0.1.1 退役后，
+> 当前逐 case 门禁把 G4-001/002/003、G5-001/002/003/004 与 G6-001/002/004 判定为
+> `PENDING_AUTHORIZED_E2E`，因此 v0.1.2
 > 目前是“已发布但不具备当前发布资格”，不得作为新的生产安装或升级基线。不要移动或复用
 > Tag，也不要覆盖 Registry 资产；修正后的证据和发布链转入 v0.1.3。
 
@@ -118,7 +119,8 @@ cluster lifecycle 和 publication checkpoint 功能闭环，但其破坏性套�
 
 ## 兼容与升级
 
-- upmctl 可按部署手册使用 `install.sh --replace` 从 v0.1.1 升级。
+- v0.1.0/v0.1.1 已退役，不再作为受支持的直接升级来源；遗留部署必须按当前部署手册
+  重新校验配置、workspace 和制品摘要后执行受控替换。
 - bootstrap companion 不是 upmctl 二进制安装器；管理员应先校验顶层和包内
   `SHA256SUMS`，在专用 Rocky/RHEL 9 x86_64 宿主机解包后按随包文档运行。
 - 已有 workspace、环境接管、Approval、fresh Preflight 和 verify/report 语义保持不变；
