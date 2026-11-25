@@ -37,12 +37,17 @@ kube_controller_manager_bind_address: "::"
 ## Control plane health check settings
 control_plane_health_retries: 60  # Default retries for apiserver, scheduler, controller-manager health checks
 
+# Preflight admission readiness check before kubeadm upgrade (opt-in)
+# Dry-runs a batch/v1 Job to verify the admission pipeline is ready after API server restart
+# Workaround for Kubernetes #124237: admission controllers may be stale after API server restart
+# Enable if your cluster uses admission controllers (e.g. ValidatingAdmissionPolicy) with CRD paramKind references
+kubeadm_upgrade_preflight_check_enabled: false
+kubeadm_upgrade_preflight_check_retries: 6
+kubeadm_upgrade_preflight_check_delay: 5
+
 # Leader election lease durations and timeouts for controller-manager
 kube_controller_manager_leader_elect_lease_duration: 15s
 kube_controller_manager_leader_elect_renew_deadline: 10s
-
-# Controls whether or not the kube_controller_manager allocates subnets for the node object
-kube_controller_manager_allocate_node_cidrs: true
 
 # discovery_timeout modifies the discovery timeout
 discovery_timeout: 5m0s
@@ -71,6 +76,11 @@ audit_policy_file: "{{ kube_config_dir }}/audit-policy/apiserver-audit-policy.ya
 #     users: []
 #     verbs: []
 #     resources: []
+
+# audit global omit stages
+# Set this variable to a list of audit stages to omit globally in the audit policy.
+# e.g. audit_policy_global_omit_stages: ["RequestReceived"]
+audit_policy_global_omit_stages: []
 
 # audit log hostpath
 audit_log_name: audit-logs
@@ -245,6 +255,12 @@ auto_renew_certificates_systemd_calendar: "Mon *-*-1,2,3,4,5,6,7 03:00:00"
 # If we have requirement like without renewing certs upgrade the cluster,
 # we can opt out from the default behavior by setting kubeadm_upgrade_auto_cert_renewal to false
 kubeadm_upgrade_auto_cert_renewal: true
+
+# Number of kubeadm upgrade backups to retain in /etc/kubernetes/tmp/.
+# Set to a negative value to retain all backups (default, no cleanup).
+# Set to 0 to remove all backups after upgrade.
+kubeadm_backup_retention_count: -1
+
 
 # Add Subject Alternative Names to the Kubernetes apiserver certificates.
 # Useful if you access the API from multiples load balancers, for instance.

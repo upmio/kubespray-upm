@@ -13,8 +13,11 @@ enable_nodelocaldns: false
 # The followings are for hardening
 ## kube-apiserver
 authorization_modes: ["Node", "RBAC"]
+# the Node authorizer replaces the legacy binding of system:node to all nodes
+kubespray_system_node_crb_enabled: false
 kube_apiserver_request_timeout: 120s
 kube_apiserver_service_account_lookup: true
+kube_apiserver_service_account_extend_token_expiration: false
 
 # enable kubernetes audit
 kubernetes_audit: true
@@ -63,7 +66,8 @@ kube_profiling: false
 ## kube-controller-manager
 kube_controller_manager_bind_address: 127.0.0.1
 kube_controller_terminated_pod_gc_threshold: 50
-kube_controller_feature_gates: ["RotateKubeletServerCertificate=true"]
+kube_controller_feature_gates:
+  RotateKubeletServerCertificate: true
 
 ## kube-scheduler
 kube_scheduler_bind_address: 127.0.0.1
@@ -75,6 +79,7 @@ etcd_deployment_type: kubeadm
 kubelet_authentication_token_webhook: true
 kube_read_only_port: 0
 kubelet_rotate_server_certificates: true
+helm_enabled: true
 kubelet_csr_approver_enabled: true # For hydrophone
 kubelet_csr_approver_values:
   # Do not check DNS resolution in testing (not recommended in production)
@@ -84,7 +89,8 @@ kubelet_event_record_qps: 1
 kubelet_rotate_certificates: true
 kubelet_streaming_connection_idle_timeout: "5m"
 kubelet_make_iptables_util_chains: true
-kubelet_feature_gates: ["RotateKubeletServerCertificate=true"]
+kubelet_feature_gates:
+  RotateKubeletServerCertificate: true
 kubelet_seccomp_default: true
 kubelet_systemd_hardening: true
 # In case you have multiple interfaces in your

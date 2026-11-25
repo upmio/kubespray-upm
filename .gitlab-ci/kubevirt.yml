@@ -39,8 +39,8 @@ pr:
           - debian12-cilium
           - debian13-calico-collection
           - debian13-cilium
-          - fedora42-calico
-          - fedora42-kube-router
+          - fedora44-calico
+          - fedora44-kube-router
           - fedora43-flannel-crio-collection-scale
           - fedora43-kube-router
           - opensuse-leap16-calico
@@ -57,6 +57,7 @@ pr:
           - ubuntu24-ha-separate-etcd
           - ubuntu24-kube-router-sep
           - ubuntu24-kube-router-svc-proxy
+          - ubuntu26-calico-all-in-one
 
 # This is for flakey test so they don't disrupt the PR worklflow too much.
 # Jobs here MUST have a open issue so we don't lose sight of them
@@ -69,7 +70,7 @@ pr-flakey:
   parallel:
     matrix:
       - TESTCASE:
-          - flatcar4081-calico # https://github.com/kubernetes-sigs/kubespray/issues/12309
+          - flatcar4081-calico
 
 # The ubuntu24-calico-all-in-one jobs are meant as early stages to prevent running the full CI if something is horribly broken
 ubuntu24-calico-all-in-one:
@@ -104,8 +105,8 @@ pr_full:
           - debian13-custom-cni
           - debian13-kubelet-csr-approver
           - debian12-custom-cni-helm
-          - fedora42-calico-swap-selinux
-          - fedora42-crio
+          - fedora44-calico-swap-selinux
+          - fedora44-crio
           - fedora43-calico-swap-selinux
           - fedora43-crio
           - openeuler24-calico # https://github.com/kubernetes-sigs/kubespray/issues/12877
@@ -141,10 +142,10 @@ pr_extended:
           - almalinux9-calico
           - almalinux9-calico-remove-node
           - almalinux9-docker
-          - debian13-docker
           - debian12-calico
           - debian12-docker
           - debian13-calico
+          - opensusemicroos-calico
           - rockylinux9-calico
           - rockylinux10-calico
           - ubuntu22-all-in-one-docker
@@ -166,7 +167,7 @@ periodic:
           - debian13-calico-upgrade
           - debian13-calico-upgrade-once
           - debian12-cilium-svc-proxy
-          - fedora42-calico-selinux
+          - fedora44-calico-selinux
           - fedora43-calico-selinux
           - fedora43-docker-calico
           - ubuntu24-calico-etcd-kubeadm-upgrade-ha

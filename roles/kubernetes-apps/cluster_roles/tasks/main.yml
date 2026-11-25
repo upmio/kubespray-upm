@@ -1,7 +1,7 @@
 ---
 - name: Kubernetes Apps | Wait for kube-apiserver
   uri:
-    url: "{{ kube_apiserver_endpoint }}/healthz"
+    url: "{{ _kube_apiserver_local_endpoint }}/healthz"
     validate_certs: false
     client_cert: "{{ kube_apiserver_client_cert }}"
     client_key: "{{ kube_apiserver_client_key }}"
@@ -16,9 +16,9 @@
     src: "node-crb.yml.j2"
     dest: "{{ kube_config_dir }}/node-crb.yml"
     mode: "0640"
-  register: node_crb_manifest
   when:
     - rbac_enabled
+    - kubespray_system_node_crb_enabled | bool
     - inventory_hostname == groups['kube_control_plane'][0]
 
 - name: Apply workaround to allow all nodes with cert O=system:nodes to register
@@ -34,7 +34,7 @@
   delay: 6
   when:
     - rbac_enabled
-    - node_crb_manifest.changed
+    - kubespray_system_node_crb_enabled | bool
     - inventory_hostname == groups['kube_control_plane'][0]
 
 - name: Kubernetes Apps | Remove old webhook ClusterRole

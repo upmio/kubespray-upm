@@ -14,21 +14,23 @@
 - name: Download images to ansible host cache via first kube_control_plane node
   hosts: kube_control_plane[0]
   gather_facts: false
-  any_errors_fatal: "{{ any_errors_fatal | default(true) }}"
+  any_errors_fatal: "{{ kubespray_any_errors_fatal | default(true) }}"
   environment: "{{ proxy_disable_env }}"
   roles:
     - { role: kubespray_defaults, when: "not skip_downloads and download_run_once and not download_localhost" }
     - { role: kubernetes/preinstall, tags: preinstall, when: "not skip_downloads and download_run_once and not download_localhost" }
+    - { role: kubernetes/dns_config, tags: [preinstall, resolvconf], when: "not skip_downloads and download_run_once and not download_localhost" }
     - { role: download, tags: download, when: "not skip_downloads and download_run_once and not download_localhost" }
 
 - name: Target only workers to get kubelet installed and checking in on any new nodes(engine)
   hosts: kube_node
   gather_facts: false
-  any_errors_fatal: "{{ any_errors_fatal | default(true) }}"
+  any_errors_fatal: "{{ kubespray_any_errors_fatal | default(true) }}"
   environment: "{{ proxy_disable_env }}"
   roles:
     - { role: kubespray_defaults }
     - { role: kubernetes/preinstall, tags: preinstall }
+    - { role: kubernetes/dns_config, tags: [preinstall, resolvconf] }
     - { role: container-engine, tags: "container-engine", when: deploy_container_engine }
     - { role: download, tags: download, when: "not skip_downloads" }
     - role: etcd
@@ -43,7 +45,7 @@
 - name: Target only workers to get kubelet installed and checking in on any new nodes(node)
   hosts: kube_node
   gather_facts: false
-  any_errors_fatal: "{{ any_errors_fatal | default(true) }}"
+  any_errors_fatal: "{{ kubespray_any_errors_fatal | default(true) }}"
   environment: "{{ proxy_disable_env }}"
   roles:
     - { role: kubespray_defaults }
@@ -74,7 +76,7 @@
 - name: Target only workers to get kubelet installed and checking in on any new nodes(network)
   hosts: kube_node
   gather_facts: false
-  any_errors_fatal: "{{ any_errors_fatal | default(true) }}"
+  any_errors_fatal: "{{ kubespray_any_errors_fatal | default(true) }}"
   environment: "{{ proxy_disable_env }}"
   roles:
     - { role: kubespray_defaults }
@@ -86,8 +88,8 @@
 - name: Apply resolv.conf changes now that cluster DNS is up
   hosts: k8s_cluster
   gather_facts: false
-  any_errors_fatal: "{{ any_errors_fatal | default(true) }}"
+  any_errors_fatal: "{{ kubespray_any_errors_fatal | default(true) }}"
   environment: "{{ proxy_disable_env }}"
   roles:
     - { role: kubespray_defaults }
-    - { role: kubernetes/preinstall, when: "dns_mode != 'none' and resolvconf_mode == 'host_resolvconf'", tags: resolvconf, dns_late: true }
+    - { role: kubernetes/dns_config, when: "dns_mode != 'none' and resolvconf_mode == 'host_resolvconf'", tags: resolvconf, dns_late: true }

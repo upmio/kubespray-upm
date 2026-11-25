@@ -131,7 +131,7 @@
 
   rescue:
     - name: Reset | force remove all cri pods (rescue)
-      shell: "ip netns list | cut -d' ' -f 1 | xargs -n1 ip netns delete && {{ bin_dir }}/crictl rmp -a -f"
+      shell: "ip netns list | cut -d' ' -f 1 | xargs -r -n1 ip netns delete && {{ bin_dir }}/crictl rmp -a -f"
       ignore_errors: true  # noqa ignore-errors
       changed_when: true
 
@@ -167,23 +167,24 @@
   when: services_removed_secondary.changed
 
 - name: Reset | gather mounted kubelet dirs
-  shell: set -o pipefail && mount | grep /var/lib/kubelet/ | awk '{print $3}' | tac
-  args:
-    executable: /bin/bash
-  check_mode: false
+  mount_facts:
+    on_timeout: ignore
+    timeout: 15
+    include_aggregate_mounts: true
+    sources:
+      - dynamic
   register: mounted_dirs
-  failed_when: false
-  changed_when: false
   tags:
     - mounts
 
 - name: Reset | unmount kubelet dirs
   command: umount -f {{ item }}
-  with_items: "{{ mounted_dirs.stdout_lines }}"
+  loop: "{{ mounted_dirs.ansible_facts.aggregate_mounts | default([])
+           | map(attribute='mount')
+           | select('match', '/var/lib/kubelet/.*') | reverse }}"
   register: umount_dir
-  when: mounted_dirs
   retries: 4
-  until: umount_dir.rc == 0
+  until: umount_dir is success
   delay: 5
   tags:
     - mounts
@@ -342,6 +343,7 @@
     - "{{ nginx_config_dir }}"
     - /etc/systemd/resolved.conf.d/kubespray.conf
     - /etc/etcd.env
+    - /etc/etcd-events.env
     - /etc/calico
     - /etc/NetworkManager/conf.d/calico.conf
     - /etc/NetworkManager/conf.d/dns.conf
@@ -366,6 +368,7 @@
     - "{{ bin_dir }}/etcd-events"
     - "{{ bin_dir }}/etcdctl"
     - "{{ bin_dir }}/etcdctl.sh"
+    - "{{ bin_dir }}/etcdutl"
     - "{{ bin_dir }}/kubernetes-scripts"
     - "{{ bin_dir }}/kubectl"
     - "{{ bin_dir }}/kubeadm"
@@ -376,6 +379,7 @@
     - "{{ bin_dir }}/crictl"
     - "{{ bin_dir }}/nerdctl"
     - "{{ bin_dir }}/netctl"
+    - "{{ bin_dir }}/k8s-certs-renew.py"
     - "{{ bin_dir }}/k8s-certs-renew.sh"
     - /var/lib/cni
     - /etc/openvswitch
@@ -383,7 +387,6 @@
     - /var/lib/kube-router
     - /var/lib/calico
     - /etc/cilium
-    - /run/calico
     - /etc/bash_completion.d/kubectl.sh
     - /etc/bash_completion.d/crictl
     - /etc/bash_completion.d/nerdctl
@@ -436,14 +439,17 @@
   include_role:
     name: "network_plugin/{{ kube_network_plugin }}"
     tasks_from: reset
+    apply:
+      tags:
+        - network
   when:
     - kube_network_plugin in ['flannel', 'cilium', 'kube-router', 'calico']
   tags:
-    - network
+    - always
 
 - name: Reset | Restart network
   when:
-    - ansible_facts['os_family'] not in ["Flatcar", "Flatcar Container Linux by Kinvolk"]
+    - ansible_facts['os_family'] != "Flatcar"
     - reset_restart_network | bool
   tags:
     - services

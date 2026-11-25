@@ -9,7 +9,7 @@ following artifacts in advance from another environment where has access to the 
 * Container images used by Kubespray. Exhaustive list depends on your setup
 * [Optional] Python packages used by Kubespray (only required if your OS doesn't provide all python packages/versions
   listed in `requirements.txt`)
-* [Optional] Helm chart files (only required if `helm_enabled=true`)
+* [Optional] Helm chart files (only required if `helm_enabled: true`)
 
 Then you need to setup the following services on your offline environment:
 
@@ -151,27 +151,16 @@ docker_rh_repo_gpgkey: "{{ yum_repo }}/docker-ce/gpg"
 ## Docker
 docker_fedora_repo_base_url: "{{ yum_repo }}/docker-ce/{{ ansible_distribution_major_version }}/{{ ansible_architecture }}"
 docker_fedora_repo_gpgkey: "{{ yum_repo }}/docker-ce/gpg"
-## Containerd
-containerd_fedora_repo_base_url: "{{ yum_repo }}/containerd"
-containerd_fedora_repo_gpgkey: "{{ yum_repo }}/docker-ce/gpg"
 
 # Debian
 ## Docker
 docker_debian_repo_base_url: "{{ debian_repo }}/docker-ce"
 docker_debian_repo_gpgkey: "{{ debian_repo }}/docker-ce/gpg"
-## Containerd
-containerd_debian_repo_base_url: "{{ ubuntu_repo }}/containerd"
-containerd_debian_repo_gpgkey: "{{ ubuntu_repo }}/containerd/gpg"
-containerd_debian_repo_repokey: 'YOURREPOKEY'
 
 # Ubuntu
 ## Docker
 docker_ubuntu_repo_base_url: "{{ ubuntu_repo }}/docker-ce"
 docker_ubuntu_repo_gpgkey: "{{ ubuntu_repo }}/docker-ce/gpg"
-## Containerd
-containerd_ubuntu_repo_base_url: "{{ ubuntu_repo }}/containerd"
-containerd_ubuntu_repo_gpgkey: "{{ ubuntu_repo }}/containerd/gpg"
-containerd_ubuntu_repo_repokey: 'YOURREPOKEY'
 ```
 
 For the OS specific settings, just define the one matching your OS.
@@ -185,7 +174,7 @@ If you use the settings like the one above, you'll need to define in your invent
 * `registry_addr`: Container image registry, but only have [domain or ip]:[port].
 * `files_repo`: HTTP webserver or reverse proxy that is able to serve the files listed above. Path is not important, you
   can store them anywhere as long as it's accessible by kubespray. It's recommended to use `*_version` in the path so
-  that you don't need to modify this setting everytime kubespray upgrades one of these components.
+  that you don't need to modify this setting every time kubespray upgrades one of these components.
 * `yum_repo`/`debian_repo`/`ubuntu_repo`: OS package repository depending on your OS, should point to your internal
   repository. Adjust the path accordingly. Used only for Docker/Containerd packages (if needed); other packages might
   be installed from other repositories. You might disable installing packages from other repositories by skipping

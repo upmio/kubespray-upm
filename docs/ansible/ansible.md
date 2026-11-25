@@ -2,8 +2,8 @@
 
 ## Installing Ansible
 
-Kubespray supports multiple ansible versions and ships different `requirements.txt` files for them.
-Depending on your available python version you may be limited in choosing which ansible version to use.
+Kubespray pins its supported Ansible version in `requirements.txt`.
+Your available Python version may limit which Ansible version you can use.
 
 It is recommended to deploy the ansible version used by kubespray into a python virtual environment.
 
@@ -19,20 +19,20 @@ pip install -r requirements.txt
 In case you have a similar message when installing the requirements:
 
 ```ShellSession
-ERROR: Could not find a version that satisfies the requirement ansible==7.6.0 (from -r requirements.txt (line 1)) (from versions: [...], 6.7.0)
-ERROR: No matching distribution found for ansible==7.6.0 (from -r requirements.txt (line 1))
+ERROR: Could not find a version that satisfies the requirement ansible==14.4.0 (from -r requirements.txt (line 1)) (from versions: [...])
+ERROR: No matching distribution found for ansible==14.4.0 (from -r requirements.txt (line 1))
 ```
 
 It means that the version of Python you are running is not compatible with the version of Ansible that Kubespray supports.
-If the latest version supported according to pip is 6.7.0 it means you are running Python 3.8 or lower while you need at least Python 3.9 (see the table below).
+Ansible 14 supports Python 3.12 through 3.14 on the Ansible control node (see the table below).
 
 ### Ansible Python Compatibility
 
 Based on the table below and the available python version for your ansible host you should choose the appropriate ansible version to use with kubespray.
 
-|  Ansible Version  | Python Version |
-|-------------------|----------------|
-| >=2.18.0, <2.19.0 | 3.11-3.13      |
+| ansible-core Version | Control Node Python Version | Target Node Python Version |
+|----------------------|-----------------------------|----------------------------|
+| >=2.21.0, <2.22.0    | 3.12-3.14                   | 3.9-3.14                   |
 
 ## Customize Ansible vars
 
@@ -46,6 +46,8 @@ Kubespray expects users to use one of the following variables sources for settin
 | **extra vars** (always win precedence) | override with ``ansible-playbook -e @foo.yml``                               |
 
 > Extra vars are best used to override kubespray internal variables, for instances, roles/vars/. Those vars are usually **not expected** (by Kubespray developers) to be modified by end users, and not part of Kubespray interface. Thus they can change, disappear, or break stuff unexpectedly.
+>
+> `-e key=value` always passes strings. Since Ansible 12 (ansible-core 2.19), conditionals must return booleans. Pass booleans using JSON syntax instead, e.g. `-e '{"drain_nodes": true}'`. See the [Ansible 12 porting guide](https://docs.ansible.com/projects/ansible/latest/porting_guides/porting_guide_12.html#broken-conditionals).
 
 ## Ansible tags
 
@@ -116,7 +118,6 @@ The following tags are defined in playbooks:
 | macvlan                        | Network plugin macvlan                                |
 | metallb                        | Installing and configuring metallb                    |
 | metrics_server                 | Configuring metrics_server                            |
-| netchecker                     | Installing netchecker K8s app                         |
 | network                        | Configuring networking plugins for K8s                |
 | mounts                         | Umount kubelet dirs when resetting                    |
 | multus                         | Network plugin multus                                 |
@@ -171,7 +172,7 @@ or upgrading related stuff or trying to upload container to K8s cluster nodes:
 
 ```ShellSession
 ansible-playbook -i inventory/sample/inventory.ini cluster.yml \
-    -e download_run_once=true -e download_localhost=true \
+    -e '{"download_run_once": true, "download_localhost": true}' \
     --tags download --skip-tags upload,upgrade
 ```
 
