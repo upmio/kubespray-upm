@@ -759,7 +759,7 @@ Vagrant.configure("2") do |config|
               exit 1
             }
 
-            for command in blockdev findmnt lsblk pvcreate pvs readlink udevadm vgcreate vgs wipefs; do
+            for command in blockdev findmnt lsblk pvcreate pvs readlink sync udevadm vgcreate vgs wipefs; do
               command -v "$command" >/dev/null 2>&1 || fail "required command is unavailable: $command"
             done
 
@@ -823,13 +823,46 @@ Vagrant.configure("2") do |config|
               fail "cannot safely determine target VolumeGroup state: $volume_group"
             [[ -z "${vg_matches//[[:space:]]/}" ]] ||
               fail "target VolumeGroup already exists: $volume_group"
+            if [[ -e "/etc/lvm/backup/$volume_group" ]] || compgen -G "/etc/lvm/archive/${volume_group}_*.vg" >/dev/null; then
+              fail "saved LVM metadata exists for $volume_group but the VG is missing; inspect the disk before recreating it"
+            fi
 
             # All checks above are observation-only. These are the only two
             # storage mutations and both receive the exact validated array.
             pvcreate "${disk_devices[@]}"
             vgcreate "$volume_group" "${disk_devices[@]}"
-            printf 'INFO: Created VolumeGroup %s from %d validated disk(s).\n' \
+            # Persist QEMU's data and qcow2 mapping before proceeding.
+            for device in "${disk_devices[@]}"; do
+              sync "$device" || fail "failed to flush $device after creating $volume_group"
+            done
+            printf 'INFO: Created and flushed VolumeGroup %s on %d disk(s).\n' \
               "$volume_group" "${#disk_devices[@]}"
+          SHELL
+
+          node.vm.provision "shell", name: "upm-storage-check", privileged: true, run: "always", inline: <<-SHELL
+            set -euo pipefail
+            readonly volume_group='#{volume_group}'
+            readonly expected_count=#{expected_disk_count}
+            readonly mapping_prefix='/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-'
+
+            fail() { printf 'ERROR: storage check on %s: %s\n' "$(hostname)" "$*" >&2; exit 1; }
+
+            udevadm settle --timeout=30 || fail "udev did not settle"
+            pv_count=$(vgs --readonly --noheadings -o pv_count "$volume_group") ||
+              fail "expected VG $volume_group is missing or unreadable"
+            [[ "${pv_count//[[:space:]]/}" == "$expected_count" ]] ||
+              fail "VG $volume_group must have $expected_count PV(s)"
+
+            for ((index = 0; index < expected_count; index++)); do
+              mapping="${mapping_prefix}${index}"
+              device=$(readlink -e -- "$mapping") || fail "data disk is missing: $mapping"
+              [[ -b "$device" ]] || fail "expected a block device at $device"
+              signature=$(blkid -p -s TYPE -o value "$device") || fail "cannot read the LVM signature on $device"
+              [[ "$signature" == LVM2_member ]] || fail "$device is not an LVM physical volume"
+              actual_vg=$(pvs --readonly --noheadings -o vg_name "$device") || fail "cannot inspect PV $device"
+              [[ "${actual_vg//[[:space:]]/}" == "$volume_group" ]] || fail "$device does not belong to $volume_group"
+            done
+            printf 'INFO: Verified VG %s and %d PV(s) on %s.\n' "$volume_group" "$expected_count" "$(hostname)"
           SHELL
         end
         # Libvirt
@@ -842,7 +875,9 @@ Vagrant.configure("2") do |config|
             # Use relative path for libvirt compatibility
             disk_filename = "disk-#{i}-#{driverletters[d]}-#{$kube_node_instances_with_disk_suffix}.disk"
             disk_size = convert_disk_size_for_provider($kube_node_instances_with_disks_size, :libvirt)
-            lv.storage :file, :device => "hd#{driverletters[d]}", :path => disk_filename, :size => disk_size, :bus => "scsi"
+            storage_options = {device: "hd#{driverletters[d]}", path: disk_filename, size: disk_size, bus: "scsi"}
+            storage_options[:cache] = "directsync" if $kube_node_instances_create_vg
+            lv.storage :file, storage_options
           end
         end
         node.vm.provider :virtualbox do |vb|

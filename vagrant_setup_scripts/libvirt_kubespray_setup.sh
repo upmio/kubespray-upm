@@ -3430,7 +3430,8 @@ vagrant_and_run_kubespray() {
             if [[ $existing_vm_count -eq $G_NUM_INSTANCES ]]; then
                 echo -e "\n${GREEN}✅ VM count matches expected configuration!${NC}"
                 echo -e "${WHITE}You have the following options:${NC}"
-                echo -e "   ${GREEN}1.${NC} Keep existing VMs and retry ${CYAN}Kubernetes Ansible provisioning only${NC}"
+                echo -e "   ${GREEN}1.${NC} Keep existing VMs and retry ${CYAN}Kubernetes deployment${NC}"
+                echo "      Read-only storage checks run on nodes with managed VGs before Ansible."
                 echo -e "      ${GREEN}(recommended after Guest Baseline/storage setup has completed)${NC}"
                 echo -e "   ${YELLOW}2.${NC} Keep existing VMs and run ${CYAN}vagrant up --provision${NC}"
                 echo -e "      ${YELLOW}(reruns every provisioner; managed data disks must still be clean)${NC}"
@@ -3442,8 +3443,8 @@ vagrant_and_run_kubespray() {
                     read -r -p "Please select an option (1-4): " choice
                     case $choice in
                     1)
-                        echo -e "${GREEN}✅ Proceeding with existing VMs using Kubernetes Ansible provisioning only...${NC}"
-                        if vagrant provision --provision-with ansible; then
+                        echo -e "${GREEN}✅ Checking managed storage and retrying Ansible on existing VMs...${NC}"
+                        if vagrant provision --provision-with upm-storage-check,ansible; then
                             echo -e "\n${GREEN}🎉 Provisioning Completed Successfully!${NC}\n"
                             # Configure kubectl for local access
                             echo -e "${YELLOW}🔧 Configuring kubectl for local access...${NC}"

@@ -155,7 +155,7 @@ vagrant() {
 
 vagrant_and_run_kubespray <<<"1" >/dev/null
 
-[[ $(grep -Fxc 'provision --provision-with ansible' "$TEMP_ROOT/vagrant-calls") == 1 ]]
+[[ $(grep -Fxc 'provision --provision-with upm-storage-check,ansible' "$TEMP_ROOT/vagrant-calls") == 1 ]]
 if grep -Fq 'up --provider=libvirt --no-parallel --provision' "$TEMP_ROOT/vagrant-calls"; then
     printf 'recommended existing-VM recovery replayed the fail-closed storage provisioner\n' >&2
     exit 1
@@ -1422,6 +1422,56 @@ test_python_environment_stops_after_python_install_retry_limit() (
     [[ $(paste -sd, "$temp_root/sleeps") == 5,10 ]]
 )
 
+test_upm_managed_storage_preflight() (
+    local expectation="$1"
+    local work_dir
+    work_dir=$(mktemp -d)
+    trap 'rm -rf "$work_dir"' EXIT
+    mkdir -p "$work_dir/vagrant" "$work_dir/vagrant_setup_scripts"
+    cp "${TEST_DIR}/../upm_setup.sh" "$work_dir/vagrant_setup_scripts/"
+    cat >"$work_dir/vagrant/config.rb" <<'RUBY'
+$num_instances = 5
+$kube_master_instances = 2
+$etcd_instances = 3
+$upm_ctl_instances = 1
+$instance_name_prefix = "k8s"
+$kube_node_instances_create_vg = true
+RUBY
+
+    if bash -s -- "$work_dir" "$expectation" >"$work_dir/output" 2>&1 <<'SHELL'
+source "$1/vagrant_setup_scripts/upm_setup.sh"
+trap - EXIT INT TERM
+export EXPECTATION="$2"
+kubectl() {
+    if [[ $EXPECTATION == stale_label ]]; then printf '%s\n' 'node/k8s-3'; fi
+}
+vagrant() {
+    printf '%s\n' "$*" >>"$SCRIPT_DIR/../checks"
+    if [[ $EXPECTATION != skipped_check ]]; then printf 'INFO: Verified VG local_vg_dev\n'; fi
+}
+extract_vagrant_config_variables
+check_openebs_storage
+SHELL
+    then
+        [[ $expectation == pass ]] || return 1
+        diff - "$work_dir/checks" <<'CHECKS'
+provision k8s-4 --provision-with upm-storage-check
+provision k8s-5 --provision-with upm-storage-check
+CHECKS
+    else
+        case "$expectation" in
+            stale_label)
+                grep -Fq 'Unexpected OpenEBS storage label on node/k8s-3' "$work_dir/output" &&
+                    [[ ! -e "$work_dir/checks" ]]
+                ;;
+            skipped_check)
+                grep -Fq 'Storage check did not run on k8s-4' "$work_dir/output"
+                ;;
+            *) cat "$work_dir/output" >&2; return 1 ;;
+        esac
+    fi
+)
+
 run_test "Rocky libvirt dependencies use valid distribution package names" test_rocky_libvirt_packages_use_distribution_package_names
 run_test "bootstrap refuses a root operator before sudo use" test_sudo_preflight_rejects_root_operator
 run_test "bootstrap explains passworded sudo needs a controlling TTY" test_sudo_preflight_fails_clearly_without_tty
@@ -1476,5 +1526,9 @@ run_test "Python setup retries a transient pyenv update failure" test_python_env
 run_test "Python setup stops after pyenv update retry limit" test_python_environment_stops_after_pyenv_update_retry_limit
 run_test "Python setup retries a transient Python install failure" test_python_environment_retries_transient_python_install_failure
 run_test "Python setup stops after Python install retry limit" test_python_environment_stops_after_python_install_retry_limit
+
+run_test "OpenEBS checks only the VMs after the control-plane and etcd boundary" test_upm_managed_storage_preflight pass
+run_test "OpenEBS rejects stale labels before trying to install storage" test_upm_managed_storage_preflight stale_label
+run_test "OpenEBS rejects a Vagrant command that skipped the VG check" test_upm_managed_storage_preflight skipped_check
 
 printf '1..%d\n' "$tests_run"

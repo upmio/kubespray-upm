@@ -98,6 +98,7 @@ declare G_NUM_INSTANCES=""
 declare G_KUBE_MASTER_INSTANCES=""
 declare G_UPM_CTL_INSTANCES=""
 declare G_INSTANCE_NAME_PREFIX=""
+declare G_FIRST_DATA_NODE=""
 
 # Log file configuration
 LOG_FILE="${SCRIPT_DIR}/upm_setup.log"
@@ -496,8 +497,44 @@ extract_vagrant_config_variables() {
         error_exit "Required Vagrant configuration variables are missing or empty"
     fi
 
+    # Match the resource and disk tiers in Vagrantfile, including etcd-only nodes.
+    local etcd_instances
+    etcd_instances=$(sed -nE 's/^\$etcd_instances[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$VAGRANT_CONF_FILE")
+    if [[ -z $etcd_instances ]]; then
+        etcd_instances=$((G_NUM_INSTANCES < 3 ? G_NUM_INSTANCES : 3))
+    fi
+    G_FIRST_DATA_NODE=$((1 + (etcd_instances > G_KUBE_MASTER_INSTANCES ? etcd_instances : G_KUBE_MASTER_INSTANCES)))
+
     log_info "Vagrant configuration variables extracted successfully"
     return 0
+}
+
+check_openebs_storage() {
+    if ! grep -Eq '^\$kube_node_instances_create_vg[[:space:]]*=[[:space:]]*true([[:space:]]|$)' "$VAGRANT_CONF_FILE"; then
+        return 0
+    fi
+
+    local i node output current_storage_nodes
+    [[ $G_FIRST_DATA_NODE -le $G_NUM_INSTANCES ]] || error_exit "The Vagrant topology has no nodes with managed VGs"
+    current_storage_nodes=$(kubectl get nodes -l openebs.io/node=enable -o name) ||
+        error_exit "Failed to read current OpenEBS storage labels"
+    while IFS= read -r node; do
+        [[ -n $node ]] || continue
+        i=${node#"node/$G_INSTANCE_NAME_PREFIX-"}
+        if [[ ! $i =~ ^[0-9]+$ ]] || ((i < G_FIRST_DATA_NODE || i > G_NUM_INSTANCES)); then
+            error_exit "Unexpected OpenEBS storage label on $node; review existing workloads and node labels before continuing"
+        fi
+    done <<<"$current_storage_nodes"
+
+    for ((i=G_FIRST_DATA_NODE; i<=G_NUM_INSTANCES; i++)); do
+        node="$G_INSTANCE_NAME_PREFIX-$i"
+        if ! output=$(cd "$SCRIPT_DIR/.." && vagrant provision "$node" --provision-with upm-storage-check 2>&1); then
+            printf '%s\n' "$output" >&2
+            error_exit "Storage check failed on $node"
+        fi
+        [[ $output == *"INFO: Verified VG "* ]] || error_exit "Storage check did not run on $node; use the updated Vagrantfile from the deployment package"
+        log_info "Managed storage verified on $node"
+    done
 }
 
 #######################################
@@ -505,12 +542,6 @@ extract_vagrant_config_variables() {
 #######################################
 install_lvm_localpv() {
     log_info "Installing OpenEBS LVM LocalPV..."
-
-    # Ensure Helm is installed
-    if ! command -v helm >/dev/null 2>&1; then
-        log_info "Helm not found, installing..."
-        install_helm
-    fi
 
     echo -e "${YELLOW}🔧 Installing OpenEBS LVM LocalPV...${NC}"
     local lvm_localpv_chart_repo="https://openebs.github.io/lvm-localpv"
@@ -556,16 +587,19 @@ install_lvm_localpv() {
         log_info "OpenEBS LVM LocalPV installation skipped by user"
         return 0
     fi
+    extract_vagrant_config_variables
+    check_openebs_storage
+    if ! command -v helm >/dev/null 2>&1; then
+        log_info "Helm not found, installing..."
+        install_helm
+    fi
 
     echo -e "${GREEN}✅ Proceeding with OpenEBS LVM LocalPV installation...${NC}\n"
 
     # Label openebs control plane nodes (openebs.io/control-plane=enable)
     log_info "Labeling openebs control plane nodes..."
-    # Use global variables extracted from config
-    extract_vagrant_config_variables
-
-    local ctl_start_index=$((G_KUBE_MASTER_INSTANCES + 1))
-    local ctl_end_index=$((G_KUBE_MASTER_INSTANCES + G_UPM_CTL_INSTANCES))
+    local ctl_start_index=$G_FIRST_DATA_NODE
+    local ctl_end_index=$((ctl_start_index + G_UPM_CTL_INSTANCES - 1))
 
     local nodes
     nodes=$(kubectl get nodes --no-headers -o custom-columns=":metadata.name")
@@ -779,8 +813,8 @@ install_prometheus() {
     # Use global variables extracted from config
     extract_vagrant_config_variables
 
-    local ctl_start_index=$((G_KUBE_MASTER_INSTANCES + 1))
-    local ctl_end_index=$((G_KUBE_MASTER_INSTANCES + G_UPM_CTL_INSTANCES))
+    local ctl_start_index=$G_FIRST_DATA_NODE
+    local ctl_end_index=$((ctl_start_index + G_UPM_CTL_INSTANCES - 1))
 
     local nodes
     nodes=$(kubectl get nodes --no-headers -o custom-columns=":metadata.name")
@@ -1029,8 +1063,8 @@ install_upm_engine() {
     # Use global variables extracted from config
     extract_vagrant_config_variables
 
-    local ctl_start_index=$((G_KUBE_MASTER_INSTANCES + 1))
-    local ctl_end_index=$((G_KUBE_MASTER_INSTANCES + G_UPM_CTL_INSTANCES))
+    local ctl_start_index=$G_FIRST_DATA_NODE
+    local ctl_end_index=$((ctl_start_index + G_UPM_CTL_INSTANCES - 1))
 
     local nodes
     nodes=$(kubectl get nodes --no-headers -o custom-columns=":metadata.name")
@@ -1163,8 +1197,8 @@ install_upm_platform() {
     # Use global variables extracted from config
     extract_vagrant_config_variables
 
-    local ctl_start_index=$((G_KUBE_MASTER_INSTANCES + 1))
-    local ctl_end_index=$((G_KUBE_MASTER_INSTANCES + G_UPM_CTL_INSTANCES))
+    local ctl_start_index=$G_FIRST_DATA_NODE
+    local ctl_end_index=$((ctl_start_index + G_UPM_CTL_INSTANCES - 1))
 
     local nodes
     nodes=$(kubectl get nodes --no-headers -o custom-columns=":metadata.name")

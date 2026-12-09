@@ -540,13 +540,25 @@ cd "$REPO_ROOT/vagrant_setup_scripts"
 
 ### 9.3 附加磁盘
 
-默认对索引大于 control-plane/etcd 边界的 VM 添加一块 200 GiB 磁盘，因此默认是 `k8s-2` 到 `k8s-5`。guest provisioning 通过 `upmctl-safe-storage-vg` 命名 provisioner 尝试建立 `local_vg_dev`。
+模板给编号大于 `max(control-plane 数量, etcd 数量)` 的 VM 加一块 200 GiB 数据盘。对于 2 个 control-plane、3 个 etcd 成员、总计 5 台 VM 的配置，数据盘在 `k8s-4/5`。启用自动建组时，`upmctl-safe-storage-vg` 在验证过的数据盘上创建 `local_vg_dev`，执行设备级 `sync`。新建的 libvirt LVM 数据盘使用 `cache=directsync`。
+
+`directsync` 会影响受管数据盘的写入延迟。复用现有 VM 前先检查存储状态，需要确认缓存策略时以实际运行的 libvirt 域 XML 为准。
 
 当前 libvirt 分支没有使用模板中的 `$kube_node_instances_with_disk_dir`，不要依赖该变量决定宿主机磁盘文件位置。Guest 只接受
 `/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-ua-disk-volume-N`（N从0连续编号到声明count-1），
 且实际稳定映射数量必须恰好等于声明数量；存在缺失、额外、重复、容量不符、root/mounted、
-签名/文件系统、已有PV/VG或目标VG时都会fail-closed，不会改用`/dev/sdX`或扫描其他磁盘。
-若现有VM不满足这一声明，先停止流程并由存储负责人确认现场；不能通过force/wipe绕过。
+签名、文件系统或已有 PV/VG 时停止。目标 VG 缺失且来宾仍有该 VG 的 LVM 备份或归档时，也停止初始化并要求检查磁盘。
+
+`upm-storage-check` 在创建和复用 VM 时检查来宾的磁盘签名、PV 数量及其 VG 归属。宿主机维护启动后可在**内层部署工作区**单独运行下列只读检查。任一节点失败时，先核对已分配磁盘和备份，再处理重建或恢复。
+
+```bash
+vagrant provision --provision-with upm-storage-check
+```
+
+计划重启宿主机时，先在工作区运行 `vagrant halt`，用 `vagrant status` 确认集群 VM 均已关机。重新启动 VM 后再次运行存储检查，再安装 OpenEBS 或开始测试。完整验收还应从每个预期存储节点运行 `lvm-localpv` PVC 的写入与重启后读回测试。
+
+故障复现、恢复对照和两台来宾的 PVC 验收见[.92 的宿主机重启与 PVC 实测记录](tests/vg-persistence-192.168.21.92.md)。
+
 若本次不需要数据盘，应在首次创建前禁用：
 
 ```ruby
@@ -718,6 +730,8 @@ LVM LocalPV -> Prometheus -> UPM Engine -> UPM Platform
 - StorageClass：`lvm-localpv`
 - VolumeGroup：从 `vagrant/config.rb` 读取，默认 `local_vg_dev`
 - volume binding：`WaitForFirstConsumer`
+
+启用 Vagrant 管理的 VG 时，安装 OpenEBS 之前会逐台验证预期存储节点的 VG。节点标签和 UPM 调度起点使用与附加磁盘相同的 control-plane/etcd 边界。如果已有 OpenEBS 存储标签超出该范围，先确认现有负载和 PVC 的归属，再清理旧标签或重建测试集群。
 
 ```bash
 ./vagrant_setup_scripts/upm_setup.sh -y --lvmlocalpv
